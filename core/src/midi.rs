@@ -1,0 +1,365 @@
+//! Native paired Windows MIDI Services endpoints. A belongs to this process,
+//! B is both the "Receive From" and "Send To" port in Studio One.
+mod native;
+use std::{
+    mem::size_of,
+    ptr::null_mut,
+    sync::{
+        Mutex,
+        atomic::{AtomicU64, Ordering::SeqCst},
+    },
+    thread::sleep,
+    time::{Duration, Instant},
+};
+use windows_sys::Win32::Media::Audio::*;
+const A: &str = "StudioMute A";
+const B: &str = "StudioMute B";
+type Answer = Result<String, String>;
+fn scan(name: &str) -> Result<Option<(u32, u32)>, ()> {
+    let matches = |v: [u16; 32]| {
+        String::from_utf16_lossy(&v[..v.iter().position(|n| *n == 0).unwrap_or(32)]) == name
+    };
+    unsafe {
+        let mut ins = (0..midiInGetNumDevs()).filter(|i| {
+            let mut caps = MIDIINCAPSW::default();
+            midiInGetDevCapsW(*i as usize, &mut caps, size_of::<MIDIINCAPSW>() as _) == 0
+                && matches(caps.szPname)
+        });
+        let mut outs = (0..midiOutGetNumDevs()).filter(|i| {
+            let mut caps = MIDIOUTCAPSW::default();
+            midiOutGetDevCapsW(*i as usize, &mut caps, size_of::<MIDIOUTCAPSW>() as _) == 0
+                && matches(caps.szPname)
+        });
+        match (ins.next(), outs.next()) {
+            (None, None) => Ok(None),
+            (Some(i), Some(o)) if ins.next().is_none() && outs.next().is_none() => Ok(Some((i, o))),
+            _ => Err(()),
+        }
+    }
+}
+fn ports(name: &str) -> Option<(u32, u32)> {
+    scan(name).ok().flatten()
+}
+fn ready() -> bool {
+    ports(A).is_some() && ports(B).is_some()
+}
+fn name_collision() -> bool {
+    let pair = (scan(A), scan(B));
+    !matches!(pair, (Ok(None), Ok(None)) | (Ok(Some(_)), Ok(Some(_))))
+}
+pub fn setup() -> Answer {
+    if ready() {
+        Ok("READY".into())
+    } else {
+        Err("StudioMute A/B 端口尚未就绪，请在机架电脑上配置持久 MIDI 端口。".into())
+    }
+}
+
+// Serialize the read/save sequence across setup processes and user sessions.
+// Windows MIDI Services manages the durable pair independently of the app.
+pub fn provision() -> Answer {
+    use windows_sys::Win32::{Foundation::*, System::Threading::*};
+    struct Lock(HANDLE);
+    impl Drop for Lock {
+        fn drop(&mut self) {
+            unsafe {
+                ReleaseMutex(self.0);
+                CloseHandle(self.0);
+            }
+        }
+    }
+    let name: Vec<_> = r"Global\StudioMute.Midi.Provision.v1"
+        .encode_utf16()
+        .chain([0])
+        .collect();
+    let _lock = unsafe {
+        let h = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+        if h.is_null() {
+            return Err(std::io::Error::last_os_error().to_string());
+        }
+        if !matches!(
+            WaitForSingleObject(h, 10000),
+            WAIT_OBJECT_0 | WAIT_ABANDONED
+        ) {
+            CloseHandle(h);
+            return Err("其他进程正在配置 MIDI 端口，请稍后再试。".into());
+        }
+        Lock(h)
+    };
+    native::provision()?;
+    for _ in 0..60 {
+        if ready() {
+            return Ok("READY".into());
+        }
+        sleep(Duration::from_millis(50));
+    }
+    Ok("RESTART_REQUIRED".into())
+}
+
+// The low bit is mute; higher bits carry a revision. A zero word means
+// unknown. Do not infer an initial state from successful port creation.
+static FEEDBACK: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
+fn decode(data: usize) -> Option<(usize, u64)> {
+    let note = (data >> 8) & 127;
+    if !(16..=23).contains(&note) {
+        return None;
+    }
+    match data & 255 {
+        0x90 => Some((note - 16, u64::from((data >> 16) & 127 != 0))),
+        0x80 => Some((note - 16, 0)),
+        _ => None,
+    }
+}
+unsafe extern "system" fn on_midi(_: HMIDIIN, msg: u32, _: usize, data: usize, _: usize) {
+    if msg == 0x3c3
+        && let Some((index, bit)) = decode(data)
+    {
+        let _ =
+            FEEDBACK[index].try_update(SeqCst, SeqCst, |v| Some((v & !1).wrapping_add(2) | bit));
+    }
+}
+struct Input {
+    handle: usize,
+    id: u32,
+    owner: (u32, String),
+}
+impl Drop for Input {
+    fn drop(&mut self) {
+        unsafe {
+            midiInStop(self.handle as _);
+            midiInClose(self.handle as _);
+            for f in &FEEDBACK {
+                f.store(0, SeqCst)
+            }
+        }
+    }
+}
+static INPUT: Mutex<Option<Input>> = Mutex::new(None);
+fn check(code: u32) -> Result<(), String> {
+    if code == 0 {
+        Ok(())
+    } else {
+        Err(format!("WinMM 错误 {code}，请检查 MIDI 端口"))
+    }
+}
+fn state(value: u64) -> String {
+    if value == 0 {
+        "UNKNOWN"
+    } else if value & 1 == 1 {
+        "MUTED"
+    } else {
+        "LIVE"
+    }
+    .into()
+}
+fn needs_send(action: &str, old: u64) -> Result<bool, String> {
+    match action {
+        "status" => Ok(false),
+        "toggle" => Ok(true),
+        "mute" | "live" if old == 0 => Err("尚未收到通道静音反馈，已取消操作".into()),
+        "mute" => Ok(old & 1 == 0),
+        "live" => Ok(old & 1 != 0),
+        _ => Err("无效 MIDI 操作".into()),
+    }
+}
+// CLI agents over SSH run in a different Windows session. A process ID is
+// always required; the song title is additionally checked when accessible.
+fn studio() -> Result<(u32, String), String> {
+    use windows_sys::Win32::{
+        Foundation::*, System::Diagnostics::ToolHelp::*, UI::WindowsAndMessaging::*,
+    };
+    unsafe extern "system" fn title(hwnd: HWND, param: LPARAM) -> i32 {
+        unsafe {
+            let data = &mut *(param as *mut (u32, String));
+            let mut pid = 0;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            if pid == data.0 && IsWindowVisible(hwnd) != 0 {
+                let mut buf = [0u16; 1024];
+                let n = GetWindowTextW(hwnd, buf.as_mut_ptr(), 1024);
+                let s = String::from_utf16_lossy(&buf[..n as usize]);
+                if s.starts_with("Studio One - ") {
+                    data.1 = s.trim_end_matches(['*', ' ']).to_owned();
+                    return 0;
+                }
+            }
+            1
+        }
+    }
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE {
+            return Err("无法检查 Studio One 进程".into());
+        }
+        let mut entry = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut valid = Process32FirstW(snap, &mut entry);
+        let mut ids = Vec::new();
+        while valid != 0 {
+            let len = entry
+                .szExeFile
+                .iter()
+                .position(|&n| n == 0)
+                .unwrap_or(entry.szExeFile.len());
+            if String::from_utf16_lossy(&entry.szExeFile[..len])
+                .eq_ignore_ascii_case("Studio One.exe")
+            {
+                ids.push(entry.th32ProcessID)
+            }
+            valid = Process32NextW(snap, &mut entry);
+        }
+        CloseHandle(snap);
+        #[cfg(test)]
+        {
+            if !ids.is_empty() || valid != 0 {
+                return Err("集成测试需要先关闭 Studio One".into());
+            }
+            ids.push(0);
+        }
+        if ids.is_empty() {
+            return Err("Studio One 未运行，未发送控制指令".into());
+        }
+        if ids.len() != 1 {
+            return Err("请只运行一个 Studio One 实例".into());
+        }
+        let mut data = (ids[0], String::new());
+        EnumWindows(Some(title), (&mut data as *mut (u32, String)) as isize);
+        Ok(data)
+    }
+}
+pub fn control(track: u8, action: &str) -> Answer {
+    if !(1..=8).contains(&track) {
+        return Err("混音器通道必须在 1 到 8 之间".into());
+    }
+    let mut input = INPUT.lock().map_err(|e| e.to_string())?;
+    let owner = studio().inspect_err(|_| *input = None)?;
+    if input.as_ref().is_some_and(|p| p.owner != owner) {
+        *input = None;
+        return Err("机架已切换，状态已清除，请重新确认通道".into());
+    }
+    let Some(((i, o), _)) = ports(A).zip(ports(B)) else {
+        *input = None;
+        return Err("StudioMute A/B 端口不完整，请重新建立原生 MIDI 端口".into());
+    };
+    if input.as_ref().is_none_or(|p| p.id != i) {
+        *input = None;
+        unsafe {
+            let mut h = null_mut();
+            check(midiInOpen(
+                &mut h,
+                i,
+                on_midi as *const () as usize,
+                0,
+                0x30000,
+            ))?;
+            let opened = Input {
+                handle: h as usize,
+                id: i,
+                owner,
+            };
+            check(midiInStart(h))?;
+            *input = Some(opened);
+        }
+    }
+    let f = &FEEDBACK[track as usize - 1];
+    let old = f.load(SeqCst);
+    if !needs_send(action, old)? {
+        return Ok(state(old));
+    }
+    let press = 0x90 | ((track as u32 + 15) << 8);
+    unsafe {
+        let mut out = null_mut();
+        check(midiOutOpen(&mut out, o, 0, 0, 0))?;
+        let result = check(midiOutShortMsg(out, press | 0x7f0000));
+        sleep(Duration::from_millis(45));
+        let release = check(midiOutShortMsg(out, press));
+        midiOutClose(out);
+        if let Err(e) = result.and(release) {
+            f.store(0, SeqCst);
+            return Err(e);
+        }
+    }
+    let deadline = Instant::now() + Duration::from_millis(650);
+    loop {
+        let now = f.load(SeqCst);
+        if now != old {
+            return Ok(state(now));
+        }
+        if Instant::now() >= deadline {
+            let _ = f.compare_exchange(old, 0, SeqCst, SeqCst);
+            return Ok("UNKNOWN".into());
+        }
+        sleep(Duration::from_millis(5));
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn match_feedback() {
+        assert_eq!(decode(0x7f1190), Some((1, 1)));
+        assert_eq!(decode(0x001790), Some((7, 0)));
+        assert_eq!(decode(0x7f1890), None);
+        assert_eq!(decode(0x7f1191), None);
+    }
+    #[test]
+    fn absolute_actions_are_guarded() {
+        for action in ["mute", "live"] {
+            assert!(needs_send(action, 0).is_err());
+        }
+        assert!(!needs_send("mute", 3).unwrap());
+        assert!(!needs_send("live", 2).unwrap());
+    }
+}
+
+#[cfg(test)]
+mod integration {
+    use super::*;
+    static SENT: AtomicU64 = AtomicU64::new(0);
+    unsafe extern "system" fn emulate(_: HMIDIIN, msg: u32, _: usize, data: usize, _: usize) {
+        if msg == 0x3c3 && data == 0x7f1190 {
+            SENT.fetch_add(1, SeqCst);
+        }
+    }
+    /// Run only on a test machine with Studio One closed.
+    #[test]
+    #[ignore = "requires provisioned Windows MIDI Services ports and sends channel 2 control messages"]
+    fn native_round_trip() {
+        studio().expect("run only with Studio One closed");
+        assert_eq!(setup().unwrap(), "READY");
+        let (i, o) = ports(B).unwrap();
+        unsafe {
+            let mut h = null_mut();
+            check(midiInOpen(
+                &mut h,
+                i,
+                emulate as *const () as usize,
+                0,
+                0x30000,
+            ))
+            .unwrap();
+            check(midiInStart(h)).unwrap();
+            let worker = std::thread::spawn(move || {
+                let mut out = null_mut();
+                check(midiOutOpen(&mut out, o, 0, 0, 0)).unwrap();
+                for (n, value) in [(1, 0x7f1190), (2, 0x001190)] {
+                    let end = Instant::now() + Duration::from_secs(2);
+                    while SENT.load(SeqCst) < n {
+                        assert!(Instant::now() < end);
+                        sleep(Duration::from_millis(2));
+                    }
+                    check(midiOutShortMsg(out, value)).unwrap();
+                }
+                midiOutClose(out);
+            });
+            assert_eq!(control(2, "toggle").unwrap(), "MUTED");
+            assert_eq!(control(2, "mute").unwrap(), "MUTED");
+            assert_eq!(control(2, "live").unwrap(), "LIVE");
+            worker.join().unwrap();
+            midiInStop(h);
+            midiInClose(h);
+            assert_eq!(SENT.load(SeqCst), 2);
+        }
+    }
+}

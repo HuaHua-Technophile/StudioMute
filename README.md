@@ -1,0 +1,72 @@
+# StudioMute 0.3.0
+
+Windows x64 utility for muting a Studio One mixer strip from a local or remote keyboard. The WinUI 3 settings application uses a Rust background process for hotkeys, MIDI, SSH and the click-through desktop indicator. It sends control messages only. No microphone samples pass through StudioMute.
+
+## Run
+
+Run Setup for a per-user installation with Start menu entry, desktop shortcut and uninstaller. The desktop shortcut is selected by default, including silent upgrades from 0.2.1. Clear that task in the wizard or use /MERGETASKS="!desktopicon" for a clean install without it. Alternatively extract the portable zip to a writable directory. Keep portable.flag in place to store settings in data/config.json next to the executable. Remote DAW hosts require the installed layout. Neither package bundles the .NET or Windows App runtimes. Build both with PowerShell 7, Inno Setup 6 and ./Package.ps1.
+
+Use a Windows system with .NET 10 x64 and Windows App Runtime 1.8 x64 for the settings application. The machine running Studio One needs Windows MIDI Services with loopback and WinMM support. The app ships the pinned x64 Windows MIDI Services SDK DLL, which does not install the OS service.
+
+1. Open `dist/StudioMute.Settings.exe`. Select **local** or an existing OpenSSH host alias in **设备与音轨**. Refresh loads concrete Host entries in the current user's .ssh/config. The probe connects only to the selected machine. Include files, patterns and subnet discovery are not supported.
+2. Select **Studio One host** during installation on the DAW machine (or use **配置持久端口** in the local UI). Existing bindings in the current account under PreSonus/Studio One*/MusicDevices.settings trigger the migration step. This requires administrator approval. Verify the persistent ports before binding any controller.
+3. In Studio One, add **KORG nanoKONTROL 2** under External Devices. Select **StudioMute B** for both Receive From and Send To. The controller owns A. If another control surface already drives this bank, check its placement before making changes. Never change a working performance setup mid-show.
+4. Choose channel 01–08 in the active remote bank. Verify the actual M button in a test song. Display labels have no effect on routing. Recheck after reordering, hiding tracks, changing banks or songs. The initial release supports one active binding and does not enumerate track names.
+5. For a separate cue output, check **Cue mix mute follows channel** in Studio One. This setting affects other cue mixes as well. Independent routing, hardware monitoring and other inputs may still carry sound. Confirm each destination separately.
+6. Set toggle, mute and restore keys in **全局快捷键**. Default toggle is Ctrl+Alt+F8. F12 is reserved. Stop the existing listener before recording an already active shortcut. Configure monitor, position, margin, opacity, size, background and visibility in **状态浮窗**. Preview does not send MIDI.
+7. Choose **保存并启用**. Close the settings window while keeping the tray process running. Double-click the tray icon for settings or right-click to quit. Settings persist in %APPDATA%/StudioMute/config.json. Start the listener again after signing in by saving in the GUI. No startup entry is added automatically.
+
+## Independent Studio One startup
+
+- A controller-only PC needs no MIDI setup. The installer option for a new DAW host is off unless selected. For unattended host setup use /MERGETASKS="hostmidi" on a new host. Existing bindings use the default migration option.
+- The host step uses the Windows MIDI Services SDK to save one StudioMute A/B pair and sets the Windows midisrv service to Automatic. It never edits the song or Studio One device settings. Keep the missing-device warning enabled. Reboot before first use if asked. If the DAW was open, reopen it when safe.
+- In an elevated terminal, run `studiomute-core.exe provision` for the same setup. Exit 0 means ready, 10 means saved but Windows must restart, 20 means setup failed. `studiomute-core.exe setup` only checks the current ports. Restarting StudioMute cannot fix missing system ports.
+- Quitting, turning off startup or uninstalling the application leaves the OS pair and service available for the DAW. To retire the connection permanently, first remove the StudioMute B controller in every affected DAW account and check the projects. Only then remove the pair through Windows MIDI Settings. Leave other MIDI devices and system settings intact.
+- Validation on a DAW host must start with the original Studio One shortcut and no StudioMute process or SSH polling, both before first use and after uninstall. See AGENTS.md for release criteria.
+
+## State and safety
+
+The surface sends a toggle and reads back its mute LED. Until the first feedback, state is unknown. Move the actual M control in a safe session to establish feedback. Forced mute and restore refuse to guess when the state is unknown. Last feedback can become stale if the DAW changes mappings or stops sending MIDI without disconnecting. The indicator is not an audio meter or a privacy guarantee. An unknown result after a timeout requires checking the DAW before another toggle.
+
+## SSH
+
+Install the setup package on the DAW computer under the SSH login account. The remote agent runs from AppData/Local/Programs/StudioMute under the account home directory. Choose the Studio One host task during installation or run the elevated provision command there before binding the DAW. The OpenSSH account must start in its home directory, trust the destination host key and allow non-interactive key authentication. Test the SSH alias separately. StudioMute starts the remote agent over standard input and output, without opening another network port. An SSH session may see the Studio One process without access to its window title.
+
+
+## Build and test
+
+Install Rust stable (Windows GNU) and MinGW-w64 including windres, .NET 10 SDK and PowerShell 7. Run `pwsh -File ./Build.ps1`. Cargo outputs and MSBuild intermediates go to TEMP. The SDK installer script verifies the downloaded DLL against the pinned hash. See [Microsoft MIDI SDK release](https://github.com/microsoft/MIDI/releases/tag/inbox-preview-15) and the included license.
+
+For a hardware-independent round trip, close Studio One and disconnect any client of StudioMute B on a test machine with native MIDI Services. Run the following from core after preparing the ports with the built executable. This test actually sends channel 2 controller events.
+
+```powershell
+$env:CARGO_TARGET_DIR = Join-Path $env:TEMP 'StudioMute-target'
+../dist/studiomute-core.exe setup
+cargo test --locked
+cargo test --locked native_round_trip -- --ignored
+```
+
+## Verification scope
+
+Windows x64 local release validation covered native loopback with an emulated surface response, hotkey registration and conflict rollback, tray shutdown, dual-display enumeration, popup preview and SSH probing.
+
+
+## Windows startup
+
+Startup is off by default and is managed per machine and Windows account. The settings app reads the actual registrations. Opening the app or saving hotkeys never opts you in.
+
+Open **开机自启动**, select a method and role, and click **应用启动设置**. Use **快捷键与浮窗** on the controller after saving a binding. The optional **仅检查 MIDI 端口** login action only checks availability. No StudioMute login task is required on a DAW-only computer. Install the full settings directory there to manage startup locally. Keep the software in a stable location. Select **无** before moving or uninstalling it.
+
+- **无** removes StudioMute login registrations without closing the current listener.
+- **注册表** uses the current account's Run key.
+- **计划任务** uses a limited interactive logon task.
+- **服务** requires elevation by the current administrator account. A Windows service starts at boot and launches the selected action in that account's desktop session at sign-in. This does not start Studio One or provide hotkeys before sign-in.
+
+The startup helper uses the Windows .NET Framework 4.x runtime. The build script compiles it using the system Framework64 C# compiler. No login registration is part of the build.
+
+## Artwork
+StudioMute is an independent project and is not affiliated with Fender or PreSonus. Third-party artwork and trademarks in the icon are excluded from the code license. No rights to those marks are granted by the MIT license.
+
+Installer diagnostics: Inno Setup accepts /LOG="path". Local UI and resident state logs are written to %TEMP%/StudioMute-ui.log and %TEMP%/StudioMute-core.log. Each log resets after approximately 1 MiB. Commands and status codes are logged without audio, key bindings or device addresses.
+
+

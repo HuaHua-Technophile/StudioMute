@@ -1,0 +1,6 @@
+<Project>
+  <PropertyGroup>
+    <BaseIntermediateOutputPath>$(TEMP)\StudioMute-UI\obj\</BaseIntermediateOutputPath>
+    <BaseOutputPath>$(TEMP)\StudioMute-UI\bin\</BaseOutputPath>
+  </PropertyGroup>
+</Project>

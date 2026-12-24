@@ -1,0 +1,10 @@
+/dist/
+/agent/
+/core/target/
+**/obj/
+**/bin/
+.vs/
+*.user
+*.zip
+/release/
+/audit/

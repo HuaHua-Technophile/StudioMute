@@ -1,0 +1,276 @@
+//! SSH configuration discovery is offline. Only an explicit probe or control
+//! request connects, using the user's OpenSSH host keys and key configuration.
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde_json::json;
+use std::{
+    env, fs,
+    io::{BufRead, BufReader, Read, Write},
+    os::windows::process::CommandExt,
+    path::PathBuf,
+    process::{Child, ChildStdin, Command, Stdio},
+    sync::{
+        Mutex,
+        mpsc::{self, Receiver},
+    },
+    thread,
+    time::Duration,
+};
+
+const NO_WINDOW: u32 = 0x08000000;
+const PROBE: &str = include_str!("probe.ps1");
+const AGENT: &str = r".\AppData\Local\Programs\StudioMute\studiomute-core.exe agent";
+const MAX_LINE: u64 = 8192;
+const TIMEOUT: Duration = Duration::from_secs(7);
+
+fn valid_host(host: &str) -> bool {
+    !host.is_empty()
+        && host.len() <= 255
+        && !host.starts_with('-')
+        && host.bytes().any(|c| c.is_ascii_alphanumeric())
+        && host
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-_.:".contains(&c))
+}
+
+fn parse_hosts(config: &str) -> Vec<String> {
+    let mut result = vec![];
+    for line in config.trim_start_matches('\u{feff}').lines() {
+        let line = line.split('#').next().unwrap_or("").trim_start();
+        if let Some((key, aliases)) = line.split_once([' ', '\t', '=']) {
+            if key.eq_ignore_ascii_case("Host") {
+                for token in aliases
+                    .trim_start()
+                    .trim_start_matches('=')
+                    .split_whitespace()
+                {
+                    let name = token.trim_matches('"');
+                    if valid_host(name) && !name.eq_ignore_ascii_case("local") {
+                        result.push(name.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    result.sort_by_key(|s| s.to_ascii_lowercase());
+    result.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    result
+}
+
+pub fn hosts() -> Vec<String> {
+    env::var_os("USERPROFILE")
+        .and_then(|p| fs::read_to_string(PathBuf::from(p).join(".ssh").join("config")).ok())
+        .map(|config| parse_hosts(&config))
+        .unwrap_or_default()
+}
+
+fn system_tool(file: &str) -> Result<Command, String> {
+    let windows = env::var_os("SystemRoot").ok_or("缺少系统路径")?;
+    let mut cmd = Command::new(PathBuf::from(windows).join("System32").join(file));
+    cmd.creation_flags(NO_WINDOW);
+    Ok(cmd)
+}
+
+fn ssh(host: &str) -> Result<Command, String> {
+    if !valid_host(host) || host.eq_ignore_ascii_case("local") {
+        return Err("请使用具体的 SSH 别名或主机地址".into());
+    }
+    let mut cmd = system_tool(r"OpenSSH\ssh.exe")?;
+    cmd.args([
+        "-T",
+        "-oBatchMode=yes",
+        "-oStrictHostKeyChecking=yes",
+        "-oConnectTimeout=3",
+        "-oConnectionAttempts=1",
+        "-oServerAliveInterval=10",
+        "-oServerAliveCountMax=2",
+        "-oClearAllForwardings=yes",
+        "-oForwardAgent=no",
+        host,
+    ]);
+    Ok(cmd)
+}
+
+fn script(cmd: &mut Command, src: &str) {
+    let bytes = src
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect::<Vec<_>>();
+    cmd.args([
+        "-NoLogo",
+        "-NoProfile",
+        "-NonInteractive",
+        "-EncodedCommand",
+    ])
+    .arg(STANDARD.encode(bytes));
+}
+
+struct Link {
+    child: Child,
+    input: ChildStdin,
+    lines: Receiver<String>,
+}
+impl Drop for Link {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+impl Link {
+    fn start(mut cmd: Command) -> Result<Self, String> {
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("无法启动 OpenSSH 或 PowerShell：{e}"))?;
+        let input = child.stdin.take().unwrap();
+        let mut out = BufReader::new(child.stdout.take().unwrap());
+        let (tx, lines) = mpsc::sync_channel(2);
+        thread::spawn(move || {
+            loop {
+                let mut line = String::new();
+                if out.by_ref().take(MAX_LINE).read_line(&mut line).is_err()
+                    || !line.ends_with('\n')
+                    || tx.send(line).is_err()
+                {
+                    break;
+                }
+            }
+        });
+        Ok(Self {
+            child,
+            input,
+            lines,
+        })
+    }
+    fn line(&self) -> Result<String, String> {
+        self.lines
+            .recv_timeout(TIMEOUT)
+            .map(|s| s.trim().trim_start_matches('\u{feff}').to_owned())
+            .map_err(|e| match e {
+                mpsc::RecvTimeoutError::Timeout => {
+                    "连接超时，状态未确认。请检查主机和控制端。".into()
+                }
+                _ => "连接中断，状态未确认。请检查 SSH 主机密钥、登录权限和远端核心。".into(),
+            })
+    }
+}
+
+pub fn probe(host: &str) -> Result<String, String> {
+    let local = host.eq_ignore_ascii_case("local");
+    let mut cmd = if local {
+        system_tool(r"WindowsPowerShell\v1.0\powershell.exe")?
+    } else {
+        let mut cmd = ssh(host)?;
+        cmd.arg("powershell.exe");
+        cmd
+    };
+    script(&mut cmd, PROBE);
+    let line = Link::start(cmd)?.line()?;
+    let text = line
+        .strip_prefix("SM1 ")
+        .ok_or("未收到 StudioMute 设备信息")?;
+    Ok(if local {
+        text.split(" · ").take(2).collect::<Vec<_>>().join(" · ")
+    } else {
+        text.to_owned()
+    })
+}
+
+struct Session {
+    host: String,
+    link: Link,
+}
+static SESSION: Mutex<Option<Session>> = Mutex::new(None);
+
+fn validate(track: u8, action: &str) -> Result<(), String> {
+    if !(1..=8).contains(&track) || !matches!(action, "toggle" | "mute" | "live" | "status") {
+        return Err("无效通道或操作".into());
+    }
+    Ok(())
+}
+
+fn decode(line: &str) -> Result<Result<String, String>, String> {
+    let reply: serde_json::Value = serde_json::from_str(line).map_err(|_| "控制端回复无效")?;
+    let text = reply["result"].as_str().ok_or("缺少控制结果")?;
+    match (reply["ok"].as_bool(), text) {
+        (Some(true), "MUTED" | "LIVE" | "UNKNOWN" | "READY") => Ok(Ok(text.to_owned())),
+        (Some(false), _) => Ok(Err(text.to_owned())),
+        _ => Err("无法确认控制端状态".into()),
+    }
+}
+
+/// One request in flight. Never replay a toggle after a broken connection.
+pub fn control(host: &str, track: u8, action: &str) -> Result<String, String> {
+    validate(track, action)?;
+    let mut slot = SESSION.lock().map_err(|_| "请重启远程控制器")?;
+    let reuse = slot
+        .as_mut()
+        .is_some_and(|s| s.host == host && matches!(s.link.child.try_wait(), Ok(None)));
+    let mut session = match slot.take() {
+        Some(s) if reuse => s,
+        _ => {
+            let mut cmd = ssh(host)?;
+            cmd.arg(AGENT);
+            Session {
+                host: host.to_owned(),
+                link: Link::start(cmd)?,
+            }
+        }
+    };
+    let payload = json!({"track":track,"action":action});
+    session
+        .link
+        .input
+        .write_all(format!("{payload}\n").as_bytes())
+        .map_err(|_| "连接中断，未重发控制指令")?;
+    let result = decode(&session.link.line()?)?;
+    *slot = Some(session);
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn aliases_ignore_patterns_and_comments() {
+        assert_eq!(
+            parse_hosts(
+                "\u{feff}Host FIRST second # other\n Host = first *.home !old\nHost=\"third\"\nHostName ignore"
+            ),
+            ["FIRST", "second", "third"]
+        );
+    }
+    #[test]
+    fn reject_ssh_flags_and_shell_characters() {
+        for h in [
+            "",
+            "-F",
+            "host|more",
+            "my host",
+            "evil\nhost",
+            "*",
+            "a@host",
+        ] {
+            assert!(!valid_host(h));
+        }
+        for h in ["studio-lan", "192.168.0.2", "fd00::1"] {
+            assert!(valid_host(h));
+        }
+    }
+    #[test]
+    fn connection_check_is_not_a_mute_readback() {
+        assert!(validate(2, "status").is_ok());
+        assert!(validate(0, "toggle").is_err());
+        assert!(decode(r#"{"ok":true,"result":"ok"}"#).is_err());
+        assert_eq!(
+            decode(r#"{"ok":true,"result":"READY"}"#).unwrap().unwrap(),
+            "READY"
+        );
+    }
+}
+pub fn disconnect() {
+    if let Ok(mut slot) = SESSION.lock() {
+        *slot = None;
+    }
+}
