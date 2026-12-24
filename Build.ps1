@@ -53,7 +53,8 @@ try {
         foreach ($destination in $targets) {
             $out = Join-Path $destination $name
             if (Test-Path -LiteralPath $out) {
-                if ((Get-Item -LiteralPath $out -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Linked output: $out" }
+                $item = Get-Item -LiteralPath $out -Force
+                if ($item.LinkType -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "Linked output: $out" }
                 if ((Get-FileHash -LiteralPath $out).Hash -eq $hash) { continue }
             }
             Copy-Item -LiteralPath $file -Destination $out -Force

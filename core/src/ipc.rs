@@ -232,7 +232,7 @@ fn serve_one(f: &mut File, c: &Config) -> Answer {
     }
     let mut buf = vec![0; n];
     f.read_exact(&mut buf).map_err(err)?;
-    let v: Value = serde_json::from_slice(&buf).map_err(err)?;
+    let v = packet(&buf)?;
     let op = v["op"].as_str().ok_or("无效请求")?;
     if op == "title" {
         return midi::studio().map(|s| s.1);
@@ -272,8 +272,8 @@ fn serve_one(f: &mut File, c: &Config) -> Answer {
     }
     r
 }
-pub fn listen(c: Config) {
-    thread::spawn(move || unsafe {
+pub fn listen(c: Config) -> Result<(), String> {
+    let mut file = unsafe {
         let name: Vec<u16> = pipe(std::process::id()).encode_utf16().chain([0]).collect();
         let h = CreateNamedPipeW(
             name.as_ptr(),
@@ -286,20 +286,30 @@ pub fn listen(c: Config) {
             std::ptr::null(),
         );
         if h == INVALID_HANDLE_VALUE {
-            return;
+            return Err(format!(
+                "无法建立后台通信：{}",
+                std::io::Error::last_os_error()
+            ));
         }
-        let mut file = File::from_raw_handle(h);
-        loop {
-            if ConnectNamedPipe(h, std::ptr::null_mut()) != 0
-                || GetLastError() == ERROR_PIPE_CONNECTED
-            {
-                let result = serve_one(&mut file, &c);
-                let reply = serde_json::to_vec(&result).unwrap_or_default();
-                if reply.len() <= FRAME && file.write_all(&reply).is_ok() {
-                    let _ = readable(&file, Duration::from_millis(300));
+        File::from_raw_handle(h)
+    };
+    thread::Builder::new()
+        .name("ipc".into())
+        .spawn(move || unsafe {
+            let h = file.as_raw_handle();
+            loop {
+                if ConnectNamedPipe(h, std::ptr::null_mut()) != 0
+                    || GetLastError() == ERROR_PIPE_CONNECTED
+                {
+                    let result = serve_one(&mut file, &c);
+                    let reply = serde_json::to_vec(&result).unwrap_or_default();
+                    if reply.len() <= FRAME && file.write_all(&reply).is_ok() {
+                        let _ = readable(&file, Duration::from_millis(300));
+                    }
                 }
+                DisconnectNamedPipe(h);
             }
-            DisconnectNamedPipe(h);
-        }
-    });
+        })
+        .map_err(err)?;
+    Ok(())
 }

@@ -50,9 +50,11 @@ sealed class Rule
     // A missing ID denotes an older single-rule file. It must be stable across
     // deserializations, including the comparison after a drag or external edit.
     public string id {get;set;}="";
+    [System.Text.Json.Serialization.JsonRequired]
     public string host {get;set;}="local";
     public string label {get;set;}="AI 人声";
     public bool enabled {get;set;}=true;
+    [System.Text.Json.Serialization.JsonRequired]
     public int track {get;set;}=2;
     public int[] tracks {get;set;}=[];
     public string song {get;set;}="";
@@ -132,9 +134,26 @@ sealed partial class SettingsWindow : Window
     bool dirty,busy,collecting,closing,advertise,started;
     Rule ActiveRule=>all[selected];
     UiSettings personal=new();
-    string? configVersion;
+    string? configVersion,preferenceVersion,preferenceError;
+    const int MaxJsonBytes=256*1024;
+    static readonly JsonSerializerOptions fileJson=new(){
+        UnmappedMemberHandling=System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow,
+        AllowDuplicateProperties=false
+    };
+    // Match the core's byte limit. Permit atomic file replacement by a running overlay.
+    static string? ReadJson(string path){
+        try{
+            using var f=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read|FileShare.Delete);
+            if(f.Length>MaxJsonBytes)throw new IOException("设置文件超过 256 KB。");
+            var bytes=new byte[checked((int)f.Length)];
+            f.ReadExactly(bytes);
+            var start=bytes.AsSpan().StartsWith(Encoding.UTF8.Preamble)?3:0;
+            return new UTF8Encoding(false,true).GetString(bytes,start,bytes.Length-start);
+        }catch(FileNotFoundException){return null;}
+        catch(DirectoryNotFoundException){return null;}
+    }
     static Rule[] ParseRules(string text){
-        var root=JsonSerializer.Deserialize<Rule>(text,new JsonSerializerOptions{UnmappedMemberHandling=System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow,AllowDuplicateProperties=false})??throw new FormatException("规则为空。");
+        var root=JsonSerializer.Deserialize<Rule>(text,fileJson)??throw new FormatException("规则为空。");
         if(root.rules==null||root.rules.Length>=32||root.rules.Any(r=>r?.rules?.Length!=0))
             throw new FormatException("规则数超限或配置中出现空值或嵌套规则。");
         var rows=root.rules.Prepend(root).ToArray();
@@ -158,7 +177,7 @@ sealed partial class SettingsWindow : Window
     // A resident can write updated positions independently while the editor is open.
     // Merge drag-only changes; never silently overwrite an edit from another window.
     void SyncPositions(){
-        var current=File.Exists(Config)?File.ReadAllText(Config):null;
+        var current=ReadJson(Config);
         if(current==configVersion)return;
         if(current==null||configVersion==null)throw new IOException("配置已在其他窗口更改，请重新打开设置。");
         var before=ParseRules(configVersion);
@@ -243,7 +262,7 @@ sealed partial class SettingsWindow : Window
     }
     void ReadSettings(){
         try{
-            configVersion=File.Exists(Config)?File.ReadAllText(Config):null;
+            configVersion=ReadJson(Config);
             Rule[] list=configVersion!=null?ParseRules(configVersion):[new()];
             advertise=list[0].advertise;list[0].advertise=false;
             all.AddRange(list);
@@ -253,21 +272,41 @@ sealed partial class SettingsWindow : Window
             loadError="配置读取失败，请先备份并修复配置。"+ex.Message;
             saveState.Text="配置无效";resident.Text="控制已停用";
         }
-        try{if(File.Exists(Personal)) personal=JsonSerializer.Deserialize<UiSettings>(File.ReadAllText(Personal))??new();}
-        catch(Exception){personal=new();}
+        try{
+            preferenceVersion=ReadJson(Personal);
+            if(preferenceVersion!=null)
+                personal=JsonSerializer.Deserialize<UiSettings>(preferenceVersion,fileJson)??throw new FormatException();
+        }catch(Exception){
+            preferenceError="偏好文件读取失败。请备份并修复 preferences.json 后重新打开设置。";
+            personal=new();
+        }
         personal.hosts=(personal.hosts??[]).Where(s=>!string.IsNullOrWhiteSpace(s)).Select(Canonical).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        result.Text=loadError??"选择规则后可编辑音轨、快捷键与浮窗。";
+        result.Text=loadError??preferenceError??"选择规则后可编辑音轨、快捷键与浮窗。";
         device=ActiveRule.host;
     }
     void ApplyTheme()=>ApplyGlass();
     bool StoreUi(){
         string? tmp=null;
         try{
+            if(preferenceError!=null)throw new IOException(preferenceError);
+            var text=JsonSerializer.Serialize(personal);
+            var bytes=Encoding.UTF8.GetBytes(text);
+            if(bytes.Length>MaxJsonBytes)throw new IOException("偏好文件超过 256 KB。");
             Directory.CreateDirectory(Folder);
             tmp=Path.Combine(Path.GetTempPath(),$"StudioMute-{Guid.NewGuid():N}.json");
             using(var f=new FileStream(tmp,FileMode.CreateNew,FileAccess.Write,FileShare.None))
-                JsonSerializer.Serialize(f,personal);
-            File.Move(tmp,Personal,true);
+                f.Write(bytes);
+            // A second editor can update devices while the appearance timer is pending.
+            using var gate=new Mutex(false,@"Local\StudioMute.Preferences.v1");
+            try{
+                if(!gate.WaitOne(0))throw new IOException("另一个窗口正在保存偏好，请稍后重试。");
+            }catch(AbandonedMutexException){/* This thread now owns the mutex. */}
+            try{
+                if(preferenceVersion!=ReadJson(Personal))
+                    throw new IOException("设备或外观已在其他窗口更改，请重新打开设置。");
+                File.Move(tmp,Personal,true);
+                preferenceVersion=text;
+            }finally{gate.ReleaseMutex();}
             return true;
         }catch(Exception ex){App.TraceEvent("preferences",ex.GetType().Name);result.Text="保存偏好失败。"+ex.Message;return false;}
         finally{try{if(tmp!=null)File.Delete(tmp);}catch(IOException){}catch(UnauthorizedAccessException){}}
@@ -282,7 +321,7 @@ sealed partial class SettingsWindow : Window
         if(closing)return;
         area.Children.Clear();refreshers.Clear();
         ruleActions.Visibility=page==Appearance?Visibility.Collapsed:Visibility.Visible;
-        if(page==Appearance && !appearancePending)result.Text=AppearanceHint;
+        if(page==Appearance && !appearancePending)result.Text=preferenceError??AppearanceHint;
         else if(page!=Appearance && result.Text==AppearanceHint)result.Text=loadError??"选择规则后可编辑音轨、快捷键与浮窗。";
         heading.Text=Pages[page].title;summary.Text=Pages[page].subtitle;
         if(page is Binding or Hotkeys or Overlay)area.Children.Add(RuleSelector());
@@ -553,7 +592,7 @@ sealed partial class SettingsWindow : Window
             screens=second.Result.Deserialize<string[]>()??[];
             if(multicast)nearby=(await Call("discover",ActiveRule)).Deserialize<string[]>()??[];
             if(redraw||page is Devices or Overlay or Binding)Render();
-            result.Text=loadError??(multicast?$"局域网发现了 {nearby.Length} 台设备。连接前请核对 SSH 主机。":"已读取本机设备、SSH 别名和显示器。");
+            result.Text=loadError??preferenceError??(multicast?$"局域网发现了 {nearby.Length} 台设备。连接前请核对 SSH 主机。":"已读取本机设备、SSH 别名和显示器。");
         }catch(Exception ex){result.Text=ex.Message;}
         finally{End();}
     }
@@ -562,7 +601,9 @@ sealed partial class SettingsWindow : Window
         if(!File.Exists(Config)){DropStates("后台未启动");return;}
         var rev=epoch;collecting=true;
         try {
-            if(configVersion!=File.ReadAllText(Config)){SyncPositions();if(page==Overlay)Render();}
+            var prior=configVersion;
+            SyncPositions();
+            if(prior!=configVersion&&page==Overlay)Render();
             var currentStates=(await Call("states",ActiveRule)).Deserialize<string[]>()??[];
             if(closing||rev!=epoch)return;
             SyncPositions();
@@ -622,14 +663,14 @@ sealed partial class SettingsWindow : Window
             if(cmd=="probe"){deviceInfo[r.host]=response;Render();}
             if(cmd=="stop"){states=[];resident.Text="后台已停止";RefreshBadges();}
             if(cmd=="save"){
-                var saved=File.ReadAllText(Config);
+                var saved=ReadJson(Config)??throw new IOException("没有找到保存后的配置。");
                 var rows=ParseRules(saved);
-                // Compare IDs and targets with the exact request. A second process
-                // may have changed the file between save completion and this read.
-                static string Identity(Rule row)=>JsonSerializer.Serialize(new {
-                    row.id,row.host,row.track,row.tracks,row.group,row.song,row.trackId,row.enabled
-                });
-                if(!rows.Select(Identity).SequenceEqual(payload.rules.Prepend(payload).Select(Identity)))
+                // A second editor may have changed the file after the core saved it.
+                // A target-only comparison would accept stale hotkeys or overlay edits.
+                var requested=payload.rules.Prepend(payload).ToArray();
+                payload.rules=[];
+                if(!rows.Zip(requested).All(pair=>JsonSerializer.Serialize(pair.First)==JsonSerializer.Serialize(pair.Second))
+                    || rows.Length!=requested.Length)
                     throw new IOException("保存后规则已改变，请重新打开设置。");
                 for(int i=0;i<rows.Length;i++)all[i].id=rows[i].id;
                 configVersion=saved;

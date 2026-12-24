@@ -2,6 +2,12 @@
 [CmdletBinding()]
 param([string]$MidiPackage)
 $ErrorActionPreference = 'Stop'
+function Assert-PackagePath([string]$Path) {
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    if ($item -and (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.LinkType)) {
+        throw "Linked package path: $Path"
+    }
+}
 function Write-PackageZip([string]$Root, [string[]]$Paths, [string]$Output, [switch]$Portable) {
     $temp = Join-Path $env:TEMP ("StudioMute-zip-" + [guid]::NewGuid().ToString('N') + '.zip')
     try {
@@ -17,7 +23,12 @@ function Write-PackageZip([string]$Root, [string[]]$Paths, [string]$Output, [swi
             }
             if ($Portable) { [void]$archive.CreateEntry('portable.flag') }
         } finally { $archive.Dispose() }
+        Assert-PackagePath $Output
+        if (Test-Path -LiteralPath $Output -PathType Container) { throw "Expected a file: $Output" }
         Copy-Item -LiteralPath $temp -Destination $Output -Force
+        if ((Get-FileHash -LiteralPath $temp).Hash -ne (Get-FileHash -LiteralPath $Output).Hash) {
+            throw "Archive verification failed: $Output"
+        }
     } finally {
         if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp }
     }
@@ -71,9 +82,13 @@ try {
     if ($payload.Count -eq 0 -or ($payload | Sort-Object -Unique).Count -ne $payload.Count) {
         throw 'Empty or duplicate installer file list.'
     }
+    $prefix = Join-Path $PSScriptRoot "release\StudioMute-$version"
+    Assert-PackagePath "$PSScriptRoot\release"
+    foreach ($suffix in 'Setup-x64.exe','Portable-x64.zip','source.zip') {
+        Assert-PackagePath "$prefix-$suffix"
+    }
     & $compiler /Q .\StudioMute.iss
     if ($LASTEXITCODE) { throw 'Installer build failed' }
-    $prefix = Join-Path $PSScriptRoot "release\StudioMute-$version"
     Write-PackageZip -Root "$PSScriptRoot\dist" -Paths $payload -Output "$prefix-Portable-x64.zip" -Portable
     Write-PackageZip -Root $PSScriptRoot -Paths $sources -Output "$prefix-source.zip"
 } finally { Pop-Location }

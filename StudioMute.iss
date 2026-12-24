@@ -1,7 +1,7 @@
 ﻿[Setup]
 AppId={{4C735B01-94D1-4DBD-9D7C-3E8DC9C12B4B}
 AppName=StudioMute
-AppVersion=0.5.0
+AppVersion=0.5.1
 AppPublisher=StudioMute contributors
 DefaultDirName={localappdata}\Programs\StudioMute
 DisableDirPage=yes
@@ -15,7 +15,7 @@ MinVersion=10.0.19041
 SetupIconFile=assets\StudioMute.ico
 UninstallDisplayIcon={app}\StudioMute.Settings.exe
 OutputDir=release
-OutputBaseFilename=StudioMute-0.5.0-Setup-x64
+OutputBaseFilename=StudioMute-0.5.1-Setup-x64
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
@@ -80,6 +80,8 @@ Source: "dist\WebView2Loader.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "dist\Windows.Devices.Midi2.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "dist\Windows.Devices.Midi2.LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "dist\WinRT.Runtime.dll"; DestDir: "{app}"; Flags: ignoreversion
+[InstallDelete]
+Type: files; Name: "{userdesktop}\StudioMute.lnk"; Check: RemoveDesktopShortcut
 [Icons]
 Name: "{userprograms}\StudioMute"; Filename: "{app}\StudioMute.Settings.exe"; WorkingDir: "{app}"; IconFilename: "{app}\StudioMute.ico"; AppUserModelID: "StudioMute.Desktop.Settings"; Comment: "StudioMute - Studio One"
 Name: "{userdesktop}\StudioMute"; Filename: "{app}\StudioMute.Settings.exe"; WorkingDir: "{app}"; IconFilename: "{app}\StudioMute.ico"; AppUserModelID: "StudioMute.Desktop.Settings"; Comment: "StudioMute - Studio One"; Tasks: desktopicon
@@ -89,6 +91,30 @@ Filename: "{app}\StudioMute.Settings.exe"; Description: "{cm:LaunchProgram,Studi
 var
   BoundHost, Provisioned, RebootForMidi: Boolean;
 
+
+function PortableFolder: Boolean;
+begin
+  Result := FileExists(ExpandConstant('{app}\portable.flag')) or
+            DirExists(ExpandConstant('{app}\portable.flag'));
+end;
+
+function RemoveDesktopShortcut: Boolean;
+var
+  Shell, Link: Variant;
+  Path: String;
+begin
+  Result := False;
+  if WizardIsTaskSelected('desktopicon') then Exit;
+  Path := ExpandConstant('{userdesktop}\StudioMute.lnk');
+  if not FileExists(Path) then Exit;
+  try
+    Shell := CreateOleObject('WScript.Shell');
+    Link := Shell.CreateShortcut(Path);
+    Result := CompareText(Link.TargetPath, ExpandConstant('{app}\StudioMute.Settings.exe')) = 0;
+  except
+    Log('Unrecognized desktop shortcut kept.');
+  end;
+end;
 
 function VerifyStop(const ExeName: String): String;
 var
@@ -111,6 +137,8 @@ var
   Code: Integer;
 begin
   if CurUninstallStep <> usUninstall then Exit;
+  if PortableFolder then
+    RaiseException('Move the portable copy and its data to a separate folder before uninstalling.');
   Helper := ExpandConstant('{app}\StudioMute.Startup.exe');
   if FileExists(Helper) then
   begin
@@ -190,8 +218,25 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Code: Integer;
+  RegisteredDir: String;
 begin
   Result := '';
+  if PortableFolder then
+  begin
+    Result := 'The target contains a portable StudioMute copy. Keep it in a separate folder.';
+    Exit;
+  end;
+  // Never run an executable found at a fresh installation destination.
+  if RegQueryStringValue(HKCU,
+     'Software\Microsoft\Windows\CurrentVersion\Uninstall\{4C735B01-94D1-4DBD-9D7C-3E8DC9C12B4B}_is1',
+     'InstallLocation', RegisteredDir) and (RegisteredDir <> '') then
+  begin
+    if CompareText(AddBackslash(RegisteredDir), AddBackslash(ExpandConstant('{app}'))) <> 0 then
+      Result := 'Uninstall the existing StudioMute installation before changing its location.';
+  end
+  else if FileExists(ExpandConstant('{app}\studiomute-core.exe')) then
+    Result := 'The target contains an unregistered StudioMute core. Move it to a separate folder before installing.';
+  if Result <> '' then Exit;
   if Provisioned or not (BoundHost or WizardIsTaskSelected('hostmidi')) then
   begin
     Result := VerifyStop(ExpandConstant('{app}\studiomute-core.exe'));

@@ -188,18 +188,17 @@ fn validate(track: u8, action: &str) -> Result<(), String> {
     }
     Ok(())
 }
-fn decode(line: &str) -> Result<Result<String, String>, String> {
-    let reply: Value = serde_json::from_str(line).map_err(|_| "控制端回复无效")?;
+fn decode(reply: Value) -> Result<String, String> {
     let text = reply["result"].as_str().ok_or("缺少控制结果")?;
     match (reply["ok"].as_bool(), text) {
-        (Some(true), "MUTED" | "LIVE" | "UNKNOWN" | "READY") => Ok(Ok(text.to_owned())),
-        (Some(false), _) => Ok(Err(text.to_owned())),
+        (Some(true), "MUTED" | "LIVE" | "UNKNOWN") => Ok(text.to_owned()),
+        (Some(false), _) => Err(text.to_owned()),
         _ => Err("无法确认控制端状态".into()),
     }
 }
 /// Keep one connection per explicit target, serializing requests to that host
 /// only. On transport failure drop the connection; never replay a toggle.
-fn exchange(host: &str, payload: Value) -> Result<String, String> {
+fn exchange(host: &str, payload: Value) -> Result<Value, String> {
     if !valid_host(host) || host.eq_ignore_ascii_case("local") {
         return Err("无效 SSH 地址".into());
     }
@@ -226,12 +225,12 @@ fn exchange(host: &str, payload: Value) -> Result<String, String> {
         .write_all(format!("{payload}\n").as_bytes())
         .map_err(|_| "连接中断，未重发控制指令")?;
     let line = link.line()?;
-    let packet: Value = serde_json::from_str(&line).map_err(|_| "机架端响应无效")?;
+    let packet = crate::packet(line.as_bytes()).map_err(|_| "机架端响应无效")?;
     if !packet["ok"].is_boolean() || packet.get("result").is_none() {
         return Err("机架端响应不完整".into());
     }
     *slot = Some(link);
-    Ok(line)
+    Ok(packet)
 }
 fn new_agent(host: &str) -> Result<Link, String> {
     let mut cmd = ssh(host)?;
@@ -240,11 +239,10 @@ fn new_agent(host: &str) -> Result<Link, String> {
 }
 pub fn control(host: &str, track: u8, action: &str) -> Result<String, String> {
     validate(track, action)?;
-    decode(&exchange(host, json!({"track":track,"action":action}))?)?
+    decode(exchange(host, json!({"track":track,"action":action}))?)
 }
 fn query(host: &str, payload: Value) -> Result<Value, String> {
-    let reply: Value = serde_json::from_str(&exchange(host, payload)?)
-        .map_err(|_| "机架端响应无效，请升级两端 StudioMute")?;
+    let reply = exchange(host, payload)?;
     if reply["ok"] != true {
         return Err(reply["result"]
             .as_str()
@@ -267,10 +265,10 @@ pub fn bound_control(
         let slot = tracks::resolve(song, track_id, track)?;
         return crate::midi::control(slot, action);
     }
-    decode(&exchange(
+    decode(exchange(
         host,
         json!({"op":"bound","song":song,"id":track_id,"track":track,"intent":action}),
-    )?)?
+    )?)
 }
 
 pub fn tracks(host: &str) -> Result<Value, String> {
@@ -351,10 +349,11 @@ mod tests {
     fn connection_check_is_not_a_mute_readback() {
         assert!(validate(2, "status").is_ok());
         assert!(validate(0, "toggle").is_err());
-        assert!(decode(r#"{"ok":true,"result":"ok"}"#).is_err());
+        assert!(decode(json!({"ok":true,"result":"ok"})).is_err());
+        assert!(decode(json!({"ok":true,"result":"READY"})).is_err());
         assert_eq!(
-            decode(r#"{"ok":true,"result":"READY"}"#).unwrap().unwrap(),
-            "READY"
+            decode(json!({"ok":true,"result":"MUTED"})).unwrap(),
+            "MUTED"
         );
     }
 }

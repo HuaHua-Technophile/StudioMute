@@ -56,8 +56,18 @@ sealed class Startup : ServiceBase {
     }
     static string ServicePath(string sid){
         object raw=Registry.GetValue(@"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\"+NameFor(sid),"ImagePath",null);
-        if(raw!=null&&!Belongs(raw as string,ServicePrefix(sid)))
-            throw new InvalidOperationException("Unexpected StudioMute service registration.");
+        if(raw!=null){
+            // The service command contains a Base64-encoded path. Comparing the
+            // encoded text case-insensitively could accept a different account path.
+            var command=raw as string;
+            var prefix=Quote(Path.Combine(ServiceDirectory(sid),"StudioMute.Startup.exe"))+" service "+sid+" ";
+            if(command==null || !command.StartsWith(prefix,StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Unexpected StudioMute service registration.");
+            var fields=command.Substring(prefix.Length).Split(' ');
+            if(fields.Length!=2 || (fields[1]!="serve" && fields[1]!="setup") ||
+                !String.Equals(Encoding.Unicode.GetString(Convert.FromBase64String(fields[0])),Core,StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Unexpected StudioMute service registration.");
+        }
         return raw as string;
     }
     static string ValidateTask(dynamic t){
@@ -174,13 +184,16 @@ sealed class Startup : ServiceBase {
             }
         }
     }
+    static void CheckServiceDirectory(string dir,string path){
+        if(Directory.Exists(dir) && Directory.GetFileSystemEntries(dir).Any(p=>
+            !String.Equals(p,path,StringComparison.OrdinalIgnoreCase) || !File.Exists(p)))
+            throw new IOException("Unexpected service directory contents.");
+    }
     static void RemoveRegistered(string name,string dir,string path,bool running){
         // Keep SCM ownership until the image and its dedicated directory are gone.
         // A locked image must remain retryable, including during install rollback.
         bool hadDir=Directory.Exists(dir);
-        if(hadDir && Directory.GetFileSystemEntries(dir).Any(p=>
-            !String.Equals(p,path,StringComparison.OrdinalIgnoreCase) || !File.Exists(p)))
-            throw new IOException("Unexpected service directory contents.");
+        CheckServiceDirectory(dir,path);
         byte[] previous=File.Exists(path)?File.ReadAllBytes(path):null;
         bool removedImage=false,removedDir=false;
         StopService(name);
@@ -217,6 +230,7 @@ sealed class Startup : ServiceBase {
         }
         string line=ServicePrefix(sid)+" "+role;
         if(old==null && Directory.Exists(dir))throw new IOException("Existing service directory.");
+        CheckServiceDirectory(dir,path);
         bool created=false,stopped=false,replace=false,running=old!=null && WasRunning(name);
         byte[] previous=null;
         try{
@@ -298,7 +312,9 @@ sealed class Startup : ServiceBase {
                 return 0;
             }
             if(a.Length==3&&a[0]=="set"){
-                using(var gate=new Mutex(false,@"Local\"+NameFor(Sid)+".Apply")){
+                // HKCU, Task Scheduler and SCM entries are shared by all of this
+                // user's sessions, including an SSH or remote desktop session.
+                using(var gate=new Mutex(false,@"Global\"+NameFor(Sid)+".Apply")){
                     try{if(!gate.WaitOne(0))return 36;}
                     catch(AbandonedMutexException){}
                     try{return Apply(a[1],role);}finally{gate.ReleaseMutex();}

@@ -245,6 +245,9 @@ pub fn save(c: &Config) -> Answer {
     let p = path();
     fs::create_dir_all(p.parent().unwrap()).map_err(err)?;
     let bytes = serde_json::to_vec_pretty(c).map_err(err)?;
+    if bytes.len() as u64 > MAX_FRAME {
+        return Err("保存后的配置过大，请精简规则".into());
+    }
     let old = match fs::read(&p) {
         Ok(v) => Some(v),
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
@@ -370,9 +373,32 @@ fn make_window(class: &str) -> Result<HWND, String> {
 
 struct Reply {
     i: usize,
-    state: String,
+    received: bool,
     manual: bool,
     done: bool,
+}
+impl Reply {
+    fn feedback(&self, rule: &Config) -> String {
+        if self.received {
+            cached_state(rule)
+        } else {
+            "UNKNOWN".into()
+        }
+    }
+}
+#[test]
+fn delayed_feedback_uses_latest_state_and_rejects_errors() {
+    let c = Config {
+        id: "desktop-queued-feedback".into(),
+        ..Config::default()
+    };
+    let (tx, rx) = mpsc::channel();
+    cache_state(&c, "MUTED");
+    send_result(&tx, 0, Ok("MUTED".into()), false, true);
+    cache_state(&c, "LIVE");
+    assert_eq!(rx.recv().unwrap().feedback(&c), "LIVE");
+    send_result(&tx, 0, Err("link".into()), false, true);
+    assert_eq!(rx.recv().unwrap().feedback(&c), "UNKNOWN");
 }
 struct Worker {
     requests: mpsc::Sender<Option<Binding>>,
@@ -384,10 +410,10 @@ struct Worker {
     poll: Instant,
 }
 fn send_result(tx: &mpsc::Sender<Reply>, i: usize, r: Answer, manual: bool, done: bool) {
-    let state = r.unwrap_or_else(|_| "UNKNOWN".into());
+    let received = r.is_ok();
     let _ = tx.send(Reply {
         i,
-        state,
+        received,
         manual,
         done,
     });
@@ -554,6 +580,11 @@ pub fn serve(c: Config, demo: bool) -> Answer {
         } else {
             host_class()
         };
+        // start() treats the host window as the readiness signal. Publish
+        // it only after the pipe and its serving thread exist.
+        if !demo {
+            ipc::listen(c)?;
+        }
         let h = make_window(&class)?;
         if SetTimer(h, 1, 16, None) == 0 {
             DestroyWindow(h);
@@ -565,7 +596,7 @@ pub fn serve(c: Config, demo: bool) -> Answer {
         let mut workers = Vec::new();
         if !demo {
             tray(h, true);
-            ipc::listen(c);
+
             for (i, rule) in rules.iter().enumerate() {
                 workers.push(
                     rule.enabled
@@ -629,7 +660,10 @@ pub fn serve(c: Config, demo: bool) -> Answer {
                             }
                             worker.holding = !r.done;
                             worker.poll = now + Duration::from_millis(900);
-                            view.update(r.i, &rules[r.i], &r.state, r.manual, now);
+                            // A tray or drag loop can delay the UI beyond the cache lifetime.
+                            // A newer IPC action may also have superseded this reply.
+                            let state = r.feedback(&rules[r.i]);
+                            view.update(r.i, &rules[r.i], &state, r.manual, now);
                         }
                     }
                     if let Some(stop) = closing {

@@ -12,7 +12,13 @@ $file = Join-Path $Destination $name
 function Test-MidiHash([string]$Path, [string]$Hash) {
     (Test-Path -LiteralPath $Path -PathType Leaf) -and ((Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -eq $Hash)
 }
-[void](New-Item -ItemType Directory -Force $Destination)
+foreach ($path in @($Destination,$file,(Join-Path $Destination 'Windows.Devices.Midi2.LICENSE.txt'))) {
+    $item = Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+    if ($item -and (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.LinkType)) {
+        throw "Linked MIDI destination: $path"
+    }
+}
+[void](New-Item -ItemType Directory -Force -Path $Destination)
 Copy-Item -LiteralPath "$PSScriptRoot\Windows.Devices.Midi2.LICENSE.txt" -Destination $Destination -Force
 if (!$Package -and (Test-MidiHash $file $dllHash)) { Write-Output "Verified $file"; return }
 $work = Join-Path $env:TEMP ("StudioMute-Midi-" + [guid]::NewGuid().ToString('N'))

@@ -41,7 +41,17 @@ fn clean(s: &str) -> String {
     s.chars().filter(|c| !c.is_control()).take(128).collect()
 }
 fn uid(s: &str) -> Option<String> {
-    let hex = s.trim_matches(['{', '}']).replace('-', "");
+    let raw = if let Some(rest) = s.strip_prefix('{') {
+        rest.strip_suffix('}')?
+    } else {
+        s
+    };
+    if raw.len() != 32
+        && !(raw.len() == 36 && [8, 13, 18, 23].iter().all(|i| raw.as_bytes()[*i] == b'-'))
+    {
+        return None;
+    }
+    let hex = raw.replace('-', "");
     (hex.len() == 32 && hex.bytes().all(|c| c.is_ascii_hexdigit()))
         .then(|| hex.to_ascii_uppercase())
 }
@@ -104,12 +114,14 @@ fn parse(mixer: &str, console: &str) -> R<Snapshot> {
         .descendants()
         .filter(|n| n.is_element() && n.tag_name().name().ends_with("Channel"))
     {
-        let Some(id) = channel
+        let mut ids = channel
             .children()
-            .find(|n| n.has_tag_name("UID") && role(*n, "uniqueID"))
-            .and_then(|n| n.attribute("uid"))
-            .and_then(uid)
-        else {
+            .filter(|n| n.has_tag_name("UID") && role(*n, "uniqueID"));
+        let first = ids.next();
+        if ids.next().is_some() {
+            return Err("同一通道有多个标识，无法安全绑定".into());
+        }
+        let Some(id) = first.and_then(|n| n.attribute("uid")).and_then(uid) else {
             continue;
         };
         let index = slots.get(&id).copied().unwrap_or(0);
@@ -436,6 +448,22 @@ mod tests {
             r#"<MixerConsole><ChannelShowHidePreset x:id="RemoteBank"><List x:id="visible">{ids}</List></ChannelShowHidePreset></MixerConsole>"#
         );
         parse(&mix, &console)
+    }
+    #[test]
+    fn reject_ambiguous_channel_ids() {
+        assert_eq!(
+            uid("{00000000-0000-0000-0000-000000000001}").as_deref(),
+            Some(A)
+        );
+        assert!(uid(&format!("{{{A}")).is_none());
+        assert!(uid(&format!("{A}-")).is_none());
+        let mix = format!(
+            r#"<AudioTrackChannel><UID x:id="uniqueID" uid="{A}"/><UID x:id="uniqueID" uid="{B}"/></AudioTrackChannel>"#
+        );
+        let bank = format!(
+            r#"<ChannelShowHidePreset x:id="RemoteBank"><List x:id="visible"><UID uid="{A}"/></List></ChannelShowHidePreset>"#
+        );
+        assert!(parse(&mix, &bank).is_err());
     }
     #[test]
     fn remote_bank_controls_order_even_with_duplicate_names() {

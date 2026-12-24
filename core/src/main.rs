@@ -213,32 +213,79 @@ fn frame(input: &mut impl BufRead) -> Result<Option<String>, String> {
     }
     Ok(Some(line))
 }
+// serde_json::Value normally keeps only the last occurrence of each field.
+// Reject ambiguous messages before interpreting a target or resident policy.
+fn packet(bytes: &[u8]) -> Result<Value, String> {
+    use serde::de::{Error, MapAccess, SeqAccess, Visitor};
+    struct Unique(Value);
+    impl<'de> Deserialize<'de> for Unique {
+        fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            d.deserialize_any(Json).map(Unique)
+        }
+    }
+    struct Json;
+    impl<'de> Visitor<'de> for Json {
+        type Value = Value;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("StudioMute JSON")
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
+            let mut obj = serde_json::Map::new();
+            while let Some(key) = map.next_key::<String>()? {
+                if obj.contains_key(&key) {
+                    return Err(A::Error::custom("JSON 字段重复，已取消操作"));
+                }
+                obj.insert(key, map.next_value::<Unique>()?.0);
+            }
+            Ok(Value::Object(obj))
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
+            let mut items = Vec::new();
+            while let Some(Unique(v)) = seq.next_element()? {
+                items.push(v);
+            }
+            Ok(Value::Array(items))
+        }
+        fn visit_bool<E>(self, v: bool) -> Result<Value, E> {
+            Ok(v.into())
+        }
+        fn visit_str<E>(self, v: &str) -> Result<Value, E> {
+            Ok(v.into())
+        }
+        fn visit_u64<E>(self, v: u64) -> Result<Value, E> {
+            Ok(v.into())
+        }
+        fn visit_i64<E>(self, v: i64) -> Result<Value, E> {
+            Ok(v.into())
+        }
+    }
+    serde_json::from_slice::<Unique>(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes))
+        .map(|v| v.0)
+        .map_err(err)
+}
+fn config_packet(value: Value, explicit_targets: bool) -> Result<Config, String> {
+    if explicit_targets {
+        let children = value.get("rules").and_then(Value::as_array);
+        for row in std::iter::once(&value).chain(children.into_iter().flatten()) {
+            if row.get("host").is_none() || row.get("track").is_none() {
+                return Err("缺少设备或通道，已取消".into());
+            }
+        }
+    }
+    serde_json::from_value(value).map_err(err)
+}
 fn decode_request(cmd: &str, line: &str) -> Result<(Config, bool), String> {
-    let mut value: Value =
-        serde_json::from_str(line.trim_start_matches('\u{feff}')).map_err(err)?;
+    let mut value = packet(line.as_bytes())?;
     let obj = value.as_object_mut().ok_or("请求需要对象")?;
     let resident = match obj.remove("requireResident") {
         Some(Value::Bool(b)) => b,
         None => false,
         _ => return Err("无效后台参数".into()),
     };
-    if matches!(cmd, "toggle" | "mute" | "live" | "save")
-        && (obj.get("track").is_none() || obj.get("host").is_none())
-    {
-        return Err("缺少设备或通道，已取消".into());
-    }
-    if cmd == "save"
-        && obj
-            .get("rules")
-            .and_then(Value::as_array)
-            .is_some_and(|rows| {
-                rows.iter()
-                    .any(|row| row.get("host").is_none() || row.get("track").is_none())
-            })
-    {
-        return Err("子规则缺少设备或通道".into());
-    }
-    let c: Config = serde_json::from_value(value).map_err(err)?;
+    let c = config_packet(
+        value,
+        matches!(cmd, "status" | "toggle" | "mute" | "live" | "save"),
+    )?;
     if matches!(cmd, "preview" | "save") {
         c.validate()?
     } else if matches!(cmd, "status" | "toggle" | "mute" | "live") {
@@ -266,7 +313,7 @@ fn read_config() -> Result<Config, String> {
     if bytes.len() as u64 > MAX_FRAME {
         return Err("配置文件过大".into());
     }
-    serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes)).map_err(err)
+    config_packet(packet(&bytes)?, true)
 }
 fn err(e: impl ToString) -> String {
     e.to_string()
@@ -291,10 +338,17 @@ fn reply(r: Result<Value, String>) {
     )
 }
 fn agent(line: &str) -> Result<Value, String> {
-    let v: Value = serde_json::from_str(line).map_err(err)?;
+    let v = packet(line.as_bytes())?;
     let map = v.as_object().ok_or("invalid request")?;
-    if map.contains_key("op") && map.contains_key("action") {
-        return Err("ambiguous request".into());
+    if let Some(op) = map.get("op") {
+        let allowed: &[&str] = match op.as_str() {
+            Some("tracks") => &["op"],
+            Some("bound") => &["op", "song", "id", "track", "intent"],
+            _ => return Err("unknown request".into()),
+        };
+        if map.keys().any(|k| !allowed.contains(&k.as_str())) {
+            return Err("ambiguous request".into());
+        }
     }
     if !map.contains_key("op")
         && (map.keys().any(|k| k != "track" && k != "action")
@@ -448,6 +502,42 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn no_shadowing_of_json_fields() {
+        for line in [
+            r#"{"host":"local","track":1,"tr\u0061ck":2}"#,
+            r#"{"host":"local","track":1,"requireResident":true,"requireResident":false}"#,
+            r#"{"host":"local","track":1,"rules":[{"host":"studio","host":"local","track":2}]}"#,
+            r#"{"op":"bound","intent":"mute","intent":"live"}"#,
+            r#"{"ok":true,"result":"UNKNOWN","result":"MUTED"}"#,
+        ] {
+            assert!(packet(line.as_bytes()).is_err());
+        }
+        assert!(agent(r#"{"op":"bound","intent":"mute","allow":false}"#).is_err());
+    }
+    #[test]
+    fn stored_rules_must_name_their_own_targets() {
+        for line in [
+            r#"{}"#,
+            r#"{"host":"studio"}"#,
+            r#"{"track":3}"#,
+            r#"{"host":"studio","track":1,"rules":[{"track":1}]}"#,
+        ] {
+            assert!(config_packet(packet(line.as_bytes()).unwrap(), true).is_err());
+        }
+        let old = "\u{feff}{\"host\":\"studio\",\"track\":3,\"toggleKey\":\"Ctrl+Alt+F9\"}";
+        let c = config_packet(packet(old.as_bytes()).unwrap(), true).unwrap();
+        assert!(c.validate().is_ok());
+        assert_eq!(c.track, 3);
+        assert_eq!(c.host, "studio");
+        assert_eq!(
+            decode_request("probe", r#"{"host":"studio"}"#)
+                .unwrap()
+                .0
+                .host,
+            "studio"
+        );
+    }
     #[test]
     fn reject_implicit_and_invalid_targets() {
         assert!(decode_request("save", r#"{"host":"local","track":1,"Track":3}"#).is_err());
