@@ -1,5 +1,6 @@
 mod input;
 mod overlay;
+mod tray_menu;
 use super::*;
 use input::{Binding, Keys};
 use std::sync::{
@@ -180,39 +181,43 @@ fn tray(h: HWND, add: bool) {
             cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: h,
             uID: 1,
-            uFlags: NIF_ICON | NIF_TIP | NIF_MESSAGE,
+            uFlags: NIF_ICON | NIF_TIP | NIF_MESSAGE | NIF_SHOWTIP,
             uCallbackMessage: TRAY,
             hIcon: LoadIconW(GetModuleHandleW(null()), 1usize as *const u16),
             ..Default::default()
         };
-        let tip = wide("StudioMute · 双击设置，右键退出");
+        let tip = wide("StudioMute · 双击打开设置，右键查看菜单");
         icon.szTip[..tip.len()].copy_from_slice(&tip);
-        Shell_NotifyIconW(if add { NIM_ADD } else { NIM_DELETE }, &icon);
+        if add {
+            if Shell_NotifyIconW(NIM_ADD, &icon) != 0 {
+                icon.Anonymous.uVersion = NOTIFYICON_VERSION_4;
+                Shell_NotifyIconW(NIM_SETVERSION, &icon);
+            }
+        } else {
+            Shell_NotifyIconW(NIM_DELETE, &icon);
+        }
     }
 }
-fn tray_action(h: HWND, event: u32) {
+fn tray_action(h: HWND, w: WPARAM, l: LPARAM) {
+    use windows_sys::Win32::UI::Shell::{NIN_SELECT, NINF_KEY};
+    const NIN_KEYSELECT: u32 = NIN_SELECT | NINF_KEY;
     unsafe {
+        let event = l as u32 & 0xffff;
+        // v4 reports both WM_RBUTTONUP and WM_CONTEXTMENU. Only legacy
+        // icons (no icon id in the high word) use the former to open a menu.
+        let legacy = (l as u32 >> 16) == 0;
         let mut action = 0;
-        if event == WM_RBUTTONUP {
-            let menu = CreatePopupMenu();
-            let mut pt = POINT::default();
-            GetCursorPos(&mut pt);
-            AppendMenuW(menu, MF_STRING, 1, wide("打开 StudioMute 设置").as_ptr());
-            AppendMenuW(menu, MF_STRING, 2, wide("退出后台").as_ptr());
-            SetForegroundWindow(h);
-            action = TrackPopupMenu(
-                menu,
-                TPM_RETURNCMD | TPM_RIGHTBUTTON,
-                pt.x,
-                pt.y,
-                0,
-                h,
-                null(),
-            );
-            DestroyMenu(menu);
-            PostMessageW(h, WM_NULL, 0, 0);
+        if event == WM_CONTEXTMENU || (legacy && event == WM_RBUTTONUP) {
+            let mut pt = POINT {
+                x: w as i16 as i32,
+                y: (w >> 16) as i16 as i32,
+            };
+            if legacy || (pt.x == -1 && pt.y == -1) {
+                GetCursorPos(&mut pt);
+            }
+            action = tray_menu::show(h, pt);
         }
-        if event == WM_LBUTTONDBLCLK || action == 1 {
+        if matches!(event, WM_LBUTTONDBLCLK | NIN_KEYSELECT) || action == 1 {
             if let Ok(exe) = env::current_exe() {
                 let _ = Command::new(exe.with_file_name("StudioMute.Settings.exe")).spawn();
             }
@@ -304,13 +309,16 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
     unsafe {
         match m {
             WM_CLOSE => {
+                // Do not let the modal tray loop consume our private QUIT message.
+                EndMenu();
                 PostMessageW(h, QUIT, 0, 0);
                 0
             }
             TRAY => {
-                tray_action(h, l as u32);
+                tray_action(h, w, l);
                 0
             }
+            WM_MEASUREITEM | WM_DRAWITEM if w == 0 && tray_menu::render(h, m, l) => 1,
             WM_EXITSIZEMOVE => {
                 PostMessageW(h, DRAG, 0, 0);
                 0

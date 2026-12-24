@@ -1,4 +1,4 @@
-# StudioMute 0.4.1
+# StudioMute 0.5.0
 
 Windows x64 utility for muting Studio One mixer channels from a local or remote keyboard. The WinUI 3 settings application uses a Rust background process for hotkeys, MIDI, SSH and the click-through desktop indicator. It sends control messages only. No microphone samples pass through StudioMute.
 
@@ -15,6 +15,16 @@ Use a Windows system with .NET 10 x64 and Windows App Runtime 1.8 x64 for the se
 5. For a separate cue output, check **Cue mix mute follows channel** in Studio One. This setting affects other cue mixes as well. Independent routing, hardware monitoring and other inputs may still carry sound. Confirm each destination separately.
 6. Set toggle, mute and restore keys in **全局快捷键**. Default toggle is Ctrl+Alt+F8. F12 is reserved. Stop the existing listener before recording an already active shortcut. Configure monitor, position, margin, opacity, size, background and visibility in **状态浮窗**. Preview does not send MIDI.
 7. Choose **保存并启用**. Close the settings window while keeping the tray process running. Double-click the tray icon for settings or right-click to quit. Settings persist in %APPDATA%/StudioMute/config.json. Start the listener again after signing in by saving in the GUI. No startup entry is added automatically.
+
+## Appearance
+
+Open **外观设置** to change the settings window and tray theme. Choose system, light, dark or OLED black. The tray reads the saved theme each time it opens. High contrast and assistive settings can use the Windows menu. For deep black select **OLED 黑**, **纯色** and 0% background transparency.
+
+Select a built-in scene or use a local JPEG, PNG or BMP (up to 32 MiB, 48 megapixels and 16,384 pixels per side). StudioMute stores a local file path in preferences.json. Keep the original file available. A missing image falls back to the built-in background. **恢复默认** forgets the file path and resets appearance only.
+
+Transparency changes the window background. **纯透明** leaves the desktop visible between readable controls. Frost softens the in-app artwork or photo, without applying a blur filter to other applications. Windows accessibility, transparency settings and graphics capabilities may limit these effects. Choose a solid background before sharing a screen if the underlying desktop is private.
+
+Appearance saves automatically, independently of rule edits. Use **状态浮窗** to customize the separate on-screen mute indicator.
 
 ## Rules and feedback
 

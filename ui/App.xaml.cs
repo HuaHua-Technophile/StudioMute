@@ -92,6 +92,10 @@ sealed class UiSettings
 {
     public string[] hosts {get;set;}=[];
     public string theme {get;set;}="default";
+    public string background {get;set;}="aurora";
+    public string imagePath {get;set;}="";
+    public int opacity {get;set;}=65;
+    public int blur {get;set;}=28;
 }
 sealed record Track(int index,string id,string name,string input,string output,bool muted);
 sealed record Snapshot(string song,Track[] tracks,string note,bool verified,int bankSize);
@@ -174,20 +178,21 @@ sealed partial class SettingsWindow : Window
     }
     string device=LocalKey;
     StackPanel footer=null!;
-    const int Desk=0,Devices=1,Binding=2,Hotkeys=3,Overlay=4,General=5,Logs=6,About=7;
+    const int Desk=0,Devices=1,Binding=2,Hotkeys=3,Overlay=4,Appearance=5,General=6,Logs=7,About=8;
     static readonly (string title,string glyph,string subtitle)[] Pages=[
-        ("控制面板","\uE80F","从控制器读取状态，快速切换各条规则。"),
+        ("控制面板","\uE80F","状态来自 MIDI 反馈。断线后请在机架中确认静音状态。"),
         ("设备管理","\uE7F4","管理本机和远程机架，检查 MIDI 端口。"),
         ("音轨绑定","\uE9D9","选择工程中的通道，或按控制器分组手动指定。"),
         ("全局快捷键","\uE765","为每条规则设置独立的切换和按住操作。"),
         ("状态浮窗","\uE8B9","设置浮窗在何时、何处显示。"),
-        ("常规设置","\uE713","管理外观、局域网发现和登录启动。"),
+        ("外观设置","\uE771","主题同步到托盘菜单，背景仅用于设置窗口。"),
+        ("常规设置","\uE713","管理局域网发现和登录启动。"),
         ("运行日志","\uE9D5","查看本机界面和后台最近的运行情况。"),
         ("关于","\uE946","Studio One 混音器快捷控制工具")];
 
     public SettingsWindow(){
         Title="StudioMute";AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory,"StudioMute.ico"));
-        SystemBackdrop=new MicaBackdrop();
+
         var scale=GetDpiForWindow(WinRT.Interop.WindowNative.GetWindowHandle(this))/96.0;
         var bounds=Microsoft.UI.Windowing.DisplayArea.GetFromWindowId(AppWindow.Id,Microsoft.UI.Windowing.DisplayAreaFallback.Primary).WorkArea;
         if(AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter op){
@@ -196,22 +201,23 @@ sealed partial class SettingsWindow : Window
         }
         AppWindow.Resize(new((int)Math.Min(1120*scale,bounds.Width),(int)Math.Min(836*scale,bounds.Height)));
         ReadSettings();
-        ApplyTheme();
+        NormalizeAppearance();
         nav.PaneHeader=Row(new Image{Width=27,Height=27,Source=new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(new Uri(Path.Combine(AppContext.BaseDirectory,"StudioMute.png")))},Text("StudioMute",18,true));
         foreach(var (title,glyph,_) in Pages)nav.MenuItems.Add(new NavigationViewItem{Content=title,Icon=Icon(glyph),Tag=nav.MenuItems.Count});
         startupMode.SelectionChanged+=(_,_)=>StartupHint();
         StartupHint();
-        shell.Children.Add(Split(Col(heading,summary),Col(resident,saveState)));
+        shell.Children.Add(GlassCard(Split(Col(heading,summary),Col(resident,saveState))));
         shell.Children.Add(area);scroll.Content=shell;
         scroll.SizeChanged+=(_,args)=>shell.Width=Math.Clamp(args.NewSize.Width-16,552,980);
         result.IsTextSelectionEnabled=true;
-        footer=Col(Split(new ScrollViewer{MaxHeight=74,Content=result},Row(Btn("停止后台",()=>_=Run("stop")),Btn("保存并启用",Save,true))));
+        ruleActions=Row(Btn("停止后台",()=>_=Run("stop")),Btn("保存并启用",Save,true));
+        footer=Col(Split(new ScrollViewer{MaxHeight=74,Content=result},ruleActions));
         footer.Padding=new Thickness(25,15,25,17);
         var grid=new Grid();
         grid.RowDefinitions.Add(new(){Height=new GridLength(1,GridUnitType.Star)});
         grid.RowDefinitions.Add(new(){Height=GridLength.Auto});
         grid.Children.Add(scroll);Grid.SetRow(footer,1);grid.Children.Add(footer);
-        nav.Content=grid;Content=nav;
+        nav.Content=grid;Content=BuildGlass(nav);ApplyTheme();
         nav.SelectionChanged+=(_,args)=>{
             if(args.SelectedItem is NavigationViewItem {Tag:int index}){
                 page=index;Render();scroll.ChangeView(null,0,null,true);
@@ -225,7 +231,7 @@ sealed partial class SettingsWindow : Window
             _=InspectLocal();
             if(!closing)poll.Start();
         };
-        Closed+=(_,_)=>{closing=true;poll.Stop();};
+        Closed+=(_,_)=>{FlushAppearance();closing=true;poll.Stop();};
     }
     async Task InspectLocal(){
         try{
@@ -253,7 +259,7 @@ sealed partial class SettingsWindow : Window
         result.Text=loadError??"选择规则后可编辑音轨、快捷键与浮窗。";
         device=ActiveRule.host;
     }
-    void ApplyTheme()=>nav.RequestedTheme=personal.theme switch{"dark"=>ElementTheme.Dark,"light"=>ElementTheme.Light,_=>ElementTheme.Default};
+    void ApplyTheme()=>ApplyGlass();
     bool StoreUi(){
         string? tmp=null;
         try{
@@ -263,7 +269,7 @@ sealed partial class SettingsWindow : Window
                 JsonSerializer.Serialize(f,personal);
             File.Move(tmp,Personal,true);
             return true;
-        }catch(Exception ex){result.Text="保存偏好失败。"+ex.Message;return false;}
+        }catch(Exception ex){App.TraceEvent("preferences",ex.GetType().Name);result.Text="保存偏好失败。"+ex.Message;return false;}
         finally{try{if(tmp!=null)File.Delete(tmp);}catch(IOException){}catch(UnauthorizedAccessException){}}
     }
     void Mark(){
@@ -275,6 +281,9 @@ sealed partial class SettingsWindow : Window
     void Render(){
         if(closing)return;
         area.Children.Clear();refreshers.Clear();
+        ruleActions.Visibility=page==Appearance?Visibility.Collapsed:Visibility.Visible;
+        if(page==Appearance && !appearancePending)result.Text=AppearanceHint;
+        else if(page!=Appearance && result.Text==AppearanceHint)result.Text=loadError??"选择规则后可编辑音轨、快捷键与浮窗。";
         heading.Text=Pages[page].title;summary.Text=Pages[page].subtitle;
         if(page is Binding or Hotkeys or Overlay)area.Children.Add(RuleSelector());
         switch(page){
@@ -283,6 +292,7 @@ sealed partial class SettingsWindow : Window
             case Binding:BindingPage();break;
             case Hotkeys:ShortcutPage();break;
             case Overlay:OverlayPage();break;
+            case Appearance:AppearancePage();break;
             case General:GeneralPage();break;
             case Logs:LogPage();break;
             case About:AboutPage();break;
@@ -315,9 +325,9 @@ sealed partial class SettingsWindow : Window
     }
     static Border Card(string t,string glyph,params UIElement[] items)
     {
-        var box=Col(Row(new FontIcon{Glyph=glyph,FontSize=17},Text(t,16,true)));
+        var box=Col();if(t.Length>0)box.Children.Add(Split(Text(t,17,true),new FontIcon{Glyph=glyph,FontSize=16,Opacity=.75}));
         foreach(var item in items)box.Children.Add(item);
-        return new Border{Background=new SolidColorBrush(Windows.UI.Color.FromArgb(30,170,180,193)),BorderBrush=new SolidColorBrush(Windows.UI.Color.FromArgb(52,145,152,160)),BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(10),Padding=new Thickness(20,17,20,18),Child=box};
+        return GlassCard(box);
     }
     readonly ComboBox startupMode=new(){Header="启动方式",MinWidth=180,ItemsSource=new[]{"无","注册表","计划任务","服务"},SelectedIndex=0};
     readonly ComboBox startupRole=new(){Header="登录后执行",MinWidth=220,ItemsSource=new[]{"快捷键与浮窗","仅检查 MIDI 端口"},SelectedIndex=0};
@@ -521,7 +531,10 @@ sealed partial class SettingsWindow : Window
         }
         return demo;
     }
-    void Save()=>_=Run("save");
+    void Save(){
+        if(page==Desk && configVersion==null && !dirty && loadError==null){Go(Binding);return;}
+        _=Run("save");
+    }
     bool Begin(){
         if(busy||closing)return false;
         busy=true;epoch++;nav.IsEnabled=false;

@@ -1,0 +1,181 @@
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Windows.Graphics.Imaging;
+
+namespace StudioMute;
+
+sealed partial class SettingsWindow
+{
+    static readonly string[] ThemeKeys=["default","light","dark","oled"];
+    static readonly string[] SceneKeys=["aurora","ice","sunset","solid","clear","image"];
+    readonly DispatcherTimer appearanceTimer=new(){Interval=TimeSpan.FromMilliseconds(260)};
+    StackPanel ruleActions=null!;
+    bool appearancePending,choosingFile;
+    void GoAppearance()=>Go(Appearance);
+    void NormalizeAppearance(){
+        if(!ThemeKeys.Contains(personal.theme))personal.theme="default";
+        if(!SceneKeys.Contains(personal.background))personal.background="aurora";
+        personal.opacity=Math.Clamp(personal.opacity,0,100);
+        personal.blur=Math.Clamp(personal.blur,0,60);
+        personal.imagePath??="";
+        if(!LocalImage(personal.imagePath)){
+            personal.imagePath="";
+            if(personal.background=="image"){
+                personal.background="aurora";
+                result.Text="背景图片不可用，已切换为极光。";
+            }
+        }
+        appearanceTimer.Tick+=(_,_)=>FlushAppearance();
+    }
+    static bool ValidDimensions(uint width,uint height)=>width is >0 and <=16384 && height is >0 and <=16384 && (long)width*height<=48000000;
+    static bool LocalImage(string path){
+        try{
+            return Path.IsPathFullyQualified(path)&&path.Length<1024&&path[1]==':'&&
+                new DriveInfo(Path.GetPathRoot(path)!).DriveType is DriveType.Fixed or DriveType.Removable &&
+                Path.GetExtension(path).ToLowerInvariant() is ".png" or ".jpg" or ".jpeg" or ".bmp" &&
+                new FileInfo(path) is {Exists:true,Length:>0 and <=33554432};
+        }catch(Exception){return false;}
+    }
+    void FlushAppearance(){
+        appearanceTimer.Stop();
+        if(!appearancePending)return;
+        if(StoreUi()){
+            appearancePending=false;
+            App.TraceEvent("appearance",$"theme={personal.theme} scene={personal.background} opacity={personal.opacity} blur={personal.blur}");
+            if(page==Appearance)result.Text=AppearanceHint;
+        }
+    }
+    void UpdateAppearance(bool dragging=false){
+        appearancePending=true;
+        appearanceTimer.Stop();
+        ApplyTheme();
+        if(dragging)appearanceTimer.Start();else FlushAppearance();
+    }
+    async void ChooseImage(){
+        if(choosingFile)return;
+        choosingFile=true;
+        try{
+            var picker=new Microsoft.Windows.Storage.Pickers.FileOpenPicker(AppWindow.Id);
+            foreach(var ext in new[]{".jpg",".jpeg",".png",".bmp"})picker.FileTypeFilter.Add(ext);
+            var selectedFile=await picker.PickSingleFileAsync();
+            if(closing||selectedFile==null)return;
+            var path=selectedFile.Path;
+            if(!LocalImage(path))throw new IOException("请选择不超过 32 MB 的本地图片。");
+            using var stream=File.OpenRead(path);
+            using var random=stream.AsRandomAccessStream();
+            var decoder=await BitmapDecoder.CreateAsync(random);
+            if(!ValidDimensions(decoder.PixelWidth,decoder.PixelHeight))
+                throw new IOException("请选择长边不超过 16384 像素、总像素不超过 4800 万的图片。");
+            if(closing)return;
+            personal.imagePath=path;
+            personal.background="image";
+            UpdateAppearance();
+            if(page==Appearance)Render();
+        }catch(Exception ex){if(!closing)result.Text="无法载入背景。"+ex.Message;}
+        finally{choosingFile=false;}
+    }
+    static Grid AppearanceOptions(string[] names,int index,Action<int> changed,UIElement[]? samples=null){
+        var grid=new Grid{ColumnSpacing=8};
+        var buttons=new List<Button>();
+        var labels=new List<TextBlock>();
+        void Select(int i){
+            for(int j=0;j<buttons.Count;j++){
+                bool selected=j==i;
+                labels[j].Text=selected?"✓ "+names[j]:names[j];
+                buttons[j].BorderThickness=new Thickness(selected?2:1);
+                buttons[j].Padding=new Thickness(selected?4:5,selected?8:9,selected?4:5,selected?8:9);
+                if(selected)buttons[j].BorderBrush=new SolidColorBrush(Windows.UI.Color.FromArgb(255,84,143,192));
+                else buttons[j].ClearValue(Control.BorderBrushProperty);
+                AutomationProperties.SetHelpText(buttons[j],j==i?"已选中":"切换到"+names[j]);
+            }
+        }
+        for(int i=0;i<names.Length;i++){
+            int n=i;
+            grid.ColumnDefinitions.Add(new(){Width=new GridLength(1,GridUnitType.Star)});
+            var b=Btn(names[i],()=>{Select(n);changed(n);});
+            b.Padding=new Thickness(5,9,5,9);
+            b.HorizontalAlignment=HorizontalAlignment.Stretch;
+            b.HorizontalContentAlignment=HorizontalAlignment.Stretch;
+            var text=Text(names[i],14,true);labels.Add(text);
+            text.HorizontalAlignment=HorizontalAlignment.Center;
+            b.Content=samples==null?text:Col(samples[i],text);
+            AutomationProperties.SetName(b,names[i]);
+            Grid.SetColumn(b,i);grid.Children.Add(b);buttons.Add(b);
+        }
+        Select(index);return grid;
+    }
+    static Border Sample(uint left,uint right){
+        static Windows.UI.Color Rgb(uint c)=>Windows.UI.Color.FromArgb(255,(byte)(c>>16),(byte)(c>>8),(byte)c);
+        var brush=new LinearGradientBrush{StartPoint=new(0,0),EndPoint=new(1,.8)};
+        brush.GradientStops.Add(new(){Color=Rgb(left),Offset=0});
+        brush.GradientStops.Add(new(){Color=Rgb(right),Offset=1});
+        return new Border{Background=brush,Height=36,CornerRadius=new CornerRadius(5)};
+    }
+    static Grid TransparencySample(){
+        var g=new Grid{HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center};
+        for(int i=0;i<4;i++)g.RowDefinitions.Add(new(){Height=new GridLength(7)});
+        for(int i=0;i<8;i++)g.ColumnDefinitions.Add(new(){Width=new GridLength(7)});
+        for(int i=0;i<32;i++){
+            var cell=new Border{Background=new SolidColorBrush(Windows.UI.Color.FromArgb((byte)((i+i/8)%2==0?75:170),136,148,164))};
+            Grid.SetRow(cell,i/8);Grid.SetColumn(cell,i%8);g.Children.Add(cell);
+        }
+        return g;
+    }
+    void AppearancePage(){
+        area.Children.Add(GlassStatus);
+        var reset=Btn("恢复默认",()=>{
+            personal.theme="default";personal.background="aurora";personal.imagePath="";
+            personal.opacity=65;personal.blur=28;
+            UpdateAppearance();Render();
+        });
+        area.Children.Add(Card("界面主题","\uE790",
+            AppearanceOptions(["跟随系统","浅色","深色","OLED 黑"],Array.IndexOf(ThemeKeys,personal.theme),
+                i=>{personal.theme=ThemeKeys[i];UpdateAppearance();})));
+        var file=Btn("选择图片…",ChooseImage);
+        var imageName=Note("");
+        var useImage=Btn("使用上次图片",()=>{
+            if(LocalImage(personal.imagePath)){
+                personal.background="image";UpdateAppearance();Render();
+            }else ChooseImage();
+        });
+        var parameters=Col();
+        var notice=Note("");
+        var transparency=MakeSlider("背景透明度",100-personal.opacity,100,"%",v=>personal.opacity=100-v);
+        var frost=MakeSlider("磨砂度",personal.blur,60,"",v=>personal.blur=v);
+        parameters.Children.Add(transparency);parameters.Children.Add(frost);
+        void Sync(){
+            bool clear=personal.background=="clear",solid=personal.background=="solid";
+            parameters.Visibility=clear?Visibility.Collapsed:Visibility.Visible;
+            frost.Visibility=solid?Visibility.Collapsed:Visibility.Visible;
+            useImage.Visibility=personal.background!="image"&&personal.imagePath.Length>0?Visibility.Visible:Visibility.Collapsed;
+            imageName.Text=personal.background=="image"?Path.GetFileName(personal.imagePath):"支持本地 JPG、PNG 和 BMP 图片";
+            notice.Text=clear?"背景透出桌面。共享屏幕前请注意下方窗口的内容。":solid?"纯色背景不使用磨砂。":"提高磨砂度可柔化背景细节，文字和控件保持清晰。";
+        }
+        var scenes=AppearanceOptions(["极光","冰川","晚霞","纯色","纯透明"],Array.IndexOf(SceneKeys,personal.background),
+            i=>{personal.background=SceneKeys[i];UpdateAppearance();Sync();},
+            [Sample(0x4FDCC3,0x455DC2),Sample(0xD3F6FF,0x7894B9),Sample(0xFFCA85,0xA34C92),Sample(0x444E60,0x444E60),new Border{Height=36,CornerRadius=new CornerRadius(5),BorderThickness=new Thickness(1),BorderBrush=new SolidColorBrush(Windows.UI.Color.FromArgb(136,128,144,160)),Child=TransparencySample()}]);
+        area.Children.Add(Card("窗口背景","\uE91B",scenes,Split(imageName,Row(useImage,file)),parameters,Split(notice,reset)));
+
+        Sync();
+    }
+    const string AppearanceHint="外观自动保存，不会启动后台或改变音轨。";
+    Grid MakeSlider(string name,int value,int max,string suffix,Action<int> set){
+        var label=Text(value+suffix,14,true);label.MinWidth=45;label.TextAlignment=TextAlignment.Right;
+        var slider=new Slider{Minimum=0,Maximum=max,Value=value,StepFrequency=1,SmallChange=1,LargeChange=5};
+        AutomationProperties.SetName(slider,name);
+        slider.ValueChanged+=(_,e)=>{
+            int v=(int)Math.Round(e.NewValue);
+            label.Text=v+suffix;set(v);UpdateAppearance(true);
+        };
+        var title=Text(name);title.MinWidth=90;
+        var g=new Grid{ColumnSpacing=14};
+        g.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
+        g.ColumnDefinitions.Add(new(){Width=new GridLength(1,GridUnitType.Star)});
+        g.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
+        Grid.SetColumn(slider,1);Grid.SetColumn(label,2);
+        g.Children.Add(title);g.Children.Add(slider);g.Children.Add(label);
+        return g;
+    }
+}
