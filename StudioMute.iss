@@ -1,7 +1,7 @@
-[Setup]
+﻿[Setup]
 AppId={{4C735B01-94D1-4DBD-9D7C-3E8DC9C12B4B}
 AppName=StudioMute
-AppVersion=0.4.0
+AppVersion=0.4.1
 AppPublisher=StudioMute contributors
 DefaultDirName={localappdata}\Programs\StudioMute
 DisableDirPage=yes
@@ -15,7 +15,7 @@ MinVersion=10.0.19041
 SetupIconFile=assets\StudioMute.ico
 UninstallDisplayIcon={app}\StudioMute.Settings.exe
 OutputDir=release
-OutputBaseFilename=StudioMute-0.4.0-Setup-x64
+OutputBaseFilename=StudioMute-0.4.1-Setup-x64
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
@@ -26,24 +26,129 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"
 Name: "hostmidi"; Description: "Studio One host: save permanent MIDI ports and set Windows MIDI Service to Automatic (admin; kept after uninstall)"; Flags: unchecked; Check: NewHost
 Name: "boundmidi"; Description: "Existing Studio One binding: keep permanent MIDI ports and automatic Windows MIDI Service after uninstall (admin)"; Check: ExistingHost
 [Files]
-Source: "dist\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs; Excludes: "*.pdb,portable.flag,data\*"
+Source: "dist\App.xbf"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\Microsoft.Graphics.Imaging.Projection.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\Microsoft.InteractiveExperiences.Projection.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\Microsoft.ML.OnnxRuntime.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\Microsoft.Security.Authentication.OAuth.Projection.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\Microsoft.Web.WebView2.Core.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\Microsoft.Web.WebView2.Core.Projection.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\Microsoft.Windows.AI.ContentSafety.Projection.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\Microsoft.Windows.AI.Foundation.Projection.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\Microsoft.Windows.AI.Imaging.Projection.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\Microsoft.Windows.AI.MachineLearning.Projection.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\Microsoft.Windows.AI.Projection.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\Microsoft.Windows.AI.Text.Projection.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\Microsoft.Windows.ApplicationModel.Background.Projection.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\Microsoft.Windows.ApplicationModel.Background.UniversalBGTask.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\Microsoft.Windows.ApplicationModel.DynamicDependency.Projection.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\Microsoft.Windows.ApplicationModel.Resources.Projection.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\Microsoft.Windows.ApplicationModel.WindowsAppRuntime.Projection.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\Microsoft.Windows.AppLifecycle.Projection.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\Microsoft.Windows.AppNotifications.Builder.Projection.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\Microsoft.Windows.AppNotifications.Projection.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\Microsoft.Windows.BadgeNotifications.Projection.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\Microsoft.Windows.Foundation.Projection.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\Microsoft.Windows.Management.Deployment.Projection.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\Microsoft.Windows.Media.Capture.Projection.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\Microsoft.Windows.PushNotifications.Projection.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\Microsoft.Windows.SDK.NET.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\Microsoft.Windows.Security.AccessControl.Projection.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\Microsoft.Windows.Storage.Pickers.Projection.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\Microsoft.Windows.Storage.Projection.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\Microsoft.Windows.System.Power.Projection.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\Microsoft.Windows.System.Projection.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\Microsoft.Windows.Widgets.Projection.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\Microsoft.WindowsAppRuntime.Bootstrap.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\Microsoft.WindowsAppRuntime.Bootstrap.Net.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\Microsoft.WinUI.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\README.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\studiomute-core.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\StudioMute.ico"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\StudioMute.png"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\StudioMute.Settings.deps.json"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\StudioMute.Settings.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\StudioMute.Settings.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\StudioMute.Settings.pri"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\StudioMute.Settings.runtimeconfig.json"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\StudioMute.Startup.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\System.Numerics.Tensors.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\WebView2Loader.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\Windows.Devices.Midi2.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\Windows.Devices.Midi2.LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\WinRT.Runtime.dll"; DestDir: "{app}"; Flags: ignoreversion
 [Icons]
 Name: "{userprograms}\StudioMute"; Filename: "{app}\StudioMute.Settings.exe"; WorkingDir: "{app}"; IconFilename: "{app}\StudioMute.ico"; AppUserModelID: "StudioMute.Desktop.Settings"; Comment: "StudioMute - Studio One"
 Name: "{userdesktop}\StudioMute"; Filename: "{app}\StudioMute.Settings.exe"; WorkingDir: "{app}"; IconFilename: "{app}\StudioMute.ico"; AppUserModelID: "StudioMute.Desktop.Settings"; Comment: "StudioMute - Studio One"; Tasks: desktopicon
 [Run]
 Filename: "{app}\StudioMute.Settings.exe"; Description: "{cm:LaunchProgram,StudioMute}"; Flags: postinstall nowait skipifsilent unchecked
-[UninstallRun]
-Filename: "{app}\StudioMute.Startup.exe"; Parameters: "set none serve"; RunOnceId: "StudioMute.RemoveStartup"; Flags: runhidden waituntilterminated
-Filename: "{app}\studiomute-core.exe"; Parameters: "stop"; RunOnceId: "StudioMute.StopCore"; Flags: runhidden waituntilterminated
-
 [Code]
 var
   BoundHost, Provisioned, RebootForMidi: Boolean;
 
+
+function VerifyStop(const ExeName: String): String;
+var
+  Code: Integer;
+begin
+  Result := '';
+  if not FileExists(ExeName) then Exit;
+  if not Exec(ExeName, 'stop', ExtractFileDir(ExeName), SW_HIDE, ewWaitUntilTerminated, Code) then
+    Result := 'Unable to stop StudioMute. ' + SysErrorMessage(Code)
+  else if Code <> 0 then
+    Result := 'Exit StudioMute from the tray before continuing.';
+  Log('StudioMute stop return code: ' + IntToStr(Code));
+end;
+
+// At usUninstall the user has confirmed removal but Inno has not deleted files.
+// Failure must keep the installed tools available for recovery, including UAC cancellation.
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Helper, ErrorText: String;
+  Code: Integer;
+begin
+  if CurUninstallStep <> usUninstall then Exit;
+  Helper := ExpandConstant('{app}\StudioMute.Startup.exe');
+  if FileExists(Helper) then
+  begin
+    if not Exec(Helper, 'set none serve', ExpandConstant('{app}'), SW_HIDE,
+        ewWaitUntilTerminated, Code) then
+      RaiseException('Unable to remove StudioMute startup registrations. ' + SysErrorMessage(Code));
+    Log('Remove StudioMute startup return code: ' + IntToStr(Code));
+    if Code <> 0 then
+      RaiseException('Startup cleanup was not confirmed. Disable StudioMute startup and retry uninstall.');
+  end;
+  ErrorText := VerifyStop(ExpandConstant('{app}\studiomute-core.exe'));
+  if ErrorText <> '' then RaiseException(ErrorText);
+end;
+function UsesPort(const Filename: String): Boolean;
+var
+  Document, Matches: Variant;
+begin
+  Result := False;
+  try
+    Document := CreateOleObject('Msxml2.DOMDocument.6.0');
+    Document.async := False;
+    Document.resolveExternals := False;
+    Document.validateOnParse := False;
+    Document.setProperty('ProhibitDTD', True);
+    if Document.load(Filename) then
+    begin
+      Matches := Document.selectNodes('//*[@receivePortID="WinMidi/Receive/StudioMute B" or @sendPortID="WinMidi/Send/StudioMute B"]');
+      Result := Matches.length > 0;
+    end
+    else Log('Could not parse MIDI device settings; host setup remains available manually.');
+  except
+    Log('Could not inspect MIDI devices; host setup remains available manually.');
+  end;
+end;
+
+
 function HasStudioMuteBinding: Boolean;
 var
   Base, FileName: String;
-  Data: AnsiString;
+
   Rec: TFindRec;
 begin
   Result := False;
@@ -52,9 +157,7 @@ begin
   try
     repeat
       FileName := Base + Rec.Name + '\MusicDevices.settings';
-      if FileExists(FileName) and LoadStringFromFile(FileName, Data) then
-        if (Pos('WinMidi/Receive/StudioMute B"', String(Data)) > 0) or
-           (Pos('WinMidi/Send/StudioMute B"', String(Data)) > 0) then
+      if FileExists(FileName) and UsesPort(FileName) then
         begin
           Result := True;
           Exit;
@@ -87,17 +190,19 @@ var
   Code: Integer;
 begin
   Result := '';
-  if Provisioned or not (BoundHost or WizardIsTaskSelected('hostmidi')) then Exit;
+  if Provisioned or not (BoundHost or WizardIsTaskSelected('hostmidi')) then
+  begin
+    Result := VerifyStop(ExpandConstant('{app}\studiomute-core.exe'));
+    Exit;
+  end;
   if BoundHost and not WizardIsTaskSelected('boundmidi') then
   begin
     Result := 'Studio One already uses StudioMute B. Select the existing binding task to verify persistent ports before upgrading.';
     Exit;
   end;
   Log('Configuring persistent Windows MIDI Services ports for Studio One');
-  if not FileExists(ExpandConstant('{tmp}\studiomute-core.exe')) then
-    ExtractTemporaryFile('studiomute-core.exe');
-  if not FileExists(ExpandConstant('{tmp}\Windows.Devices.Midi2.dll')) then
-    ExtractTemporaryFile('Windows.Devices.Midi2.dll');
+  ExtractTemporaryFile('studiomute-core.exe');
+  ExtractTemporaryFile('Windows.Devices.Midi2.dll');
   if not ShellExec('runas', ExpandConstant('{tmp}\studiomute-core.exe'),
     'provision', ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code) then
   begin
@@ -112,6 +217,7 @@ begin
   end;
   RebootForMidi := Code = 10;
   Provisioned := True;
+  Result := VerifyStop(ExpandConstant('{app}\studiomute-core.exe'));
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);

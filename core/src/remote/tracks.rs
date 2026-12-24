@@ -84,10 +84,13 @@ fn parse(mixer: &str, console: &str) -> R<Snapshot> {
     if banks.next().is_some() {
         return Err("工程存在多个远程控制分组".into());
     }
-    let visible = bank
+    let mut lists = bank
         .children()
-        .find(|n| n.has_tag_name("List") && role(*n, "visible"))
-        .ok_or("工程缺少远程控制顺序")?;
+        .filter(|n| n.has_tag_name("List") && role(*n, "visible"));
+    let visible = lists.next().ok_or("工程缺少远程控制顺序")?;
+    if lists.next().is_some() {
+        return Err("远程控制顺序不唯一".into());
+    }
     let mut slots = HashMap::new();
     for (pos, n) in visible.children().filter(|n| n.is_element()).enumerate() {
         let id = uid(n.attribute("uid").unwrap_or_default()).ok_or("远程控制顺序不完整")?;
@@ -147,6 +150,9 @@ fn parse(mixer: &str, console: &str) -> R<Snapshot> {
 fn archive(path: &Path) -> R<Snapshot> {
     let mut zip = zip::ZipArchive::new(File::open(path).map_err(|_| "无法打开最近工程")?)
         .map_err(|_| "不支持该工程格式")?;
+    if zip.len() > 65536 {
+        return Err("工程文件项过多".into());
+    }
     let mut entry = |name: &str| -> R<String> {
         let file = zip.by_name(name).map_err(|_| "工程缺少混音器信息")?;
         let mut text = String::new();
@@ -165,6 +171,21 @@ fn archive(path: &Path) -> R<Snapshot> {
     )
 }
 fn cached(path: &Path) -> R<Arc<Snapshot>> {
+    use std::os::windows::ffi::OsStrExt;
+    let root = path
+        .ancestors()
+        .last()
+        .ok_or("缺少盘符")?
+        .as_os_str()
+        .encode_wide()
+        .chain([0])
+        .collect::<Vec<_>>();
+    if !matches!(
+        unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(root.as_ptr()) },
+        2 | 3 | 6
+    ) {
+        return Err("请选择本地工程".into());
+    }
     let meta = fs::metadata(path).map_err(|_| "工程文件不可用")?;
     let modified = meta.modified().map_err(|_| "无法确认工程保存时间")?;
     let length = meta.len();
@@ -210,6 +231,12 @@ fn decode_file(url: &str) -> Option<PathBuf> {
         || s[2] != b'/'
         || path[2..].contains([':', '\0'])
         || !path.to_ascii_lowercase().ends_with(".song")
+    {
+        return None;
+    }
+    if path[3..]
+        .split(['/', '\\'])
+        .any(|part| part.is_empty() || part.ends_with(['.', ' ']))
     {
         return None;
     }
@@ -360,7 +387,7 @@ fn target(saved: &Snapshot, track_id: &str, track: u8) -> R<u8> {
         .iter()
         .find(|t| t.index == track as usize)
         .ok_or("通道已隐藏或移除，请重新绑定")?;
-    if !track_id.is_empty() && strip.id != track_id {
+    if strip.id != track_id {
         return Err("通道已重排或隐藏，请重新绑定".into());
     }
     Ok(track)
@@ -413,6 +440,7 @@ mod tests {
     #[test]
     fn remote_bank_controls_order_even_with_duplicate_names() {
         let s = fixture(&[A, B]).unwrap();
+        assert!(target(&s, "", 1).is_err());
         assert_eq!(s.tracks[0].id, A);
         assert_eq!(s.tracks[1].id, B);
         assert_eq!(s.tracks[0].name, s.tracks[1].name);
@@ -438,6 +466,7 @@ mod tests {
         let p = decode_file("file:///C:/test/%E9%9F%B3%20A.song").unwrap();
         assert_eq!(song_name(&p), "音 A");
         for path in [
+            "file:///C:/folder/%2e%2e/song.song",
             "file://host/share/song.song",
             "file:////server/song.song",
             "file:///C:/a.song:etc.song",

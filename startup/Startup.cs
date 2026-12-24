@@ -38,16 +38,42 @@ sealed class Startup : ServiceBase {
         catch(FileNotFoundException){return null;}
         catch(COMException e){if(e.ErrorCode==unchecked((int)0x80070002))return null;throw;}
     }
-    static string ReadRun(){return Registry.GetValue(@"HKEY_CURRENT_USER\"+RunKey,ValueName,null) as string;}
+    static bool Belongs(string command,string prefix){
+        return String.Equals(command,prefix+" serve",StringComparison.OrdinalIgnoreCase)
+            || String.Equals(command,prefix+" setup",StringComparison.OrdinalIgnoreCase);
+    }
+    static string ReadRun(){
+        object raw=Registry.GetValue(@"HKEY_CURRENT_USER\"+RunKey,ValueName,null);
+        if(raw!=null&&!Belongs(raw as string,Quote(Self)+" launch"))
+            throw new InvalidOperationException("Another program owns the StudioMute login name.");
+        return raw as string;
+    }
+    static string ServiceDirectory(string sid){
+        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),NameFor(sid));
+    }
+    static string ServicePrefix(string sid){
+        return Quote(Path.Combine(ServiceDirectory(sid),"StudioMute.Startup.exe"))+" service "+sid+" "+Pack(Core);
+    }
     static string ServicePath(string sid){
-        return Registry.GetValue(@"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\"+NameFor(sid),"ImagePath",null) as string;
+        object raw=Registry.GetValue(@"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\"+NameFor(sid),"ImagePath",null);
+        if(raw!=null&&!Belongs(raw as string,ServicePrefix(sid)))
+            throw new InvalidOperationException("Unexpected StudioMute service registration.");
+        return raw as string;
+    }
+    static string ValidateTask(dynamic t){
+        if(t.Definition.Actions.Count!=1)throw new InvalidOperationException("Unexpected number of task actions.");
+        dynamic a=t.Definition.Actions.Item(1);
+        if(a.Type!=0||!String.Equals((string)a.Path,Self,StringComparison.OrdinalIgnoreCase)
+                ||!Belongs((string)a.Arguments,"launch"))
+            throw new InvalidOperationException("Another program owns the StudioMute task name.");
+        return (string)a.Arguments;
     }
     static int State(){
         string r=ReadRun(), s=ServicePath(Sid);
         dynamic t=Existing(Tasks().GetFolder("\\"),NameFor(Sid));
         int n=0;
         if(r!=null){n|=1;if(r.EndsWith(" setup"))n|=8;}
-        if(t!=null){n|=2;if(((string)t.Definition.Actions.Item(1).Arguments).EndsWith(" setup"))n|=8;}
+        if(t!=null){n|=2;if(((string)ValidateTask(t)).EndsWith(" setup"))n|=8;}
         if(s!=null){n|=4;if(s.EndsWith(" setup"))n|=8;}
         return n;
     }
@@ -90,15 +116,22 @@ sealed class Startup : ServiceBase {
             if(target!=4 && oldService!=null){ChangeService(false,role);touchedService=true;}
             if(State()!=(target|(target!=0 && role=="setup"?8:0)))throw new Exception("startup verification failed");
             return 0;
-        }catch{
-            if(touchedRun)using(var k=Registry.CurrentUser.CreateSubKey(RunKey)){
-                if(oldRun==null)k.DeleteValue(ValueName,false);else k.SetValue(ValueName,oldRun);
-            }
-            if(touchedTask){
+        }catch(Exception failure){
+            // Restore each changed registration independently. Failed task restoration
+            // must not prevent removal of a newly installed service.
+            var errors=new System.Collections.Generic.List<Exception>{failure};
+            if(touchedService)try{ChangeService(oldService!=null,oldService!=null && oldService.EndsWith(" setup")?"setup":"serve");}
+            catch(Exception e){errors.Add(e);}
+            if(touchedRun)try{
+                using(var k=Registry.CurrentUser.CreateSubKey(RunKey)){
+                    if(oldRun==null)k.DeleteValue(ValueName,false);else k.SetValue(ValueName,oldRun);
+                }
+            }catch(Exception e){errors.Add(e);}
+            if(touchedTask)try{
                 if(oldTask==null)folder.DeleteTask(name,0);
                 else folder.RegisterTask(name,oldTask,6,Sid,null,3,null);
-            }
-            if(touchedService)ChangeService(oldService!=null,oldService!=null && oldService.EndsWith(" setup")?"setup":"serve");
+            }catch(Exception e){errors.Add(e);}
+            if(errors.Count>1)throw new AggregateException("Startup rollback incomplete.",errors);
             throw;
         }
     }
@@ -132,42 +165,94 @@ sealed class Startup : ServiceBase {
     static void SetImage(string name,string image,bool create){
         Sc((create?"create ":"config ")+name+" start= auto binPath= "+Quote(image.Replace("\"","\\\"")));
     }
+    static bool WasRunning(string name){
+        using(var sc=new ServiceController(name)){
+            switch(sc.Status){
+                case ServiceControllerStatus.Running:return true;
+                case ServiceControllerStatus.Stopped:return false;
+                default:throw new InvalidOperationException("Service state is changing. Retry later.");
+            }
+        }
+    }
+    static void RemoveRegistered(string name,string dir,string path,bool running){
+        // Keep SCM ownership until the image and its dedicated directory are gone.
+        // A locked image must remain retryable, including during install rollback.
+        bool hadDir=Directory.Exists(dir);
+        if(hadDir && Directory.GetFileSystemEntries(dir).Any(p=>
+            !String.Equals(p,path,StringComparison.OrdinalIgnoreCase) || !File.Exists(p)))
+            throw new IOException("Unexpected service directory contents.");
+        byte[] previous=File.Exists(path)?File.ReadAllBytes(path):null;
+        bool removedImage=false,removedDir=false;
+        StopService(name);
+        try{
+            if(previous!=null){DeleteCopy(path);removedImage=true;}
+            if(hadDir){Directory.Delete(dir);removedDir=true;}
+            Sc("delete "+name);
+        }catch{
+            if(removedDir){
+                if(Directory.Exists(dir))throw new IOException("Service directory replaced.");
+                Directory.CreateDirectory(dir);
+            }
+            if(hadDir && (File.GetAttributes(dir)&FileAttributes.ReparsePoint)!=0)
+                throw new IOException("Unexpected service directory.");
+            if(removedImage)WriteHelper(path,previous);
+            if(running)StartService(name);
+            throw;
+        }
+    }
     static void Admin(bool add,string sid,string role){
-        if(new SecurityIdentifier(sid).Value!=sid || sid!=Sid)throw new UnauthorizedAccessException();
-        string name=NameFor(sid),old=ServicePath(sid);
-        string dir=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),name);
+        if(new SecurityIdentifier(sid).Value!=sid || sid!=Sid ||
+                !new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator))
+            throw new UnauthorizedAccessException();
+        string name=NameFor(sid),old=ServicePath(sid),dir=ServiceDirectory(sid);
         string path=Path.Combine(dir,"StudioMute.Startup.exe");
-        if(old!=null&&!old.StartsWith(Quote(path)+" service "+sid+" ",StringComparison.OrdinalIgnoreCase))throw new Exception("foreign service");
-        if(Directory.Exists(dir)&&(File.GetAttributes(dir)&FileAttributes.ReparsePoint)!=0)throw new IOException("unexpected service directory");
+        if(Directory.Exists(dir)&&(File.GetAttributes(dir)&FileAttributes.ReparsePoint)!=0)
+            throw new IOException("Unexpected service directory.");
+        if(File.Exists(path)&&(File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0)
+            throw new IOException("Unexpected service image.");
         if(!add){
             if(old==null)return;
-            StopService(name);
-            Sc("delete "+name);
-            DeleteCopy(path);
-            if(Directory.Exists(dir)&&Directory.GetFileSystemEntries(dir).Length==0)Directory.Delete(dir);
+            RemoveRegistered(name,dir,path,WasRunning(name));
             return;
         }
-        string line=Quote(path)+" service "+sid+" "+Pack(Core)+" "+role;
-        if(old==null && Directory.Exists(dir))throw new IOException("existing service directory");
-        bool copied=false,created=false,stopped=false;
+        string line=ServicePrefix(sid)+" "+role;
+        if(old==null && Directory.Exists(dir))throw new IOException("Existing service directory.");
+        bool created=false,stopped=false,replace=false,running=old!=null && WasRunning(name);
+        byte[] previous=null;
         try{
+            // Only the SCM helper is installed into Program Files. Never point
+            // the service image at the mutable per-user or portable directory.
+            byte[] image=File.ReadAllBytes(Self);
             if(old==null){
                 Directory.CreateDirectory(dir);
-                File.Copy(Self,path,false);
-                copied=true;
             }else{
                 StopService(name);
                 stopped=true;
+                if(File.Exists(path))previous=File.ReadAllBytes(path);
+            }
+            if(previous==null||!image.SequenceEqual(previous)){
+                if(previous!=null)DeleteCopy(path);
+                replace=true;
+                WriteHelper(path,image);
             }
             SetImage(name,line,old==null);
             created=old==null;
             StartService(name);
         }catch{
-            if(created){StopService(name);Sc("delete "+name);}
-            if(stopped){StopService(name);SetImage(name,old,false);StartService(name);}
-            if(copied)DeleteCopy(path);
+            if(created){RemoveRegistered(name,dir,path,false);throw;}
+            if(replace){
+                DeleteCopy(path);
+                if(previous!=null)WriteHelper(path,previous);
+            }
+            if(stopped){SetImage(name,old,false);if(running)StartService(name);}
             if(old==null&&Directory.Exists(dir)&&Directory.GetFileSystemEntries(dir).Length==0)Directory.Delete(dir);
             throw;
+        }
+    }
+    static void WriteHelper(string path,byte[] contents){
+        using(var stream=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
+            stream.Write(contents,0,contents.Length);
+            stream.Flush(true);
         }
     }
     readonly string owner,exe,operation;
@@ -212,11 +297,16 @@ sealed class Startup : ServiceBase {
                 using(var p=Process.Start(new ProcessStartInfo(Core,role){UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=Path.GetDirectoryName(Core)})){}
                 return 0;
             }
-            if(a.Length==3&&a[0]=="set")return Apply(a[1],role);
+            if(a.Length==3&&a[0]=="set"){
+                using(var gate=new Mutex(false,@"Local\"+NameFor(Sid)+".Apply")){
+                    try{if(!gate.WaitOne(0))return 36;}
+                    catch(AbandonedMutexException){}
+                    try{return Apply(a[1],role);}finally{gate.ReleaseMutex();}
+                }
+            }
             if(a.Length==3&&(a[0]=="install"||a[0]=="remove")){Admin(a[0]=="install",a[1],role);return 0;}
             if(a.Length==4&&a[0]=="service"){Run(new Startup(a[1],Encoding.Unicode.GetString(Convert.FromBase64String(a[2])),role));return 0;}
             return 32;
         }catch(Exception e){Console.Error.WriteLine(e.Message);return 40;}
     }
 }
-

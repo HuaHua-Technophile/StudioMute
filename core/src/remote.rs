@@ -28,7 +28,7 @@ const AGENT: &str = r".\AppData\Local\Programs\StudioMute\studiomute-core.exe ag
 const MAX_LINE: u64 = 1048576;
 const TIMEOUT: Duration = Duration::from_secs(7);
 
-fn valid_host(host: &str) -> bool {
+pub(crate) fn valid_host(host: &str) -> bool {
     !host.is_empty()
         && host.len() <= 255
         && !host.starts_with('-')
@@ -226,6 +226,10 @@ fn exchange(host: &str, payload: Value) -> Result<String, String> {
         .write_all(format!("{payload}\n").as_bytes())
         .map_err(|_| "连接中断，未重发控制指令")?;
     let line = link.line()?;
+    let packet: Value = serde_json::from_str(&line).map_err(|_| "机架端响应无效")?;
+    if !packet["ok"].is_boolean() || packet.get("result").is_none() {
+        return Err("机架端响应不完整".into());
+    }
     *slot = Some(link);
     Ok(line)
 }
@@ -294,7 +298,7 @@ pub fn agent_query(v: &Value) -> Option<Result<Value, String>> {
                 .filter(|n| (1..=8).contains(n))
                 .ok_or("无效通道")?;
             let action = v["intent"].as_str().ok_or("缺少动作")?;
-            if song.is_empty() {
+            if song.is_empty() || id.is_empty() {
                 return Err("缺少工程名称".into());
             }
             bound_control("local", song, id, n as u8, action).map(Value::String)

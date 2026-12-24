@@ -189,13 +189,22 @@ pub(super) fn hit(h: HWND) -> isize {
         _ => HTTRANSPARENT as isize,
     })
 }
-unsafe fn region(h: HWND, c: &Card, w: i32, y: i32, radius: i32) {
+unsafe fn region(h: HWND, c: &Card, w: i32, y: i32, radius: i32) -> bool {
     unsafe {
         let region = if c.style == "edge" {
             let outer = CreateRectRgn(0, 0, w, y);
             let b = (c.size / 4).clamp(3, 16);
             let inner = CreateRectRgn(b, b, w - b, y - b);
-            CombineRgn(outer, outer, inner, RGN_DIFF);
+            if outer.is_null() || inner.is_null() || CombineRgn(outer, outer, inner, RGN_DIFF) == 0
+            {
+                if !inner.is_null() {
+                    DeleteObject(inner);
+                }
+                if !outer.is_null() {
+                    DeleteObject(outer);
+                }
+                return false;
+            }
             DeleteObject(inner);
             outer
         } else {
@@ -210,9 +219,14 @@ unsafe fn region(h: HWND, c: &Card, w: i32, y: i32, radius: i32) {
                 CreateRoundRectRgn(0, 0, w + 1, y + 1, diameter, diameter)
             }
         };
+        if region.is_null() {
+            return false;
+        }
         if SetWindowRgn(h, region, 1) == 0 {
             DeleteObject(region);
+            return false;
         }
+        true
     }
 }
 unsafe fn text(dc: HDC, t: &str, z: i32, color: u32, r: RECT, bold: bool) {
@@ -504,9 +518,14 @@ impl Surface {
             }
             let w = r.right - r.left;
             let height = r.bottom - r.top;
-            region(h, &card, w, height, c.radius);
+            if !region(h, &card, w, height, c.radius) {
+                // A failed edge mask must not cover the entire monitor.
+                self.hide();
+                diagnostic("overlay mask failed");
+                return;
+            }
             CARDS.with(|all| all.borrow_mut().insert(h as usize, card));
-            SetWindowPos(
+            if SetWindowPos(
                 h,
                 if c.topmost {
                     HWND_TOPMOST
@@ -518,7 +537,13 @@ impl Surface {
                 w,
                 height,
                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
-            );
+            ) == 0
+            {
+                self.used = true;
+                self.hide();
+                diagnostic("overlay placement failed");
+                return;
+            }
             InvalidateRect(h, null(), 1);
             self.used = true;
         }
@@ -754,6 +779,21 @@ impl Overlays {
         if !card.drag {
             return;
         }
+        let _save = if self.demo {
+            None
+        } else {
+            let Ok(guard) = Claim::take("Save") else {
+                return;
+            };
+            let Ok(disk) = read_config() else { return };
+            if serde_json::to_value(disk.bindings()).ok() != serde_json::to_value(&rules).ok() {
+                diagnostic("overlay save skipped: configuration changed");
+                self.dirty = true;
+                return;
+            }
+            Some(guard)
+        };
+        let previous = rules.to_vec();
         unsafe {
             let mut rect = RECT::default();
             if GetWindowRect(h, &mut rect) == 0 {
@@ -785,6 +825,7 @@ impl Overlays {
             if let Ok(bytes) = serde_json::to_vec_pretty(&cfg)
                 && replace_config(&path(), &bytes).is_err()
             {
+                rules.clone_from_slice(&previous);
                 diagnostic("overlay save failed")
             }
         }

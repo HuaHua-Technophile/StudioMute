@@ -34,8 +34,55 @@ fn host_class() -> String {
     }
 }
 const CHANGE: u32 = WM_APP + 12;
+// Serialize saves (including overlay drags) separately from the resident
+// instance. A save waits for the old resident and starts its replacement.
+struct Claim(HANDLE);
+impl Claim {
+    fn take(role: &str) -> Result<Self, String> {
+        use windows_sys::Win32::System::Threading::CreateMutexW;
+        let name = wide(&format!(r"Local\{}.{}", host_class(), role));
+        unsafe {
+            let handle = CreateMutexW(null(), 0, name.as_ptr());
+            if handle.is_null() {
+                return Err(io::Error::last_os_error().to_string());
+            }
+            let guard = Self(handle);
+            if GetLastError() == ERROR_ALREADY_EXISTS {
+                return Err("后台已在运行或配置正在保存".into());
+            }
+            Ok(guard)
+        }
+    }
+}
+impl Drop for Claim {
+    fn drop(&mut self) {
+        unsafe {
+            CloseHandle(self.0);
+        }
+    }
+}
+fn resident_window() -> Option<(HWND, u32)> {
+    let name = wide(&host_class());
+    let mut h = null_mut();
+    unsafe {
+        loop {
+            h = FindWindowExW(null_mut(), h, name.as_ptr(), null());
+            if h.is_null() {
+                return None;
+            }
+            let mut pid = 0;
+            GetWindowThreadProcessId(h, &mut pid);
+            if pid != 0 && ipc::peer(pid) == Ok(true) {
+                return Some((h, pid));
+            }
+        }
+    }
+}
 fn hwnd() -> HWND {
-    unsafe { FindWindowW(wide(&host_class()).as_ptr(), null()) }
+    resident_window().map_or(null_mut(), |(h, _)| h)
+}
+pub fn resident_present() -> bool {
+    unsafe { !FindWindowW(wide(&host_class()).as_ptr(), null()).is_null() }
 }
 unsafe extern "system" fn monitor(m: HMONITOR, _: HDC, _: *mut RECT, l: LPARAM) -> i32 {
     unsafe {
@@ -71,11 +118,13 @@ pub fn stop() -> Answer {
     let h = hwnd();
     if !h.is_null() {
         unsafe {
-            PostMessageW(h, WM_CLOSE, 0, 0);
+            if PostMessageW(h, WM_CLOSE, 0, 0) == 0 && IsWindow(h) != 0 {
+                return Err(io::Error::last_os_error().to_string());
+            }
         }
         for _ in 0..220 {
             thread::sleep(Duration::from_millis(40));
-            if hwnd().is_null() {
+            if unsafe { IsWindow(h) } == 0 {
                 return Ok("后台已停止".into());
             }
         }
@@ -113,7 +162,7 @@ fn start() -> Answer {
             if WaitForSingleObject(pi.hProcess, 40) != WAIT_TIMEOUT {
                 break;
             }
-            if !hwnd().is_null() {
+            if resident_pid() == Some(pi.dwProcessId) {
                 CloseHandle(pi.hProcess);
                 return Ok("已保存并启用快捷键".into());
             }
@@ -161,6 +210,7 @@ fn tray_action(h: HWND, event: u32) {
                 null(),
             );
             DestroyMenu(menu);
+            PostMessageW(h, WM_NULL, 0, 0);
         }
         if event == WM_LBUTTONDBLCLK || action == 1 {
             if let Ok(exe) = env::current_exe() {
@@ -172,9 +222,12 @@ fn tray_action(h: HWND, event: u32) {
     }
 }
 fn replace_config(p: &std::path::Path, data: &[u8]) -> Answer {
+    use std::io::Write;
     let tmp = p.with_extension(format!("{}.tmp", std::process::id()));
-    fs::write(&tmp, data).map_err(err)?;
-    if let Err(e) = fs::rename(&tmp, p) {
+    let mut file = fs::File::create_new(&tmp).map_err(err)?;
+    let saved = file.write_all(data).and_then(|_| file.sync_all());
+    drop(file);
+    if let Err(e) = saved.and_then(|_| fs::rename(&tmp, p)) {
         let _ = fs::remove_file(tmp);
         return Err(e.to_string());
     }
@@ -182,6 +235,7 @@ fn replace_config(p: &std::path::Path, data: &[u8]) -> Answer {
 }
 pub fn save(c: &Config) -> Answer {
     c.validate()?;
+    let _save = Claim::take("Save")?;
     let rules = c.bindings();
     let p = path();
     fs::create_dir_all(p.parent().unwrap()).map_err(err)?;
@@ -192,11 +246,18 @@ pub fn save(c: &Config) -> Answer {
         Err(e) => return Err(e.to_string()),
     };
     let running = !hwnd().is_null();
+    if !running && resident_present() {
+        return Err("当前后台属于另一安装，请先退出该后台".into());
+    }
     stop()?;
     let check = Keys::bind(&rules).map(drop);
-    let r = check
-        .and_then(|_| replace_config(&p, &bytes))
-        .and_then(|_| start());
+    if let Err(e) = check.and_then(|_| replace_config(&p, &bytes)) {
+        if running {
+            start()?;
+        }
+        return Err(e);
+    }
+    let r = start();
     if r.is_err() {
         if let Some(data) = old {
             replace_config(&p, &data)?;
@@ -204,22 +265,14 @@ pub fn save(c: &Config) -> Answer {
                 start()?;
             }
         } else {
-            let _ = fs::remove_file(p);
+            fs::remove_file(p).map_err(err)?;
         }
     }
     r
 }
 
 pub fn resident_pid() -> Option<u32> {
-    let h = hwnd();
-    if h.is_null() {
-        return None;
-    }
-    let mut pid = 0;
-    unsafe {
-        GetWindowThreadProcessId(h, &mut pid);
-    }
-    (pid != 0).then_some(pid)
+    resident_window().map(|(_, pid)| pid)
 }
 pub fn resident(c: &Config) -> Option<u32> {
     let old = read_config().ok()?;
@@ -228,7 +281,7 @@ pub fn resident(c: &Config) -> Option<u32> {
     }
     resident_pid()
 }
-pub fn notify(c: &Config, s: &str) {
+pub fn notify(c: &Config, _s: &str) {
     let h = hwnd();
     if h.is_null() {
         return;
@@ -236,15 +289,8 @@ pub fn notify(c: &Config, s: &str) {
     if let Ok(old) = read_config() {
         for (i, r) in old.bindings().iter().enumerate() {
             if r.enabled && r.same_target(c) {
-                let code = match s {
-                    "MUTED" => 1,
-                    "LIVE" => 2,
-                    "MIXED" => 3,
-                    "DISABLED" => 4,
-                    _ => 0,
-                };
                 unsafe {
-                    PostMessageW(h, CHANGE, code, i as isize);
+                    PostMessageW(h, CHANGE, 0, i as isize);
                 }
             }
         }
@@ -325,6 +371,7 @@ struct Worker {
     pending: Option<(Instant, Binding)>,
     busy: Option<Instant>,
     holding: bool,
+    force_mute: Arc<AtomicBool>,
     timed_out: bool,
     poll: Instant,
 }
@@ -340,6 +387,8 @@ fn send_result(tx: &mpsc::Sender<Reply>, i: usize, r: Answer, manual: bool, done
 impl Worker {
     fn new(i: usize, c: Config, out: mpsc::Sender<Reply>, quit: Arc<AtomicBool>) -> Self {
         let (tx, rx) = mpsc::channel::<Option<Binding>>();
+        let force_mute = Arc::new(AtomicBool::new(false));
+        let mute = force_mute.clone();
         // One worker per rule keeps unrelated hosts responsive. The main loop
         // dispatches no more than one operation at a time to a given worker.
         thread::spawn(move || {
@@ -358,11 +407,18 @@ impl Worker {
                             send_result(&out, i, action(&c, "status"), false, true);
                             continue;
                         }
-                        let r = action(&c, key.op);
-                        let success = r.is_ok();
+                        let r = crate::rules::action_while_held(&c, key.op, || {
+                            !quit.load(Ordering::Acquire)
+                                && !mute.load(Ordering::Acquire)
+                                && key.held()
+                        });
+                        if r.is_err() {
+                            send_result(&out, i, r, true, true);
+                            continue;
+                        }
                         send_result(&out, i, r, true, false);
                         let ended = Arc::new(AtomicBool::new(false));
-                        if success {
+                        {
                             let target = c.clone();
                             let response = out.clone();
                             let idle = ended.clone();
@@ -382,11 +438,19 @@ impl Worker {
                         }
                         // Watch key-up independently of the UI (tray menus and
                         // dragging enter nested Windows message loops).
-                        while success && !quit.load(Ordering::Acquire) && key.held() {
+                        while !quit.load(Ordering::Acquire)
+                            && !mute.load(Ordering::Acquire)
+                            && key.held()
+                        {
                             thread::sleep(Duration::from_millis(12))
                         }
                         ended.store(true, Ordering::Release);
-                        send_result(&out, i, action(&c, "release"), true, true);
+                        let op = if mute.swap(false, Ordering::AcqRel) {
+                            "releaseMuted"
+                        } else {
+                            "release"
+                        };
+                        send_result(&out, i, action(&c, op), true, true);
                     }
                 }
             }
@@ -396,21 +460,39 @@ impl Worker {
             pending: None,
             busy: None,
             holding: false,
+            force_mute,
             timed_out: false,
             poll: Instant::now(),
         }
     }
     fn queue(&mut self, b: Binding) {
-        if !self.holding {
+        if self.holding && b.op == "mute" {
+            self.force_mute.store(true, Ordering::Release);
+            self.pending = Some((Instant::now(), b));
+        } else if !self.holding {
             self.pending = Some((Instant::now(), b));
         }
     }
+    fn finish_hold(&mut self, now: Instant) {
+        if let Some((since, key)) = &mut self.pending
+            && key.op == "mute"
+        {
+            // If key-up won the race, the worker did not consume the mute.
+            // Dispatch it once after the hold ends.
+            if self.force_mute.swap(false, Ordering::AcqRel) {
+                *since = now;
+            } else {
+                self.pending = None;
+            }
+        }
+        self.holding = false;
+    }
     fn tick(&mut self, now: Instant) -> bool {
         let mut stale = false;
-        if self
-            .pending
-            .as_ref()
-            .is_some_and(|(at, _)| now.saturating_duration_since(*at) > Duration::from_millis(450))
+        if !self.holding
+            && self.pending.as_ref().is_some_and(|(at, _)| {
+                now.saturating_duration_since(*at) > Duration::from_millis(450)
+            })
         {
             self.pending = None;
             stale = true;
@@ -440,6 +522,17 @@ impl Worker {
     }
 }
 pub fn serve(c: Config, demo: bool) -> Answer {
+    if demo {
+        c.validate()?;
+    }
+    let instance = if demo {
+        None
+    } else {
+        Some(Claim::take("Resident")?)
+    };
+    if !demo && resident_present() {
+        return Err("后台已在运行".into());
+    }
     let mut rules = c.bindings();
     let mut keys = if demo {
         Keys::default()
@@ -454,6 +547,10 @@ pub fn serve(c: Config, demo: bool) -> Answer {
             host_class()
         };
         let h = make_window(&class)?;
+        if SetTimer(h, 1, 16, None) == 0 {
+            DestroyWindow(h);
+            return Err("启动浮窗计时器失败".into());
+        }
         let mut view = overlay::Overlays::new(h, &rules, demo);
         let (out, rx) = mpsc::channel();
         let quit = Arc::new(AtomicBool::new(false));
@@ -472,7 +569,7 @@ pub fn serve(c: Config, demo: bool) -> Answer {
         let started = Instant::now();
         let mut closing = None;
         let explorer = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
-        SetTimer(h, 1, 16, None);
+        let mut failure = None;
         if demo {
             view.paint_all(&rules)?;
         }
@@ -483,7 +580,7 @@ pub fn serve(c: Config, demo: bool) -> Answer {
                     quit.store(true, Ordering::Release);
                     closing.get_or_insert(now);
                 }
-                WM_HOTKEY => {
+                WM_HOTKEY if msg.hwnd.is_null() && closing.is_none() => {
                     if let Some(key) = keys.hotkey(msg.wParam)
                         && let Some(worker) = workers[key.rule].as_mut()
                     {
@@ -491,15 +588,10 @@ pub fn serve(c: Config, demo: bool) -> Answer {
                     }
                 }
                 CHANGE if !demo => {
-                    let s = match msg.wParam {
-                        1 => "MUTED",
-                        2 => "LIVE",
-                        3 => "MIXED",
-                        4 => "DISABLED",
-                        _ => "UNKNOWN",
-                    };
                     if let Some(rule) = rules.get(msg.lParam as usize) {
-                        view.update(msg.lParam as usize, rule, s, true, now);
+                        // Window messages may arrive out of order. The state
+                        // is authoritative only inside this resident.
+                        view.update(msg.lParam as usize, rule, &cached_state(rule), true, now);
                     }
                 }
                 DRAG => view.moved(msg.hwnd, &mut rules),
@@ -524,6 +616,9 @@ pub fn serve(c: Config, demo: bool) -> Answer {
                             }
                             worker.busy = if r.done { None } else { Some(now) };
                             worker.timed_out = false;
+                            if worker.holding && r.done {
+                                worker.finish_hold(now);
+                            }
                             worker.holding = !r.done;
                             worker.poll = now + Duration::from_millis(900);
                             view.update(r.i, &rules[r.i], &r.state, r.manual, now);
@@ -545,7 +640,11 @@ pub fn serve(c: Config, demo: bool) -> Answer {
                             view.update(i, &rules[i], "UNKNOWN", false, now);
                         }
                     }
-                    view.tick(&rules, now)?;
+                    if let Err(e) = view.tick(&rules, now) {
+                        failure = Some(e);
+                        quit.store(true, Ordering::Release);
+                        closing.get_or_insert(now);
+                    }
                 }
                 _ if !demo && msg.message == explorer => tray(h, true),
                 _ => {
@@ -559,7 +658,12 @@ pub fn serve(c: Config, demo: bool) -> Answer {
             tray(h, false)
         }
         drop(view);
+        drop(keys);
+        drop(instance);
         DestroyWindow(h);
+        if let Some(e) = failure {
+            return Err(e);
+        }
     }
     Ok("已退出".into())
 }

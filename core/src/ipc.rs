@@ -17,26 +17,146 @@ use windows_sys::Win32::{
 fn pipe(pid: u32) -> String {
     format!(r"\\.\pipe\StudioMute.Host.{pid}")
 }
+
+const FRAME: usize = 16 * 1024;
+// Both sides verify the user owning the opposite process. Read-only title
+// queries may cross Windows sessions, but only under that same account.
+pub(crate) fn peer(pid: u32) -> Result<bool, String> {
+    use windows_sys::Win32::{Security::*, System::Threading::*};
+    struct Owned(HANDLE);
+    impl Drop for Owned {
+        fn drop(&mut self) {
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+    fn owner(h: HANDLE) -> Result<Vec<usize>, String> {
+        unsafe {
+            let mut token = null_mut();
+            if OpenProcessToken(h, TOKEN_QUERY, &mut token) == 0 {
+                return Err("无法验证进程令牌".into());
+            }
+            let token = Owned(token);
+            let mut bytes = 0;
+            GetTokenInformation(token.0, TokenUser, null_mut(), 0, &mut bytes);
+            if !(std::mem::size_of::<TOKEN_USER>() as u32..=4096).contains(&bytes) {
+                return Err("无效用户信息".into());
+            }
+            let mut data = vec![0usize; (bytes as usize).div_ceil(std::mem::size_of::<usize>())];
+            if GetTokenInformation(
+                token.0,
+                TokenUser,
+                data.as_mut_ptr().cast(),
+                bytes,
+                &mut bytes,
+            ) == 0
+            {
+                return Err("无法读取用户信息".into());
+            }
+            Ok(data)
+        }
+    }
+    unsafe {
+        let h = Owned(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid));
+        if h.0.is_null() {
+            std::mem::forget(h);
+            return Err("后台进程已退出或权限不符".into());
+        }
+        let a = owner(GetCurrentProcess())?;
+        let b = owner(h.0)?;
+        if EqualSid(
+            (*(a.as_ptr() as *const TOKEN_USER)).User.Sid,
+            (*(b.as_ptr() as *const TOKEN_USER)).User.Sid,
+        ) == 0
+        {
+            return Err("进程用户不匹配".into());
+        }
+        let mut name = vec![0u16; 32768];
+        let mut size = name.len() as u32;
+        if QueryFullProcessImageNameW(h.0, 0, name.as_mut_ptr(), &mut size) == 0 {
+            return Err("无法识别进程".into());
+        }
+        let exe = PathBuf::from(String::from_utf16_lossy(&name[..size as usize]));
+        if !exe
+            .file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case("studiomute-core.exe"))
+        {
+            return Err("未知通信端".into());
+        }
+        Ok(exe == std::env::current_exe().map_err(err)?)
+    }
+}
+// Peek before reading so a stalled client cannot hold the only listener forever.
+fn readable(f: &File, limit: Duration) -> Result<usize, String> {
+    let start = std::time::Instant::now();
+    loop {
+        let mut available = 0;
+        if unsafe {
+            PeekNamedPipe(
+                f.as_raw_handle(),
+                null_mut(),
+                0,
+                null_mut(),
+                &mut available,
+                null_mut(),
+            )
+        } == 0
+        {
+            return Err("连接中断".into());
+        }
+        if available > 0 {
+            return Ok(available as usize);
+        }
+        if start.elapsed() >= limit {
+            return Err("通信超时，请检查当前状态".into());
+        }
+        thread::sleep(Duration::from_millis(3))
+    }
+}
 fn request(pid: u32, v: Value) -> Answer {
-    let mut stream = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(pipe(pid))
-        .map_err(|_| "后台正在处理请求，请稍后再试")?;
+    use std::os::windows::fs::OpenOptionsExt;
+    let address = pipe(pid);
+    let start = std::time::Instant::now();
+    // Only retry before any bytes are sent.
+    let mut stream = loop {
+        match OpenOptions::new()
+            .read(true)
+            .write(true)
+            .security_qos_flags(SECURITY_IDENTIFICATION)
+            .open(&address)
+        {
+            Ok(f) => break f,
+            Err(e)
+                if e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32)
+                    && start.elapsed() < Duration::from_millis(160) =>
+            {
+                thread::sleep(Duration::from_millis(5))
+            }
+            Err(_) => return Err("后台未响应或正在处理请求".into()),
+        }
+    };
     let mut actual = 0;
     if unsafe { GetNamedPipeServerProcessId(stream.as_raw_handle(), &mut actual) } == 0
         || actual != pid
+        || (!peer(pid)? && v["op"] != "title")
     {
         return Err("后台身份不匹配".into());
     }
     let payload = v.to_string();
-    if payload.len() > 16384 {
+    if payload.len() > FRAME {
         return Err("请求过长".into());
     }
     stream.write_all(payload.as_bytes()).map_err(err)?;
-    let mut data = [0u8; 16384];
-    let n = stream.read(&mut data).map_err(err)?;
-    serde_json::from_slice(&data[..n]).map_err(err)?
+    let limit = if v["op"] == "title" { 500 } else { 12000 };
+    let n = readable(&stream, Duration::from_millis(limit))?;
+    if n > FRAME {
+        return Err("响应过长".into());
+    }
+    let mut data = vec![0; n];
+    stream.read_exact(&mut data).map_err(err)?;
+    let _ = stream.write_all(&[1]);
+    serde_json::from_slice(&data).map_err(err)?
 }
 fn target(c: &Config) -> Value {
     json!([c.id, c.host, c.track, c.tracks, c.group, c.song, c.track_id])
@@ -92,36 +212,38 @@ pub fn remote_title() -> Answer {
         Err("请在机架电脑登录用户的桌面启动 StudioMute 后台并打开目标工程，再确认绑定。".into())
     }
 }
+fn same_bindings(c: &Config, disk: &Config) -> bool {
+    let a = c.bindings();
+    let b = disk.bindings();
+    a.len() == b.len()
+        && a.iter()
+            .zip(&b)
+            .all(|(x, y)| x.enabled == y.enabled && target(x) == target(y))
+}
 fn serve_one(f: &mut File, c: &Config) -> Answer {
-    let mut buf = [0u8; 16384];
-    let mut avail = 0;
-    for _ in 0..100 {
-        if unsafe {
-            PeekNamedPipe(
-                f.as_raw_handle(),
-                null_mut(),
-                0,
-                null_mut(),
-                &mut avail,
-                null_mut(),
-            )
-        } == 0
-        {
-            return Err("连接中断".into());
-        }
-        if avail > 0 {
-            break;
-        }
-        thread::sleep(Duration::from_millis(5));
+    let mut client = 0;
+    if unsafe { GetNamedPipeClientProcessId(f.as_raw_handle(), &mut client) } == 0 {
+        return Err("缺少客户端进程".into());
     }
-    if avail == 0 || avail > 16384 {
+    let same_image = peer(client)?;
+    let n = readable(f, Duration::from_millis(500))?;
+    if n > FRAME {
         return Err("无效请求".into());
     }
-    let n = f.read(&mut buf).map_err(err)?;
-    let v: Value = serde_json::from_slice(&buf[..n]).map_err(err)?;
+    let mut buf = vec![0; n];
+    f.read_exact(&mut buf).map_err(err)?;
+    let v: Value = serde_json::from_slice(&buf).map_err(err)?;
     let op = v["op"].as_str().ok_or("无效请求")?;
+    if op == "title" {
+        return midi::studio().map(|s| s.1);
+    }
+    if !same_image {
+        return Err("客户端与后台不是同一安装".into());
+    }
+    if !same_bindings(c, &read_config()?) {
+        return Err("磁盘规则已变化，请重新载入并保存".into());
+    }
     match op {
-        "title" => return midi::studio().map(|s| s.1),
         "states" => {
             return Ok(
                 json!(c.bindings().iter().map(cached_state).collect::<Vec<_>>()).to_string(),
@@ -156,7 +278,7 @@ pub fn listen(c: Config) {
         let h = CreateNamedPipeW(
             name.as_ptr(),
             PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
-            PIPE_REJECT_REMOTE_CLIENTS,
+            PIPE_REJECT_REMOTE_CLIENTS | PIPE_TYPE_MESSAGE,
             1,
             16384,
             16384,
@@ -172,8 +294,10 @@ pub fn listen(c: Config) {
                 || GetLastError() == ERROR_PIPE_CONNECTED
             {
                 let result = serve_one(&mut file, &c);
-                let _ = file.write_all(serde_json::to_string(&result).unwrap().as_bytes());
-                FlushFileBuffers(h);
+                let reply = serde_json::to_vec(&result).unwrap_or_default();
+                if reply.len() <= FRAME && file.write_all(&reply).is_ok() {
+                    let _ = readable(&file, Duration::from_millis(300));
+                }
             }
             DisconnectNamedPipe(h);
         }

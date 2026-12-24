@@ -89,19 +89,63 @@ fn endpoint(factory: &Obj, n: &str, id: &str) -> Result<Obj> {
     let uid = H::new(id)?;
     Obj::from(unsafe { ctor(factory.0, name.0, desc.0, uid.0, &mut p) }, p)
 }
+fn sha256(data: &[u8]) -> Result<String> {
+    use windows_sys::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash};
+    let mut digest = [0u8; 32];
+    let len = data.len().try_into().map_err(|_| "MIDI SDK 文件过大")?;
+    let status = unsafe {
+        BCryptHash(
+            BCRYPT_SHA256_ALG_HANDLE,
+            std::ptr::null(),
+            0,
+            data.as_ptr(),
+            len,
+            digest.as_mut_ptr(),
+            32,
+        )
+    };
+    if status < 0 {
+        return Err(format!("MIDI SDK 校验失败 (0x{status:08X})"));
+    }
+    Ok(digest.iter().map(|b| format!("{b:02X}")).collect())
+}
+// The vtable offsets above are valid only for the Preview 15 x64 build
+// pinned in Prepare-Midi.ps1. Deny writes/deletes throughout loading.
+fn verified_sdk(path: &std::path::Path) -> Result<std::fs::File> {
+    use std::{io::Read, os::windows::fs::OpenOptionsExt};
+    const SHA256: &str = "3FFFEBB5809C2621C27D21ACEA5F778E5A691850189D8750AD5CFBE218A24D94";
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(path)
+        .map_err(|e| format!("无法读取 Windows.Devices.Midi2.dll: {e}"))?;
+    let mut bytes = Vec::new();
+    (&mut file)
+        .take(7_177_545)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() != 7_177_544 || sha256(&bytes)? != SHA256 {
+        return Err("MIDI SDK 文件与 x64 Preview 15 不匹配，请重新安装 StudioMute".into());
+    }
+    Ok(file)
+}
+#[test]
+fn sdk_digest_matches_known_sha256() {
+    assert_eq!(
+        sha256(b"abc").unwrap(),
+        "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD"
+    );
+}
 pub(super) fn provision() -> Result<()> {
     let path = std::env::current_exe()
         .map_err(|e| e.to_string())?
         .with_file_name("Windows.Devices.Midi2.dll");
+    let _file = verified_sdk(&path)?;
     let path: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
     // Retain the module for the lifetime of the process. WinRT may retain internal callbacks.
     static SDK: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     let lib = *SDK.get_or_init(|| unsafe {
-        LoadLibraryExW(
-            path.as_ptr(),
-            null_mut(),
-            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32,
-        ) as usize
+        LoadLibraryExW(path.as_ptr(), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) as usize
     });
     if lib == 0 {
         return Err(

@@ -14,7 +14,7 @@ use std::{
 };
 type Answer = Result<String, String>;
 #[derive(Clone, Serialize, Deserialize, Debug)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 struct Config {
     host: String,
     track: u8,
@@ -115,14 +115,41 @@ impl Config {
         }
         let mut ids = std::collections::HashSet::new();
         for c in self.bindings() {
-            if !c.id.is_empty() && !ids.insert(c.id.clone()) {
+            if !ids.insert(c.id.clone()) {
                 return Err("重复的规则标识".into());
             }
             c.validate_target()?;
-            if c.label.trim().is_empty() || c.label.chars().count() > 64 || c.label.contains('\0') {
+            if c.label.trim().is_empty()
+                || c.label.chars().count() > 64
+                || c.label.chars().any(char::is_control)
+            {
                 return Err("请填写有效的规则名称".into());
             }
-            if !(12..=64).contains(&c.size)
+            if !matches!(
+                c.style.as_str(),
+                "pill" | "icon" | "detail" | "list" | "edge"
+            ) || !matches!(
+                c.mode.as_str(),
+                "muted" | "live" | "always" | "brief" | "error" | "off"
+            ) || !matches!(
+                c.position.as_str(),
+                "top-left"
+                    | "top-center"
+                    | "top-right"
+                    | "center-left"
+                    | "center"
+                    | "center-right"
+                    | "bottom-left"
+                    | "bottom-center"
+                    | "bottom-right"
+            ) || ![&c.color, &c.warn_color, &c.live_color]
+                .iter()
+                .all(|s| valid_color(s))
+                || !safe_string(&c.screen, 255)
+                || !safe_string(&c.apps, 2048)
+                || !(0..=128).contains(&c.radius)
+                || !(300..=60000).contains(&c.duration)
+                || !(12..=64).contains(&c.size)
                 || !(20..=100).contains(&c.opacity)
                 || !(0..=8192).contains(&c.x)
                 || !(0..=8192).contains(&c.y)
@@ -133,7 +160,10 @@ impl Config {
         Ok(())
     }
     fn validate_target(&self) -> Result<(), String> {
-        if self.host.trim().is_empty()
+        if !remote::valid_host(&self.host)
+            || !safe_string(&self.id, 128)
+            || !safe_string(&self.song, 2048)
+            || !safe_string(&self.track_id, 256)
             || self.host.len() > 255
             || self.id.len() > 128
             || self.song.len() > 2048
@@ -152,11 +182,69 @@ impl Config {
                 return Err("请选择 1–8 中不重复的通道".into());
             }
         }
-        if !self.track_id.is_empty() && (self.song.is_empty() || !self.tracks.is_empty()) {
+        if self.track_id.is_empty() != self.song.is_empty()
+            || (!self.track_id.is_empty() && !self.tracks.is_empty())
+        {
             return Err("工程标识绑定需要单独的音轨和工程".into());
         }
         Ok(())
     }
+}
+
+fn safe_string(s: &str, max: usize) -> bool {
+    s.len() <= max && !s.chars().any(char::is_control)
+}
+fn valid_color(s: &str) -> bool {
+    s.len() == 7 && s.starts_with('#') && s.as_bytes()[1..].iter().all(|b| b.is_ascii_hexdigit())
+}
+const MAX_FRAME: u64 = 256 * 1024;
+fn frame(input: &mut impl BufRead) -> Result<Option<String>, String> {
+    use std::io::Read;
+    let mut line = String::new();
+    let n = input
+        .take(MAX_FRAME + 1)
+        .read_line(&mut line)
+        .map_err(err)?;
+    if n == 0 {
+        return Ok(None);
+    }
+    if n as u64 > MAX_FRAME {
+        return Err("请求过长".into());
+    }
+    Ok(Some(line))
+}
+fn decode_request(cmd: &str, line: &str) -> Result<(Config, bool), String> {
+    let mut value: Value =
+        serde_json::from_str(line.trim_start_matches('\u{feff}')).map_err(err)?;
+    let obj = value.as_object_mut().ok_or("请求需要对象")?;
+    let resident = match obj.remove("requireResident") {
+        Some(Value::Bool(b)) => b,
+        None => false,
+        _ => return Err("无效后台参数".into()),
+    };
+    if matches!(cmd, "toggle" | "mute" | "live" | "save")
+        && (obj.get("track").is_none() || obj.get("host").is_none())
+    {
+        return Err("缺少设备或通道，已取消".into());
+    }
+    if cmd == "save"
+        && obj
+            .get("rules")
+            .and_then(Value::as_array)
+            .is_some_and(|rows| {
+                rows.iter()
+                    .any(|row| row.get("host").is_none() || row.get("track").is_none())
+            })
+    {
+        return Err("子规则缺少设备或通道".into());
+    }
+    let c: Config = serde_json::from_value(value).map_err(err)?;
+    if matches!(cmd, "preview" | "save") {
+        c.validate()?
+    } else if matches!(cmd, "status" | "toggle" | "mute" | "live") {
+        c.validate_target()?
+    }
+    Ok((c, resident))
 }
 
 fn path() -> PathBuf {
@@ -168,7 +256,17 @@ fn path() -> PathBuf {
     PathBuf::from(env::var_os("APPDATA").unwrap()).join("StudioMute/config.json")
 }
 fn read_config() -> Result<Config, String> {
-    serde_json::from_slice(&std::fs::read(path()).map_err(err)?).map_err(err)
+    let mut bytes = Vec::new();
+    use std::io::Read;
+    std::fs::File::open(path())
+        .map_err(err)?
+        .take(MAX_FRAME + 1)
+        .read_to_end(&mut bytes)
+        .map_err(err)?;
+    if bytes.len() as u64 > MAX_FRAME {
+        return Err("配置文件过大".into());
+    }
+    serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes)).map_err(err)
 }
 fn err(e: impl ToString) -> String {
     e.to_string()
@@ -194,6 +292,19 @@ fn reply(r: Result<Value, String>) {
 }
 fn agent(line: &str) -> Result<Value, String> {
     let v: Value = serde_json::from_str(line).map_err(err)?;
+    let map = v.as_object().ok_or("invalid request")?;
+    if map.contains_key("op") && map.contains_key("action") {
+        return Err("ambiguous request".into());
+    }
+    if !map.contains_key("op")
+        && (map.keys().any(|k| k != "track" && k != "action")
+            || !matches!(
+                v["action"].as_str(),
+                Some("toggle" | "status" | "live" | "mute")
+            ))
+    {
+        return Err("invalid action".into());
+    }
     if let Some(r) = remote::agent_query(&v) {
         return r;
     }
@@ -239,9 +350,8 @@ fn run(cmd: &str) -> Result<Value, String> {
         }
         _ => {}
     }
-    let mut line = String::new();
-    io::stdin().read_line(&mut line).map_err(err)?;
-    let c: Config = serde_json::from_str(line.trim_start_matches('\u{feff}')).map_err(err)?;
+    let line = frame(&mut io::stdin().lock())?.ok_or("缺少请求")?;
+    let (c, require_resident) = decode_request(cmd, &line)?;
     match cmd {
         "tracks" => return remote::tracks(&c.host),
         "probe" => remote::probe(&c.host),
@@ -265,6 +375,9 @@ fn run(cmd: &str) -> Result<Value, String> {
             }
             if let Some(pid) = desktop::resident(&c) {
                 return ipc::call(pid, &c, cmd).map(Value::String);
+            }
+            if require_resident || (cmd != "status" && desktop::resident_present()) {
+                return Err("未找到相符的后台规则，请重新保存并启用".into());
             }
             let r = action(&c, cmd);
             if cmd != "status" {
@@ -307,7 +420,8 @@ fn main() {
         std::process::exit(code);
     }
     if cmd == "agent" {
-        for line in io::stdin().lock().lines().map_while(Result::ok) {
+        let mut input = io::stdin().lock();
+        while let Ok(Some(line)) = frame(&mut input) {
             reply(agent(&line))
         }
     } else if cmd == "serve" || cmd == "demo" {
@@ -322,13 +436,63 @@ fn main() {
         }
         remote::disconnect();
     } else {
-        reply(run(&cmd));
+        let result = run(&cmd);
+        let failed = result.is_err();
+        reply(result);
         remote::disconnect();
+        if failed && cmd == "stop" {
+            std::process::exit(1)
+        }
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reject_implicit_and_invalid_targets() {
+        assert!(decode_request("save", r#"{"host":"local","track":1,"Track":3}"#).is_err());
+        assert!(
+            decode_request(
+                "save",
+                r#"{"host":"local","track":1,"rules":[{"id":"second"}]}"#
+            )
+            .is_err()
+        );
+        assert!(decode_request("toggle", "{}").is_err());
+        assert!(decode_request("save", r#"{"host":"local","track":1,"style":"bad"}"#).is_err());
+        assert!(decode_request("live", r#"{"host":"-F","track":2}"#).is_err());
+        assert!(
+            decode_request(
+                "mute",
+                r#"{"host":"local","track":1,"requireResident":"yes"}"#
+            )
+            .is_err()
+        );
+        assert!(
+            decode_request(
+                "toggle",
+                r#"{"host":"local","track":1,"requireResident":true}"#
+            )
+            .unwrap()
+            .1
+        );
+        assert!(agent(r#"{"track":1,"action":"release"}"#).is_err());
+        assert!(agent(r#"{"track":1,"op":"tracks","action":"live"}"#).is_err());
+        assert!(agent(r#"{"track":1,"action":"toggle","song":"unchecked"}"#).is_err());
+    }
+    #[test]
+    fn bound_frames_and_presentation() {
+        assert!(frame(&mut vec![b'a'; MAX_FRAME as usize + 1].as_slice()).is_err());
+        assert!(frame(&mut b"".as_slice()).unwrap().is_none());
+        for color in ["#ZZ0000", "#００１１２２", "00ff03", "#a1bc24a"] {
+            assert!(!valid_color(color))
+        }
+        assert!(Config::default().validate().is_ok());
+        let mut c = Config::default();
+        c.duration = -1;
+        assert!(c.validate().is_err());
+    }
+
     #[test]
     fn reject_invalid() {
         assert!(agent(r#"{"track":257,"action":"toggle"}"#).is_err());

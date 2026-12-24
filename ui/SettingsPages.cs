@@ -39,6 +39,11 @@ sealed partial class SettingsWindow
                     controls.Children.Add(Btn("静音",()=>_=Run("mute",r)));
                     controls.Children.Add(Btn(r.group=="exclusive"?"开启主通道":"恢复",()=>_=Run("live",r)));
                 }
+                refreshers.Add(()=>{
+                    foreach(var command in controls.Children.OfType<Button>())
+                        command.IsEnabled=loadError==null&&r.enabled&&
+                            (command==controls.Children[0]||(!dirty&&states.Length==all.Count));
+                });
                 var bind=Btn("编辑",()=>{selected=idx;Go(Binding);});
                 var card=Col(Split(Col(name,Note(subtitle)),Row(Tag(keyText),Badge(idx))),Split(controls,bind));
                 area.Children.Add(new Border{Padding=new Thickness(18,16,18,16),CornerRadius=new CornerRadius(11),
@@ -46,17 +51,18 @@ sealed partial class SettingsWindow
                     BorderBrush=new SolidColorBrush(Windows.UI.Color.FromArgb(45,138,148,166)),BorderThickness=new Thickness(1),Child=card});
             }
         }
-        area.Children.Add(Note("状态来自已启用规则的 MIDI 反馈。未确认或断线时，请在机架中检查静音键。"));
+        area.Children.Add(Note("保存并启用后可控制通道。状态来自机架的 MIDI 反馈，未确认或断线时请在机架中检查静音键。"));
     }
     void DevicePage(){
         var list=DevicesList();
         var input=new TextBox{PlaceholderText="SSH 别名、主机名或 IP",MaxLength=255};
         void Add(){
             var h=Canonical(input.Text);
-            if(!System.Text.RegularExpressions.Regex.IsMatch(h,@"^(?!-)[A-Za-z0-9_.:-]+$")){result.Text="请输入 SSH 配置中的别名、主机名或 IP。";return;}
+            if(!System.Text.RegularExpressions.Regex.IsMatch(h,@"\A(?!-)[A-Za-z0-9_.:-]+\z")||!h.Any(char.IsAsciiLetterOrDigit)){result.Text="请输入 SSH 配置中的别名、主机名或 IP。";return;}
             if(h!=LocalKey){
+                var previous=personal.hosts;
                 personal.hosts=personal.hosts.Append(h).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-                StoreUi();
+                if(!StoreUi()){personal.hosts=previous;return;}
             }
             device=h;Render();
         }
@@ -67,15 +73,17 @@ sealed partial class SettingsWindow
             var actions=Row(Btn("探测设备",()=>_=Run("probe",new Rule{host=h})),Btn("用于当前规则",()=>{
                 if(!ActiveRule.host.Equals(h,StringComparison.OrdinalIgnoreCase)){ActiveRule.host=h;ClearTrack(ActiveRule);Mark();}
                 Go(Binding);}));
-            if(personal.hosts.Contains(h))actions.Children.Add(Btn("忘记",()=>{
-                personal.hosts=personal.hosts.Where(v=>v!=h).ToArray();
-                if(device==h)device=LocalKey;StoreUi();Render();
+            if(personal.hosts.Contains(h,StringComparer.OrdinalIgnoreCase))actions.Children.Add(Btn("忘记",()=>{
+                var previous=personal.hosts;
+                personal.hosts=personal.hosts.Where(v=>!v.Equals(h,StringComparison.OrdinalIgnoreCase)).ToArray();
+                if(!StoreUi()){personal.hosts=previous;return;}
+                if(device==h)device=LocalKey;Render();
                 result.Text="已从手动添加列表移除，SSH 配置和现有规则仍然保留。";}));
             var info=deviceInfo.TryGetValue(h,out var last)?last:"尚未探测";
             area.Children.Add(Card(HostName(h),h==LocalKey?"\uE770":"\uE839",Split(Note(DeviceType(h,nearby,aliases)),actions),Note(info)));
         }
         area.Children.Add(Card("本机 MIDI 端口","\uE95E",
-            Note("仅在机架电脑操作。配置会持久保存端口，并将 Windows MIDI 服务设为自动。退出或卸载 StudioMute 后仍保留端口。"),
+            Note("此操作只影响当前电脑，需要管理员权限。配置会持久保存端口，并将 Windows MIDI 服务设为自动。退出或卸载后仍保留端口。"),
             Row(Btn("检查端口",()=>_=Run("setup")),Btn("配置持久端口",()=>_=Run("provision"),true)),
             Note("端口就绪后，在 Studio One 添加 KORG nanoKONTROL 2，接收和发送均选 StudioMute B。需要同步控制监听时检查提示混音静音跟随。")));
     }
@@ -164,7 +172,7 @@ sealed partial class SettingsWindow
             var row=Split(Text(KeyTitles[i],14,true),Row(field,more,Btn("清空",()=>Set(""))));
             list.Children.Add(row);
         }
-        area.Children.Add(Card("按键录入","\uE765",list,Note("强制开关和按住操作需要可靠反馈。全局快捷键可用 Ctrl、Alt、Shift、Win 组合。单独字母和数字会影响日常输入。鼠标侧键和限定应用的按键保留原应用行为。")));
+        area.Children.Add(Card("按键录入","\uE765",list,Note("按住操作需要机架实时反馈。断线、退出或更改路由后，请在机架确认静音状态。单独字母和数字会影响日常输入。鼠标侧键和限定应用的按键保留原应用行为。")));
         area.Children.Add(Card("生效范围","\uE8A7",Input("仅当前台为这些应用时生效",r.apps,230,v=>{r.apps=v;Mark();},500),
             Note("留空对所有应用生效。多个程序用半角逗号分隔，例如 game.exe,obs64.exe。")));
     }

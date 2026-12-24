@@ -9,6 +9,7 @@ using Windows.UI.Core;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Runtime.InteropServices;
 
 namespace StudioMute;
@@ -46,7 +47,9 @@ public partial class App : Application
 
 sealed class Rule
 {
-    public string id {get;set;}=Guid.NewGuid().ToString("D");
+    // A missing ID denotes an older single-rule file. It must be stable across
+    // deserializations, including the comparison after a drag or external edit.
+    public string id {get;set;}="";
     public string host {get;set;}="local";
     public string label {get;set;}="AI 人声";
     public bool enabled {get;set;}=true;
@@ -70,8 +73,8 @@ sealed class Rule
     public string warnColor {get;set;}="#A1560B";
     public int opacity {get;set;}=92;
     public int size {get;set;}=18;
-    public int x {get;set;}=20;
-    public int y {get;set;}=20;
+    public int x {get;set;}=24;
+    public int y {get;set;}=24;
     public int radius {get;set;}=18;
     public int duration {get;set;}=2000;
     public bool through {get;set;}=true;
@@ -126,6 +129,27 @@ sealed partial class SettingsWindow : Window
     Rule ActiveRule=>all[selected];
     UiSettings personal=new();
     string? configVersion;
+    static Rule[] ParseRules(string text){
+        var root=JsonSerializer.Deserialize<Rule>(text,new JsonSerializerOptions{UnmappedMemberHandling=System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow,AllowDuplicateProperties=false})??throw new FormatException("规则为空。");
+        if(root.rules==null||root.rules.Length>=32||root.rules.Any(r=>r?.rules?.Length!=0))
+            throw new FormatException("规则数超限或配置中出现空值或嵌套规则。");
+        var rows=root.rules.Prepend(root).ToArray();
+        root.rules=[];
+        var ids=new HashSet<string>(StringComparer.Ordinal);
+        foreach(var r in rows){
+            if(r.id==null||!ids.Add(r.id)||string.IsNullOrWhiteSpace(r.host)||r.label==null||
+               r.track is <1 or >8||r.tracks==null||r.tracks.Any(t=>t is <1 or >8)||
+               r.tracks.Prepend(r.track).Distinct().Count()!=r.tracks.Length+1||
+               r.Keys().Any(k=>k==null)||r.apps==null||r.song==null||r.trackId==null||r.screen==null||
+               !Positions.Contains(r.position)||!Styles.Contains(r.style)||!Modes.Contains(r.mode)||
+               r.group is not ("all" or "exclusive")||r.group=="exclusive"&&r.tracks.Length==0||
+               (r.trackId.Length==0)!=(r.song.Length==0)||r.trackId.Length>0&&r.tracks.Length>0)
+                throw new FormatException("规则字段、通道或标识无效。");
+            ValidateVisuals(r);
+            r.host=Canonical(r.host);
+        }
+        return rows;
+    }
     static (string screen,string position,int x,int y) LocationOf(Rule item)=>(item.screen,item.position,item.x,item.y);
     // A resident can write updated positions independently while the editor is open.
     // Merge drag-only changes; never silently overwrite an edit from another window.
@@ -133,14 +157,8 @@ sealed partial class SettingsWindow : Window
         var current=File.Exists(Config)?File.ReadAllText(Config):null;
         if(current==configVersion)return;
         if(current==null||configVersion==null)throw new IOException("配置已在其他窗口更改，请重新打开设置。");
-        static Rule[] GetRows(string text){
-            var root=JsonSerializer.Deserialize<Rule>(text,json)??throw new FormatException();
-            var rows=root.rules.Prepend(root).ToArray();
-            root.rules=[];
-            return rows;
-        }
-        var before=GetRows(configVersion);
-        var after=GetRows(current);
+        var before=ParseRules(configVersion);
+        var after=ParseRules(current);
         if(before.Length!=after.Length)throw new IOException("规则已在其他窗口更改，请重新打开设置。");
         for(int i=0;i<after.Length;i++){
             var test=after[i].Copy();
@@ -220,18 +238,15 @@ sealed partial class SettingsWindow : Window
     void ReadSettings(){
         try{
             configVersion=File.Exists(Config)?File.ReadAllText(Config):null;
-            var root=configVersion!=null?JsonSerializer.Deserialize<Rule>(configVersion,json)??throw new FormatException():new();
-            advertise=root.advertise;
-            if(root.rules.Length>=32||root.rules.Any(r=>r.rules.Length!=0))throw new FormatException("规则数超限或配置中出现嵌套规则。");
-            var list=root.rules.Prepend(root).ToList();root.rules=[];root.advertise=false;
-            foreach(var r in list){
-                if(string.IsNullOrWhiteSpace(r.id))r.id=Guid.NewGuid().ToString("D");
-                if(string.IsNullOrWhiteSpace(r.host)||r.track is <1 or >8||r.label==null||r.tracks==null||r.Keys().Any(k=>k==null)||r.apps==null||r.position==null||r.group==null||r.song==null||r.trackId==null||r.screen==null||r.color==null||r.liveColor==null||r.warnColor==null||r.mode==null||r.style==null)throw new FormatException("无法识别规则。");
-                r.host=Canonical(r.host);
-                all.Add(r);
-            }
-            if(!File.Exists(Config))saveState.Text="尚未保存";
-        }catch(Exception ex){all.Clear();all.Add(new());loadError="配置读取失败，请先备份并修复配置。"+ex.Message;}
+            Rule[] list=configVersion!=null?ParseRules(configVersion):[new()];
+            advertise=list[0].advertise;list[0].advertise=false;
+            all.AddRange(list);
+            if(configVersion==null)saveState.Text="尚未保存";
+        }catch(Exception ex){
+            all.Clear();all.Add(new(){enabled=false});
+            loadError="配置读取失败，请先备份并修复配置。"+ex.Message;
+            saveState.Text="配置无效";resident.Text="控制已停用";
+        }
         try{if(File.Exists(Personal)) personal=JsonSerializer.Deserialize<UiSettings>(File.ReadAllText(Personal))??new();}
         catch(Exception){personal=new();}
         personal.hosts=(personal.hosts??[]).Where(s=>!string.IsNullOrWhiteSpace(s)).Select(Canonical).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
@@ -239,9 +254,17 @@ sealed partial class SettingsWindow : Window
         device=ActiveRule.host;
     }
     void ApplyTheme()=>nav.RequestedTheme=personal.theme switch{"dark"=>ElementTheme.Dark,"light"=>ElementTheme.Light,_=>ElementTheme.Default};
-    void StoreUi(){
-        try{Directory.CreateDirectory(Folder);File.WriteAllText(Personal,JsonSerializer.Serialize(personal));}
-        catch(Exception ex){result.Text="保存偏好失败。"+ex.Message;}
+    bool StoreUi(){
+        string? tmp=null;
+        try{
+            Directory.CreateDirectory(Folder);
+            tmp=Path.Combine(Path.GetTempPath(),$"StudioMute-{Guid.NewGuid():N}.json");
+            using(var f=new FileStream(tmp,FileMode.CreateNew,FileAccess.Write,FileShare.None))
+                JsonSerializer.Serialize(f,personal);
+            File.Move(tmp,Personal,true);
+            return true;
+        }catch(Exception ex){result.Text="保存偏好失败。"+ex.Message;return false;}
+        finally{try{if(tmp!=null)File.Delete(tmp);}catch(IOException){}catch(UnauthorizedAccessException){}}
     }
     void Mark(){
         if(!dirty){epoch++;states=[];resident.Text="正在编辑";}
@@ -306,9 +329,15 @@ sealed partial class SettingsWindow : Window
         var info=new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory,"StudioMute.Startup.exe"),args){
             UseShellExecute=false,CreateNoWindow=true,RedirectStandardError=true};
         using var p=Process.Start(info)??throw new IOException("无法打开启动设置工具。");
-        await p.WaitForExitAsync();
+        // Drain diagnostics concurrently even if a helper reports a long error.
+        var stderr=p.StandardError.ReadToEndAsync();
+        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(90));
+        try{await p.WaitForExitAsync(timeout.Token);}
+        catch(OperationCanceledException){
+            throw new TimeoutException("启动设置仍在处理中，请检查授权窗口，稍后重新读取。");
+        }
         if(p.ExitCode>15||p.ExitCode<0){
-            var detail=await p.StandardError.ReadToEndAsync();
+            var detail=await stderr;
             throw new IOException("启动设置未完成，请检查权限后刷新。"+detail.Trim());
         }
         return p.ExitCode;
@@ -324,14 +353,22 @@ sealed partial class SettingsWindow : Window
     async Task StartupSettings(bool apply){
         if(startupBusy)return;
         startupBusy=true;
+        if(general!=null)general.IsHitTestVisible=false;
+        startupMode.IsEnabled=startupRole.IsEnabled=false;
         try{
             var mode=startupMode.SelectedIndex;
             var role=startupRole.SelectedIndex==1?"setup":"serve";
             if(apply){
+                if(mode<0||mode>=StartupIds.Length)throw new InvalidOperationException("请选择启动方式。");
+                if(mode!=0&&role=="serve"){
+                    if(loadError!=null||dirty||!File.Exists(Config))throw new InvalidOperationException("请先保存有效规则再设置启动后台。");
+                    SyncPositions();
+                }
                 startupStatus.Text="正在应用本机启动设置…";
                 await StartupCall($"set {StartupIds[mode]} {role}");
             }
             var actual=await StartupCall("get");
+            if(closing)return;
             var index=Array.IndexOf(new[]{0,1,2,4},actual&7);
             startupMode.SelectedIndex=Math.Max(0,index);
             startupRole.SelectedIndex=(actual&8)!=0||index==0&&!File.Exists(Config)&&File.Exists(Path.Combine(AppContext.BaseDirectory,"agent-only.flag"))?1:0;
@@ -339,7 +376,13 @@ sealed partial class SettingsWindow : Window
             startupStatus.Text=index<0?"发现多个启动项，请选择一种方式并重新应用。":
                 $"本机 {Environment.MachineName}  ·  当前启动方式  {startupMode.SelectedItem}"+(index==0?"":$"  ·  {startupRole.SelectedItem}");
         }catch(Exception ex){startupStatus.Text=ex.Message;}
-        finally{startupBusy=false;}
+        finally{
+            startupBusy=false;
+            if(!closing){
+                if(general!=null)general.IsHitTestVisible=true;
+                startupMode.IsEnabled=true;StartupHint();
+            }
+        }
     }
 
     static async Task<JsonElement> Call(string cmd,Rule cfg)
@@ -353,12 +396,17 @@ sealed partial class SettingsWindow : Window
             StandardInputEncoding=utf8,StandardOutputEncoding=utf8,StandardErrorEncoding=utf8};
         if(cmd!="states")App.TraceEvent(cmd,"start");var elapsed=Stopwatch.StartNew();
         using var p=Process.Start(info)??throw new InvalidOperationException("无法启动控制程序。");
-        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(cmd=="states"?3:30));
         var token=timeout.Token;
         var output=p.StandardOutput.ReadLineAsync(token);
         var stderr=p.StandardError.ReadToEndAsync(token);
         try{
-            if(cmd is not ("hosts" or "screens" or "stop" or "setup" or "discover" or "states"))await p.StandardInput.WriteLineAsync(JsonSerializer.Serialize(cfg));p.StandardInput.Close();
+            if(cmd is not ("hosts" or "screens" or "stop" or "setup" or "discover" or "states")){
+                var request=JsonSerializer.SerializeToNode(cfg)!.AsObject();
+                if(cmd is "mute" or "live" or "toggle")request["requireResident"]=true;
+                await p.StandardInput.WriteLineAsync(request.ToJsonString().AsMemory(),token);
+            }
+            p.StandardInput.Close();
             await p.WaitForExitAsync(token);
             var stdout=(await output)?.Trim()??"";
             if(stdout.Length==0)throw new Exception((await stderr).Trim() is {Length:>0} msg?msg:"未收到控制程序反馈。");
@@ -368,10 +416,23 @@ sealed partial class SettingsWindow : Window
             if(cmd!="states")App.TraceEvent(cmd,$"ok elapsed_ms={elapsed.ElapsedMilliseconds}");
             return root.GetProperty("result").Clone();
         }catch(OperationCanceledException){
-            App.TraceEvent(cmd,"timeout"); if(!p.HasExited)p.Kill(true);
+            App.TraceEvent(cmd,"timeout");
+            if(!p.HasExited)try{p.Kill(true);}catch(InvalidOperationException){}
             throw new TimeoutException("响应超时。请在机架上核对状态后再操作。");
         }catch(Exception ex){if(cmd!="states")App.TraceEvent(cmd,$"failed {ex.GetType().Name} elapsed_ms={elapsed.ElapsedMilliseconds}");throw;
         }
+    }
+
+    static void CheckSnapshot(Snapshot? data){
+        if(data==null || data.tracks==null || data.tracks.Length>512 ||
+           string.IsNullOrWhiteSpace(data.song) || data.bankSize<0 ||
+           data.tracks.Any(t=>t==null||string.IsNullOrWhiteSpace(t.id)||t.index<0||t.index>data.bankSize) ||
+           data.tracks.Select(t=>t.id).Distinct().Count()!=data.tracks.Length ||
+           data.tracks.Where(t=>t.index>0).GroupBy(t=>t.index).Any(g=>g.Count()>1))
+            throw new FormatException("机架返回的工程快照无效，请重新读取。");
+    }
+    void DropStates(string text){
+        states=[];resident.Text=text;RefreshBadges();
     }
 
     static FontIcon Icon(string glyph,int size=16)=>new(){Glyph=glyph,FontSize=size,VerticalAlignment=VerticalAlignment.Center};
@@ -416,9 +477,12 @@ sealed partial class SettingsWindow : Window
     }
     async void RemoveRule(){
         if(all.Count<=1)return;
-        var answer=await new ContentDialog{XamlRoot=nav.XamlRoot,Title="移除规则",Content="将从编辑列表移除「"+ActiveRule.label+"」。保存后生效。",CloseButtonText="取消",PrimaryButtonText="移除",DefaultButton=ContentDialogButton.Close}.ShowAsync();
-        if(answer!=ContentDialogResult.Primary)return;
-        all.RemoveAt(selected);selected=Math.Max(0,selected-1);refreshers.Clear();Mark();Render();
+        var target=ActiveRule;
+        try{
+            var answer=await new ContentDialog{XamlRoot=nav.XamlRoot,Title="移除规则",Content="将从编辑列表移除「"+target.label+"」。保存后生效。",CloseButtonText="取消",PrimaryButtonText="移除",DefaultButton=ContentDialogButton.Close}.ShowAsync();
+            if(closing||answer!=ContentDialogResult.Primary||all.Count<=1||!all.Remove(target))return;
+            selected=Math.Max(0,selected-1);refreshers.Clear();Mark();Render();
+        }catch(Exception ex){if(!closing)result.Text="移除未完成。"+ex.Message;}
     }
     Grid RuleSelector(){
         var chooser=Choice(null!,all.Select((r,i)=>$"{i+1:00}   {r.label}   ·   {HostName(r.host)}").ToArray(),selected,i=>{if(i!=selected){selected=i;Render();}});
@@ -426,9 +490,12 @@ sealed partial class SettingsWindow : Window
         var remove=Btn("移除",RemoveRule);remove.IsEnabled=all.Count>1;
         return Split(chooser,Row(Btn("+ 新增",()=>AddRule()),Btn("复制",()=>AddRule(true)),remove));
     }
-    static bool ColorValid(string s)=>System.Text.RegularExpressions.Regex.IsMatch(s,@"^#[\da-fA-F]{6}$");
+    static bool ColorValid(string? s)=>s is {Length:7} && s[0]=='#'&&s.AsSpan(1).IndexOfAnyExcept("0123456789abcdefABCDEF".AsSpan())<0;
     static void ValidateVisuals(Rule r){
-        if(string.IsNullOrWhiteSpace(r.label)||!ColorValid(r.color)||!ColorValid(r.warnColor)||!ColorValid(r.liveColor))throw new Exception("请填写规则名称，并为三种状态使用 #RRGGBB 颜色。");
+        if(string.IsNullOrWhiteSpace(r.label)||r.label.Contains('\0')||!ColorValid(r.color)||!ColorValid(r.warnColor)||!ColorValid(r.liveColor))
+            throw new FormatException("请填写规则名称，并为三种状态使用 #RRGGBB 颜色。");
+        if(r.size is <12 or >64||r.opacity is <20 or >100||r.x is <0 or >8192||r.y is <0 or >8192||r.radius is <0 or >128||r.duration is <300 or >60000)
+            throw new FormatException("浮窗参数超出允许范围。");
     }
     Rule Root(){
         if(loadError!=null)throw new Exception(loadError);
@@ -440,6 +507,7 @@ sealed partial class SettingsWindow : Window
         }
         var root=all[0].Copy();root.advertise=advertise;
         root.rules=all.Skip(1).Select(r=>r.Copy()).ToArray();
+        foreach(var row in root.rules.Prepend(root))if(string.IsNullOrEmpty(row.id))row.id=Guid.NewGuid().ToString("D");
         return root;
     }
     Rule Preview(Rule r){
@@ -478,16 +546,21 @@ sealed partial class SettingsWindow : Window
     }
     async Task RefreshStates(){
         if(collecting||busy||closing||dirty||loadError!=null)return;
-        if(!File.Exists(Config)){states=[];resident.Text="后台未启动";RefreshBadges();return;}
+        if(!File.Exists(Config)){DropStates("后台未启动");return;}
         var rev=epoch;collecting=true;
         try {
             if(configVersion!=File.ReadAllText(Config)){SyncPositions();if(page==Overlay)Render();}
             var currentStates=(await Call("states",ActiveRule)).Deserialize<string[]>()??[];
             if(closing||rev!=epoch)return;
+            SyncPositions();
             states=currentStates.Length==all.Count?currentStates:[];
             resident.Text=states.Length==0?"后台未连接":$"后台已连接   ·   {all.Count(r=>r.enabled)} 条启用";
         }
-        catch(Exception ex){if(!closing&&rev==epoch){states=[];resident.Text="后台未连接";if(ex is IOException)result.Text=ex.Message;}}
+        catch(Exception ex){if(!closing&&rev==epoch){
+            states=[];resident.Text="后台未连接";
+            if(ex is IOException or JsonException or FormatException or UnauthorizedAccessException)
+                result.Text="配置发生变化，控制已暂停。请重新打开设置。"+ex.Message;
+        }}
         finally{
             if(!closing&&rev==epoch)RefreshBadges();
             collecting=false;
@@ -502,8 +575,14 @@ sealed partial class SettingsWindow : Window
             if(cmd is "save" or "preview")SyncPositions();
             if(cmd=="preview")ValidateVisuals(r);
             if(cmd is "mute" or "live" or "toggle"){
-                if(dirty||!File.Exists(Config))throw new Exception("请先保存并启用，再控制通道。");
+                if(loadError!=null||dirty||configVersion==null||!File.Exists(Config))throw new Exception("请先保存并启用，再控制通道。");
                 if(!r.enabled)throw new Exception("此规则已停用。");
+                SyncPositions();
+                var before=(await Call("states",r)).Deserialize<string[]>();
+                if(closing)return;
+                if(before==null||before.Length!=all.Count||before[all.IndexOf(r)]=="DISABLED")
+                    throw new InvalidOperationException("后台规则与界面不一致，请重新保存并启用。");
+                SyncPositions();
             }
             if(cmd=="provision"){
                 var app=Path.Combine(AppContext.BaseDirectory,"studiomute-core.exe");
@@ -515,9 +594,12 @@ sealed partial class SettingsWindow : Window
                     _=>"请检查 MIDI 服务、同名端口和管理员权限。详情见 %TEMP%\\StudioMute-core.log。"};
                 return;
             }
-            var reply=await Call(cmd,cmd=="save"?Root():cmd=="preview"?Preview(r):r);
+            var payload=cmd=="save"?Root():cmd=="preview"?Preview(r):r;
+            var reply=await Call(cmd,payload);
+            if(closing)return;
             if(cmd=="tracks"){
                 var snap=reply.Deserialize<Snapshot>(json)??throw new Exception("无法读取工程快照。");
+                CheckSnapshot(snap);
                 projects[r.host]=snap;
                 result.Text=$"已读取 {snap.tracks.Length} 条工程记录，显示的是最后保存时的快照。";
                 Render();
@@ -527,7 +609,17 @@ sealed partial class SettingsWindow : Window
             if(cmd=="probe"){deviceInfo[r.host]=response;Render();}
             if(cmd=="stop"){states=[];resident.Text="后台已停止";RefreshBadges();}
             if(cmd=="save"){
-                configVersion=File.ReadAllText(Config);
+                var saved=File.ReadAllText(Config);
+                var rows=ParseRules(saved);
+                // Compare IDs and targets with the exact request. A second process
+                // may have changed the file between save completion and this read.
+                static string Identity(Rule row)=>JsonSerializer.Serialize(new {
+                    row.id,row.host,row.track,row.tracks,row.group,row.song,row.trackId,row.enabled
+                });
+                if(!rows.Select(Identity).SequenceEqual(payload.rules.Prepend(payload).Select(Identity)))
+                    throw new IOException("保存后规则已改变，请重新打开设置。");
+                for(int i=0;i<rows.Length;i++)all[i].id=rows[i].id;
+                configVersion=saved;
                 dirty=false;saveState.Text="已保存";states=[];Render();
             }
             result.Text=response switch{
@@ -538,6 +630,8 @@ sealed partial class SettingsWindow : Window
                 "UNKNOWN"=>"未收到状态反馈，请核对机架。",
                 _=>response};
         }catch(Exception ex){
+            if(closing)return;
+            if(cmd is "mute" or "live" or "toggle" or "save" or "stop")DropStates("状态未确认");
             if(cmd=="tracks"){projects.Remove((source??ActiveRule).host);Render();}
             if(cmd=="probe"){deviceInfo[(source??ActiveRule).host]=ex.Message;Render();}
             result.Text=ex.Message;

@@ -11,8 +11,15 @@ static GATES: LazyLock<Mutex<HashMap<String, Gate>>> = LazyLock::new(Default::de
 static STATES: LazyLock<Mutex<HashMap<String, (String, Instant)>>> =
     LazyLock::new(Default::default);
 struct Snapshot {
+    host: String,
+    targets: Vec<u8>,
     before: Vec<bool>,
     expected: Vec<bool>,
+}
+impl Snapshot {
+    fn overlaps(&self, host: &str, targets: &[u8]) -> bool {
+        self.host.eq_ignore_ascii_case(host) && targets.iter().any(|t| self.targets.contains(t))
+    }
 }
 static HELD: LazyLock<Mutex<HashMap<String, Snapshot>>> = LazyLock::new(Default::default);
 fn key(c: &Config) -> String {
@@ -43,7 +50,7 @@ fn request(c: &Config, t: u8, op: &str) -> Answer {
     if !c.song.is_empty() {
         return remote::bound_control(&c.host, &c.song, &c.track_id, t, op);
     }
-    if c.host == "local" {
+    if c.host.eq_ignore_ascii_case("local") {
         midi::control(t, op)
     } else {
         remote::control(&c.host, t, op)
@@ -147,11 +154,15 @@ fn hold_change<F: FnMut(u8, &str) -> Answer>(
     tracks: &[u8],
     before: &[bool],
     expected: &[bool],
+    still_held: &dyn Fn() -> bool,
     mut send: F,
 ) -> Answer {
     let mut touched = Vec::new();
     let result = change(tracks, before, expected, |n, op| {
         if op == "live" {
+            if !still_held() {
+                return Err("按键已释放，已取消开启".into());
+            }
             touched.push(n)
         }
         send(n, op)
@@ -162,11 +173,18 @@ fn hold_change<F: FnMut(u8, &str) -> Answer>(
     }
     result
 }
-fn execute(c: &Config, op: &str) -> Answer {
+fn execute(c: &Config, op: &str, still_held: &dyn Fn() -> bool) -> Answer {
     c.validate_target()?;
     if !matches!(
         op,
-        "mute" | "live" | "toggle" | "status" | "holdMute" | "holdLive" | "release"
+        "mute"
+            | "live"
+            | "toggle"
+            | "status"
+            | "holdMute"
+            | "holdLive"
+            | "release"
+            | "releaseMuted"
     ) {
         return Err("不支持的动作".into());
     }
@@ -181,7 +199,7 @@ fn execute(c: &Config, op: &str) -> Answer {
         .clone();
     // A periodic feedback poll must not drop a concurrent user command. Bound
     // the wait before sending. A command already sent is never replayed.
-    let _guard = if op == "release" {
+    let _guard = if matches!(op, "release" | "releaseMuted") {
         gate.lock().map_err(err)?
     } else {
         let limit = if op == "status" { 650 } else { 240 };
@@ -191,6 +209,14 @@ fn execute(c: &Config, op: &str) -> Answer {
         .chain(c.tracks.iter().copied())
         .collect();
     let id = key(c);
+    // A dedicated mute key takes priority over restoring a hold snapshot.
+    // Clear the snapshot under the same host lock as the absolute mute.
+    let op = if op == "releaseMuted" {
+        HELD.lock().map_err(err)?.remove(&id);
+        "mute"
+    } else {
+        op
+    };
     if op == "release" {
         let prior = HELD.lock().map_err(err)?.remove(&id);
         if let Some(prior) = prior {
@@ -214,8 +240,23 @@ fn execute(c: &Config, op: &str) -> Answer {
             );
         }
     }
-    if !matches!(op, "status" | "release") && HELD.lock().map_err(err)?.contains_key(&id) {
-        return Err("规则处于按住状态".into());
+    // Reservations are for physical strips, not just rule IDs. Otherwise a
+    // second rule could unmute a microphone while the mute key is held.
+    // An explicit mute always remains possible. Cancel the old snapshot so
+    // releasing a hold cannot undo a later explicit mute.
+    if !matches!(op, "status" | "release") {
+        let mut held = HELD.lock().map_err(err)?;
+        if op == "mute" {
+            for snapshot in held.values_mut().filter(|s| s.overlaps(&c.host, &targets)) {
+                for (i, n) in snapshot.targets.iter().enumerate() {
+                    if targets.contains(n) {
+                        snapshot.before[i] = true;
+                    }
+                }
+            }
+        } else if held.values().any(|s| s.overlaps(&c.host, &targets)) {
+            return Err("目标通道已有按住操作，请先松开原按键".into());
+        }
     }
     let op = if op == "release" { "status" } else { op };
     if targets.len() == 1 && !matches!(op, "holdMute" | "holdLive") {
@@ -227,19 +268,33 @@ fn execute(c: &Config, op: &str) -> Answer {
     }
     let expected = plan(op, c.group == "exclusive", &before)?;
     let r = if op == "holdLive" {
-        hold_change(&targets, &before, &expected, |n, a| request(c, n, a))?
+        hold_change(&targets, &before, &expected, still_held, |n, a| {
+            request(c, n, a)
+        })?
     } else {
         change(&targets, &before, &expected, |n, a| request(c, n, a))?
     };
     if matches!(op, "holdMute" | "holdLive") {
-        HELD.lock()
-            .map_err(err)?
-            .insert(id, Snapshot { before, expected });
+        HELD.lock().map_err(err)?.insert(
+            id,
+            Snapshot {
+                host: c.host.clone(),
+                targets,
+                before,
+                expected,
+            },
+        );
     }
     Ok(r)
 }
 pub(crate) fn action(c: &Config, op: &str) -> Answer {
-    let r = execute(c, op);
+    dispatch(c, op, &|| true)
+}
+pub(crate) fn action_while_held(c: &Config, op: &str, still_held: impl Fn() -> bool) -> Answer {
+    dispatch(c, op, &still_held)
+}
+fn dispatch(c: &Config, op: &str, still_held: &dyn Fn() -> bool) -> Answer {
+    let r = execute(c, op, still_held);
     if let Err(ref cause) = r
         && op != "status"
     {
@@ -262,6 +317,18 @@ pub(crate) fn action(c: &Config, op: &str) -> Answer {
 mod tests {
     use super::*;
     #[test]
+    fn overlapping_rules_share_the_hold_reservation() {
+        let guard = Snapshot {
+            host: "studio".into(),
+            targets: vec![1, 4],
+            before: vec![false, true],
+            expected: vec![true, true],
+        };
+        assert!(guard.overlaps("Studio", &[4, 5]));
+        assert!(!guard.overlaps("Studio", &[5, 6]));
+        assert!(!guard.overlaps("other", &[1, 4]));
+    }
+    #[test]
     fn concurrent_input_waits_for_poll_without_replay() {
         let gate = Arc::new(Mutex::new(()));
         let lock = gate.lock().unwrap();
@@ -273,12 +340,22 @@ mod tests {
         assert!(f.join().unwrap())
     }
     #[test]
+    fn released_before_open_sends_nothing() {
+        assert!(
+            hold_change(&[2], &[true], &[false], &|| false, |_, _| panic!(
+                "delayed command"
+            ))
+            .is_err()
+        );
+    }
+    #[test]
     fn interrupted_talk_closes_only_confirmed_new_routes() {
         let mut closed = vec![];
         let result = hold_change(
             &[1, 2, 3, 4],
             &[false, true, true, true],
             &[false, false, false, false],
+            &|| true,
             |t, op| match (t, op) {
                 (2, "live" | "status") => Ok("LIVE".into()),
                 (3, "live") => Err("disconnected".into()),

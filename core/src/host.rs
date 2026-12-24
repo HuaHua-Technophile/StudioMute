@@ -95,6 +95,36 @@ pub fn provision() -> Answer {
             {
                 return Err(last_error());
             }
+            if QueryServiceConfig2W(
+                service.0,
+                SERVICE_CONFIG_DELAYED_AUTO_START_INFO,
+                (&mut delayed as *mut SERVICE_DELAYED_AUTO_START_INFO).cast(),
+                std::mem::size_of_val(&delayed) as u32,
+                &mut needed,
+            ) == 0
+            {
+                return Err(last_error());
+            }
+        }
+        // QUERY_SERVICE_CONFIGW includes pointers into its trailing buffer.
+        // Reserve the SCM maximum (8 KiB) with pointer alignment.
+        let mut storage = [0usize; 8192 / std::mem::size_of::<usize>()];
+        let config = storage.as_mut_ptr().cast::<QUERY_SERVICE_CONFIGW>();
+        if QueryServiceConfigW(
+            service.0,
+            config,
+            std::mem::size_of_val(&storage) as u32,
+            &mut needed,
+        ) == 0
+            || QueryServiceStatus(service.0, &mut status) == 0
+        {
+            return Err(last_error());
+        }
+        if (*config).dwStartType != SERVICE_AUTO_START
+            || delayed.fDelayedAutostart != 0
+            || status.dwCurrentState != SERVICE_RUNNING
+        {
+            return Err("Windows MIDI 服务未处于自动启动和运行状态".into());
         }
         Ok(state)
     }

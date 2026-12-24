@@ -105,6 +105,9 @@ pub(crate) fn invalidate() {
     }
 }
 fn decode(data: usize) -> Option<(usize, u64)> {
+    if data & !0x7f7fff != 0 {
+        return None;
+    }
     let note = (data >> 8) & 127;
     if !(16..=23).contains(&note) {
         return None;
@@ -116,6 +119,11 @@ fn decode(data: usize) -> Option<(usize, u64)> {
     }
 }
 unsafe extern "system" fn on_midi(_: HMIDIIN, msg: u32, _: usize, data: usize, _: usize) {
+    // MIM_CLOSE / MIM_ERROR. A dropped update invalidates absolute actions.
+    if matches!(msg, 0x3c2 | 0x3c5) {
+        invalidate();
+        return;
+    }
     if msg == 0x3c3
         && let Some((index, bit)) = decode(data)
     {
@@ -125,7 +133,7 @@ unsafe extern "system" fn on_midi(_: HMIDIIN, msg: u32, _: usize, data: usize, _
 }
 struct Input {
     handle: usize,
-    id: u32,
+    ports: ((u32, u32), (u32, u32)),
     owner: (u32, String),
 }
 impl Drop for Input {
@@ -133,9 +141,7 @@ impl Drop for Input {
         unsafe {
             midiInStop(self.handle as _);
             midiInClose(self.handle as _);
-            for f in &FEEDBACK {
-                f.store(0, SeqCst)
-            }
+            invalidate();
         }
     }
 }
@@ -214,7 +220,11 @@ pub(crate) fn studio() -> Result<(u32, String), String> {
             }
             valid = Process32NextW(snap, &mut entry);
         }
+        let complete = GetLastError() == ERROR_NO_MORE_FILES;
         CloseHandle(snap);
+        if !complete {
+            return Err("无法完整检查 Studio One 进程".into());
+        }
         #[cfg(test)]
         {
             if !ids.is_empty() || valid != 0 {
@@ -243,11 +253,11 @@ pub fn control(track: u8, action: &str) -> Answer {
         *input = None;
         return Err("机架已切换，状态已清除，请重新确认通道".into());
     }
-    let Some(((i, o), _)) = ports(A).zip(ports(B)) else {
+    let Some(pair @ ((i, o), _)) = ports(A).zip(ports(B)) else {
         *input = None;
         return Err("StudioMute A/B 端口不完整，请重新建立原生 MIDI 端口".into());
     };
-    if input.as_ref().is_none_or(|p| p.id != i) {
+    if input.as_ref().is_none_or(|p| p.ports != pair) {
         *input = None;
         unsafe {
             let mut h = null_mut();
@@ -260,7 +270,7 @@ pub fn control(track: u8, action: &str) -> Answer {
             ))?;
             let opened = Input {
                 handle: h as usize,
-                id: i,
+                ports: pair,
                 owner,
             };
             check(midiInStart(h))?;
@@ -275,13 +285,19 @@ pub fn control(track: u8, action: &str) -> Answer {
     let press = 0x90 | ((track as u32 + 15) << 8);
     unsafe {
         let mut out = null_mut();
-        check(midiOutOpen(&mut out, o, 0, 0, 0))?;
+        check(midiOutOpen(&mut out, o, 0, 0, 0)).inspect_err(|_| *input = None)?;
+        // Opening the port can block while the host changes the channel.
+        // Never turn a now-satisfied absolute request into a second toggle.
+        if f.load(SeqCst) != old {
+            midiOutClose(out);
+            return Err("通道反馈已更新，请确认状态后重试".into());
+        }
         let result = check(midiOutShortMsg(out, press | 0x7f0000));
         sleep(Duration::from_millis(45));
         let release = check(midiOutShortMsg(out, press));
         midiOutClose(out);
         if let Err(e) = result.and(release) {
-            f.store(0, SeqCst);
+            *input = None;
             return Err(e);
         }
     }
@@ -307,6 +323,8 @@ mod tests {
         assert_eq!(decode(0x001790), Some((7, 0)));
         assert_eq!(decode(0x7f1890), None);
         assert_eq!(decode(0x7f1191), None);
+        assert_eq!(decode(0x7f9190), None);
+        assert_eq!(decode(0xff1190), None);
     }
     #[test]
     fn absolute_actions_are_guarded() {

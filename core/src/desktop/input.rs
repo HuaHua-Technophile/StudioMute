@@ -174,7 +174,15 @@ impl Keys {
                     }
                 })
                 .collect();
-            if apps.is_empty() && !c.apps.trim().is_empty() {
+            if (apps.is_empty() && !c.apps.trim().is_empty())
+                || apps.iter().any(|name| {
+                    name.trim_end_matches(".exe")
+                        .trim_matches([' ', '.'])
+                        .is_empty()
+                        || name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
+                        || name.chars().any(char::is_control)
+                })
+            {
                 return Err("请输入有效的前台程序名称".into());
             }
             for (spec, op) in [
@@ -263,6 +271,36 @@ mod tests {
         );
         for bad in ["F12", "Ctrl+", "A+B", "Ctrl+Ctrl+A", "F25", "NumPad10"] {
             assert!(key(bad).is_err())
+        }
+    }
+    #[test]
+    fn force_mute_interrupts_hold_without_duplicate_dispatch() {
+        let config = Config {
+            mute_key: "F9".into(),
+            toggle_key: String::new(),
+            ..Config::default()
+        };
+        let key = Keys::parse(&[config.clone()]).unwrap().0[0].clone();
+        let (tx, _) = mpsc::channel();
+        let mut worker = Worker::new(0, config, tx, Arc::new(AtomicBool::new(false)));
+        worker.holding = true;
+        worker.queue(key.clone());
+        assert!(worker.force_mute.swap(false, Ordering::AcqRel));
+        worker.finish_hold(Instant::now());
+        assert!(worker.pending.is_none());
+        worker.holding = true;
+        worker.queue(key);
+        worker.finish_hold(Instant::now());
+        assert_eq!(worker.pending.unwrap().1.op, "mute");
+    }
+    #[test]
+    fn reject_unmatchable_application_scopes() {
+        for invalid in ["C:\\studio.exe", "*.exe", ".exe", "a\0b", "///"] {
+            let c = Config {
+                apps: invalid.into(),
+                ..Config::default()
+            };
+            assert!(Keys::parse(&[c]).is_err());
         }
     }
     #[test]

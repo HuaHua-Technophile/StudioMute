@@ -14,7 +14,7 @@ function Test-MidiHash([string]$Path, [string]$Hash) {
 }
 [void](New-Item -ItemType Directory -Force $Destination)
 Copy-Item -LiteralPath "$PSScriptRoot\Windows.Devices.Midi2.LICENSE.txt" -Destination $Destination -Force
-if (Test-MidiHash $file $dllHash) { Write-Output "Verified $file"; return }
+if (!$Package -and (Test-MidiHash $file $dllHash)) { Write-Output "Verified $file"; return }
 $work = Join-Path $env:TEMP ("StudioMute-Midi-" + [guid]::NewGuid().ToString('N'))
 [void](New-Item -ItemType Directory -Path $work)
 try {
@@ -23,12 +23,18 @@ try {
         # The large release includes PDBs and ARM binaries. Request only the
         # deflated x64 entry, then verify its SHA256 before deploying anything.
         $part = Join-Path $work 'midi.part'
-        Invoke-WebRequest -Uri $url -Headers @{ Range='bytes=233676-1673457' } -OutFile $part
+        Invoke-WebRequest -Uri $url -TimeoutSec 90 -Headers @{ Range='bytes=233676-1673457' } -OutFile $part
         if ((Get-Item $part).Length -eq 1439782) {
             $src = [IO.File]::OpenRead($part)
             $zip = [IO.Compression.DeflateStream]::new($src,[IO.Compression.CompressionMode]::Decompress)
             $out = [IO.File]::Create($dll)
-            try { $zip.CopyTo($out) } finally { $out.Dispose();$zip.Dispose();$src.Dispose() }
+            try {
+                $buffer = [byte[]]::new(65536)
+                while (($read=$zip.Read($buffer,0,$buffer.Length)) -gt 0) {
+                    if ($out.Length + $read -gt 7177544) { throw 'Unexpected SDK DLL size.' }
+                    $out.Write($buffer,0,$read)
+                }
+            } finally { $out.Dispose();$zip.Dispose();$src.Dispose() }
         } else { $Package = $part }
     }
     if ($Package) {
@@ -47,5 +53,5 @@ try {
         $path=Join-Path $work $item
         if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
     }
-    Remove-Item -LiteralPath $work
+    if (!(Get-ChildItem -LiteralPath $work -Force)) { Remove-Item -LiteralPath $work }
 }
