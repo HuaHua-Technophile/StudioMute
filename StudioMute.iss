@@ -1,7 +1,7 @@
 [Setup]
 AppId={{4C735B01-94D1-4DBD-9D7C-3E8DC9C12B4B}
 AppName=StudioMute
-AppVersion=0.3.0
+AppVersion=0.4.0
 AppPublisher=StudioMute contributors
 DefaultDirName={localappdata}\Programs\StudioMute
 DisableDirPage=yes
@@ -15,7 +15,7 @@ MinVersion=10.0.19041
 SetupIconFile=assets\StudioMute.ico
 UninstallDisplayIcon={app}\StudioMute.Settings.exe
 OutputDir=release
-OutputBaseFilename=StudioMute-0.3.0-Setup-x64
+OutputBaseFilename=StudioMute-0.4.0-Setup-x64
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
@@ -119,5 +119,3 @@ begin
   if (CurStep = ssDone) and RebootForMidi then
     SuppressibleMsgBox('Ports saved. Restart Windows before opening Studio One.', mbInformation, MB_OK, IDOK);
 end;
-
-

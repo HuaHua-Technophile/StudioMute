@@ -99,6 +99,11 @@ pub fn provision() -> Answer {
 // The low bit is mute; higher bits carry a revision. A zero word means
 // unknown. Do not infer an initial state from successful port creation.
 static FEEDBACK: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
+pub(crate) fn invalidate() {
+    for f in &FEEDBACK {
+        f.store(0, SeqCst);
+    }
+}
 fn decode(data: usize) -> Option<(usize, u64)> {
     let note = (data >> 8) & 127;
     if !(16..=23).contains(&note) {
@@ -164,7 +169,7 @@ fn needs_send(action: &str, old: u64) -> Result<bool, String> {
 }
 // CLI agents over SSH run in a different Windows session. A process ID is
 // always required; the song title is additionally checked when accessible.
-fn studio() -> Result<(u32, String), String> {
+pub(crate) fn studio() -> Result<(u32, String), String> {
     use windows_sys::Win32::{
         Foundation::*, System::Diagnostics::ToolHelp::*, UI::WindowsAndMessaging::*,
     };

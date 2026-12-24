@@ -43,43 +43,229 @@ public partial class App : Application
     }
 }
 
-sealed record Preferences(
-    string host, int track, string label, string toggleKey, string muteKey, string liveKey,
-    string screen, string position, string mode, string color, int opacity, int size, int x, int y)
+
+sealed class Rule
 {
-    public static Preferences Initial => new("local",2,"AI 人声","Ctrl+Alt+F8","","","","top-left","muted","#B62942",90,22,20,20);
+    public string id {get;set;}=Guid.NewGuid().ToString("D");
+    public string host {get;set;}="local";
+    public string label {get;set;}="AI 人声";
+    public bool enabled {get;set;}=true;
+    public int track {get;set;}=2;
+    public int[] tracks {get;set;}=[];
+    public string song {get;set;}="";
+    public string trackId {get;set;}="";
+    public string group {get;set;}="all";
+    public string toggleKey {get;set;}="Ctrl+Alt+F8";
+    public string muteKey {get;set;}="";
+    public string liveKey {get;set;}="";
+    public string holdMuteKey {get;set;}="";
+    public string holdLiveKey {get;set;}="";
+    public string apps {get;set;}="";
+    public string screen {get;set;}="";
+    public string position {get;set;}="top-left";
+    public string mode {get;set;}="muted";
+    public string style {get;set;}="pill";
+    public string color {get;set;}="#BC3348";
+    public string liveColor {get;set;}="#117D60";
+    public string warnColor {get;set;}="#A1560B";
+    public int opacity {get;set;}=92;
+    public int size {get;set;}=18;
+    public int x {get;set;}=20;
+    public int y {get;set;}=20;
+    public int radius {get;set;}=18;
+    public int duration {get;set;}=2000;
+    public bool through {get;set;}=true;
+    public bool draggable {get;set;}
+    public bool excludeCapture {get;set;}
+    public bool topmost {get;set;}=true;
+    public bool animate {get;set;}
+    public bool advertise {get;set;}
+    public Rule[] rules {get;set;}=[];
+    public Rule Copy()=>JsonSerializer.Deserialize<Rule>(JsonSerializer.Serialize(this))!;
+    public IEnumerable<string> Keys()=>[toggleKey,muteKey,liveKey,holdMuteKey,holdLiveKey];
 }
 
-sealed class SettingsWindow : Window
+sealed class UiSettings
+{
+    public string[] hosts {get;set;}=[];
+    public string theme {get;set;}="default";
+}
+sealed record Track(int index,string id,string name,string input,string output,bool muted);
+sealed record Snapshot(string song,Track[] tracks,string note,bool verified,int bankSize);
+
+sealed partial class SettingsWindow : Window
 {
     [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr h);
-    static readonly string Config = File.Exists(Path.Combine(AppContext.BaseDirectory,"portable.flag")) ? Path.Combine(AppContext.BaseDirectory,"data","config.json") : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),"StudioMute","config.json");
-    static readonly string[] Modes = ["muted","always","brief","off"];
-    static readonly string[] Positions = ["top-left","top-center","top-right","center-left","center","center-right","bottom-left","bottom-center","bottom-right"];
-    readonly ComboBox host = new(){Header="目标电脑 · 本机或 SSH 别名",IsEditable=true,MinWidth=228};
-    readonly ComboBox screen = new(){Header="显示器",MinWidth=210};
-    readonly ComboBox mode = new(){Header="显示时机",MinWidth=175,ItemsSource=new[]{"静音时常驻","始终显示","操作后短暂显示","关闭浮窗"}};
-    readonly ComboBox position = new(){Header="屏幕位置",MinWidth=120,ItemsSource=new[]{"左上","顶部居中","右上","左侧居中","正中","右侧居中","左下","底部居中","右下"}};
-    readonly ComboBox track = new(){Header="远程控制组内通道",MinWidth=145,ItemsSource=Enumerable.Range(1,8).Select(i=>$"通道 {i:00}").ToArray()};
-    readonly TextBox label = new(){Header="浮窗名称",MaxLength=48,MinWidth=200};
-    readonly TextBox color = new(){Header="静音背景色",MaxLength=7,Width=140};
-    readonly NumberBox x = Number("水平边距",0,4096), y = Number("垂直边距",0,4096);
-    readonly Slider size = new(){Header="字号",Minimum=12,Maximum=64,StepFrequency=1,Width=175};
-    readonly Slider opacity = new(){Header="不透明度",Minimum=20,Maximum=100,StepFrequency=1,Width=175};
-    readonly TextBox[] keys = [new(),new(),new()];
-    readonly TextBlock result = Text("正在读取设备列表…",14);
-    StackPanel footer=null!;
-    readonly StackPanel shell = new(){Spacing=16,MaxWidth=920,Padding=new Thickness(28,24,28,20),HorizontalAlignment=HorizontalAlignment.Stretch};
-    readonly StackPanel area = new(){Spacing=12};
-    readonly TextBlock target = Text("",13);
-    readonly TextBlock state = Text("未检查",15,true);
-    
-    readonly NavigationView nav = new(){IsBackButtonVisible=NavigationViewBackButtonVisible.Collapsed,IsSettingsVisible=false,PaneDisplayMode=NavigationViewPaneDisplayMode.Auto,ExpandedModeThresholdWidth=820,OpenPaneLength=206,IsPaneToggleButtonVisible=true,AlwaysShowHeader=false};
-    readonly List<FrameworkElement> pages = [];
-    bool busy;
+    static readonly bool Portable=File.Exists(Path.Combine(AppContext.BaseDirectory,"portable.flag"));
+    static readonly string Folder=Portable?Path.Combine(AppContext.BaseDirectory,"data"):Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),"StudioMute");
+    static readonly string Config=Path.Combine(Folder,"config.json");
+    static readonly string Personal=Path.Combine(Folder,"preferences.json");
+    static readonly JsonSerializerOptions json=new(){PropertyNameCaseInsensitive=true};
+    const string LocalKey="local";
+    static string HostName(string host)=>host.Equals(LocalKey,StringComparison.OrdinalIgnoreCase)?"本机":host;
+    static string Canonical(string host)=>host.Trim()=="本机"||host.Trim().Equals(LocalKey,StringComparison.OrdinalIgnoreCase)?LocalKey:host.Trim();
+    static string Channels(Rule r)=>"通道 "+string.Join("、",r.tracks.Prepend(r.track).Select(t=>t.ToString("00")));
+    readonly StackPanel shell=new(){Spacing=16,MaxWidth=980,MinWidth=552,Padding=new Thickness(25,20,25,22)};
+    readonly StackPanel area=new(){Spacing=13};
+    readonly TextBlock heading=Text("控制面板",28,true);
+    readonly TextBlock summary=Note("");
+    readonly TextBlock result=Text("",13);
+    readonly TextBlock resident=Text("检测后台…",13,true);
+    readonly TextBlock saveState=Note("配置已加载");
+    readonly ScrollViewer scroll=new(){HorizontalScrollBarVisibility=ScrollBarVisibility.Auto};
+    readonly NavigationView nav=new(){IsBackButtonVisible=NavigationViewBackButtonVisible.Collapsed,IsSettingsVisible=false,PaneDisplayMode=NavigationViewPaneDisplayMode.Auto,ExpandedModeThresholdWidth=850,OpenPaneLength=202,AlwaysShowHeader=false};
+    readonly List<Rule> all=[];
+    readonly List<Action> refreshers=[];
+    readonly Dictionary<string,string> deviceInfo=new(StringComparer.OrdinalIgnoreCase);
+    readonly Dictionary<string,Snapshot> projects=new(StringComparer.OrdinalIgnoreCase);
+    readonly DispatcherTimer poll=new(){Interval=TimeSpan.FromSeconds(2)};
+    string[] screens=[],aliases=[],nearby=[],states=[];
     string? loadError;
-    static readonly JsonSerializerOptions json = new(){PropertyNameCaseInsensitive=true};
-    static NumberBox Number(string title,int min,int max)=>new(){Header=title,Minimum=min,Maximum=max,SpinButtonPlacementMode=NumberBoxSpinButtonPlacementMode.Inline,Width=142};
+    int selected,page,epoch;
+    bool dirty,busy,collecting,closing,advertise,started;
+    Rule ActiveRule=>all[selected];
+    UiSettings personal=new();
+    string? configVersion;
+    static (string screen,string position,int x,int y) LocationOf(Rule item)=>(item.screen,item.position,item.x,item.y);
+    // A resident can write updated positions independently while the editor is open.
+    // Merge drag-only changes; never silently overwrite an edit from another window.
+    void SyncPositions(){
+        var current=File.Exists(Config)?File.ReadAllText(Config):null;
+        if(current==configVersion)return;
+        if(current==null||configVersion==null)throw new IOException("配置已在其他窗口更改，请重新打开设置。");
+        static Rule[] GetRows(string text){
+            var root=JsonSerializer.Deserialize<Rule>(text,json)??throw new FormatException();
+            var rows=root.rules.Prepend(root).ToArray();
+            root.rules=[];
+            return rows;
+        }
+        var before=GetRows(configVersion);
+        var after=GetRows(current);
+        if(before.Length!=after.Length)throw new IOException("规则已在其他窗口更改，请重新打开设置。");
+        for(int i=0;i<after.Length;i++){
+            var test=after[i].Copy();
+            (test.screen,test.position,test.x,test.y)=LocationOf(before[i]);
+            if(JsonSerializer.Serialize(test)!=JsonSerializer.Serialize(before[i]))throw new IOException("规则已在其他窗口更改，请重新打开设置。");
+        }
+        for(int i=0;i<after.Length;i++){
+            var edited=all.FirstOrDefault(r=>r.id==before[i].id);
+            if(edited!=null&&LocationOf(edited)==LocationOf(before[i]))
+                (edited.screen,edited.position,edited.x,edited.y)=LocationOf(after[i]);
+        }
+        configVersion=current;
+    }
+    string device=LocalKey;
+    StackPanel footer=null!;
+    const int Desk=0,Devices=1,Binding=2,Hotkeys=3,Overlay=4,General=5,Logs=6,About=7;
+    static readonly (string title,string glyph,string subtitle)[] Pages=[
+        ("控制面板","\uE80F","从控制器读取状态，快速切换各条规则。"),
+        ("设备管理","\uE7F4","管理本机和远程机架，检查 MIDI 端口。"),
+        ("音轨绑定","\uE9D9","选择工程中的通道，或按控制器分组手动指定。"),
+        ("全局快捷键","\uE765","为每条规则设置独立的切换和按住操作。"),
+        ("状态浮窗","\uE8B9","设置浮窗在何时、何处显示。"),
+        ("常规设置","\uE713","管理外观、局域网发现和登录启动。"),
+        ("运行日志","\uE9D5","查看本机界面和后台最近的运行情况。"),
+        ("关于","\uE946","Studio One 混音器快捷控制工具")];
+
+    public SettingsWindow(){
+        Title="StudioMute";AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory,"StudioMute.ico"));
+        SystemBackdrop=new MicaBackdrop();
+        var scale=GetDpiForWindow(WinRT.Interop.WindowNative.GetWindowHandle(this))/96.0;
+        var bounds=Microsoft.UI.Windowing.DisplayArea.GetFromWindowId(AppWindow.Id,Microsoft.UI.Windowing.DisplayAreaFallback.Primary).WorkArea;
+        if(AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter op){
+            op.PreferredMinimumWidth=(int)Math.Min(bounds.Width,760*scale);
+            op.PreferredMinimumHeight=(int)Math.Min(bounds.Height,545*scale);
+        }
+        AppWindow.Resize(new((int)Math.Min(1120*scale,bounds.Width),(int)Math.Min(836*scale,bounds.Height)));
+        ReadSettings();
+        ApplyTheme();
+        nav.PaneHeader=Row(new Image{Width=27,Height=27,Source=new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(new Uri(Path.Combine(AppContext.BaseDirectory,"StudioMute.png")))},Text("StudioMute",18,true));
+        foreach(var (title,glyph,_) in Pages)nav.MenuItems.Add(new NavigationViewItem{Content=title,Icon=Icon(glyph),Tag=nav.MenuItems.Count});
+        startupMode.SelectionChanged+=(_,_)=>StartupHint();
+        StartupHint();
+        shell.Children.Add(Split(Col(heading,summary),Col(resident,saveState)));
+        shell.Children.Add(area);scroll.Content=shell;
+        scroll.SizeChanged+=(_,args)=>shell.Width=Math.Clamp(args.NewSize.Width-16,552,980);
+        result.IsTextSelectionEnabled=true;
+        footer=Col(Split(new ScrollViewer{MaxHeight=74,Content=result},Row(Btn("停止后台",()=>_=Run("stop")),Btn("保存并启用",Save,true))));
+        footer.Padding=new Thickness(25,15,25,17);
+        var grid=new Grid();
+        grid.RowDefinitions.Add(new(){Height=new GridLength(1,GridUnitType.Star)});
+        grid.RowDefinitions.Add(new(){Height=GridLength.Auto});
+        grid.Children.Add(scroll);Grid.SetRow(footer,1);grid.Children.Add(footer);
+        nav.Content=grid;Content=nav;
+        nav.SelectionChanged+=(_,args)=>{
+            if(args.SelectedItem is NavigationViewItem {Tag:int index}){
+                page=index;Render();scroll.ChangeView(null,0,null,true);
+            }
+        };
+        nav.SelectedItem=nav.MenuItems[Desk];
+        poll.Tick+=async (_,_)=>await RefreshStates();
+        nav.Loaded+=async (_,_)=>{
+            if(started)return;started=true;
+            await Discover(false);await RefreshStates();
+            _=InspectLocal();
+            if(!closing)poll.Start();
+        };
+        Closed+=(_,_)=>{closing=true;poll.Stop();};
+    }
+    async Task InspectLocal(){
+        try{
+            var info=(await Call("probe",new Rule{host=LocalKey})).ToString();
+            if(closing)return;
+            deviceInfo.TryAdd(LocalKey,info);
+            if(!busy&&!dirty&&page==Desk)Render();
+        }catch(Exception ex){if(!closing)deviceInfo.TryAdd(LocalKey,ex.Message);}
+    }
+    void ReadSettings(){
+        try{
+            configVersion=File.Exists(Config)?File.ReadAllText(Config):null;
+            var root=configVersion!=null?JsonSerializer.Deserialize<Rule>(configVersion,json)??throw new FormatException():new();
+            advertise=root.advertise;
+            if(root.rules.Length>=32||root.rules.Any(r=>r.rules.Length!=0))throw new FormatException("规则数超限或配置中出现嵌套规则。");
+            var list=root.rules.Prepend(root).ToList();root.rules=[];root.advertise=false;
+            foreach(var r in list){
+                if(string.IsNullOrWhiteSpace(r.id))r.id=Guid.NewGuid().ToString("D");
+                if(string.IsNullOrWhiteSpace(r.host)||r.track is <1 or >8||r.label==null||r.tracks==null||r.Keys().Any(k=>k==null)||r.apps==null||r.position==null||r.group==null||r.song==null||r.trackId==null||r.screen==null||r.color==null||r.liveColor==null||r.warnColor==null||r.mode==null||r.style==null)throw new FormatException("无法识别规则。");
+                r.host=Canonical(r.host);
+                all.Add(r);
+            }
+            if(!File.Exists(Config))saveState.Text="尚未保存";
+        }catch(Exception ex){all.Clear();all.Add(new());loadError="配置读取失败，请先备份并修复配置。"+ex.Message;}
+        try{if(File.Exists(Personal)) personal=JsonSerializer.Deserialize<UiSettings>(File.ReadAllText(Personal))??new();}
+        catch(Exception){personal=new();}
+        personal.hosts=(personal.hosts??[]).Where(s=>!string.IsNullOrWhiteSpace(s)).Select(Canonical).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        result.Text=loadError??"选择规则后可编辑音轨、快捷键与浮窗。";
+        device=ActiveRule.host;
+    }
+    void ApplyTheme()=>nav.RequestedTheme=personal.theme switch{"dark"=>ElementTheme.Dark,"light"=>ElementTheme.Light,_=>ElementTheme.Default};
+    void StoreUi(){
+        try{Directory.CreateDirectory(Folder);File.WriteAllText(Personal,JsonSerializer.Serialize(personal));}
+        catch(Exception ex){result.Text="保存偏好失败。"+ex.Message;}
+    }
+    void Mark(){
+        if(!dirty){epoch++;states=[];resident.Text="正在编辑";}
+        dirty=true;saveState.Text="有未保存的修改";result.Text="保存后，所有规则将一起生效。";RefreshBadges();
+    }
+    void RefreshBadges(){foreach(var update in refreshers)update();}
+    void Go(int index){if(index==page)Render();else nav.SelectedItem=nav.MenuItems[index];}
+    void Render(){
+        if(closing)return;
+        area.Children.Clear();refreshers.Clear();
+        heading.Text=Pages[page].title;summary.Text=Pages[page].subtitle;
+        if(page is Binding or Hotkeys or Overlay)area.Children.Add(RuleSelector());
+        switch(page){
+            case Desk:Dashboard();break;
+            case Devices:DevicePage();break;
+            case Binding:BindingPage();break;
+            case Hotkeys:ShortcutPage();break;
+            case Overlay:OverlayPage();break;
+            case General:GeneralPage();break;
+            case Logs:LogPage();break;
+            case About:AboutPage();break;
+        }
+        RefreshBadges();
+    }
     static TextBlock Text(string t,int size=14,bool bold=false)=>new(){Text=t,FontSize=size,FontWeight=bold?Microsoft.UI.Text.FontWeights.SemiBold:Microsoft.UI.Text.FontWeights.Normal,TextWrapping=TextWrapping.Wrap,VerticalAlignment=VerticalAlignment.Center};
     static TextBlock Note(string t){var n=Text(t,13);n.Opacity=.75;return n;}
     static StackPanel Stack(bool horizontal,params UIElement[] items)
@@ -110,76 +296,6 @@ sealed class SettingsWindow : Window
         foreach(var item in items)box.Children.Add(item);
         return new Border{Background=new SolidColorBrush(Windows.UI.Color.FromArgb(30,170,180,193)),BorderBrush=new SolidColorBrush(Windows.UI.Color.FromArgb(52,145,152,160)),BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(10),Padding=new Thickness(20,17,20,18),Child=box};
     }
-    Button Command(string title,string cmd,bool accent=false)=>Btn(title,()=>_=Run(cmd),accent);
-    void Page(string title,string glyph,FrameworkElement page)
-    {
-        nav.MenuItems.Add(new NavigationViewItem{Content=title,Icon=new FontIcon{Glyph=glyph},Tag=pages.Count});
-        pages.Add(page);
-    }
-    public SettingsWindow()
-    {
-        Title="StudioMute"; AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory,"StudioMute.ico"));
-        SystemBackdrop=new MicaBackdrop();
-        var scale=GetDpiForWindow(WinRT.Interop.WindowNative.GetWindowHandle(this))/96.0;
-        var bounds=Microsoft.UI.Windowing.DisplayArea.GetFromWindowId(AppWindow.Id,Microsoft.UI.Windowing.DisplayAreaFallback.Primary).WorkArea;
-        if(AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter op)op.PreferredMinimumWidth=(int)Math.Min(bounds.Width,740*scale);
-        AppWindow.Resize(new((int)Math.Min(1080*scale,bounds.Width),(int)Math.Min(835*scale,bounds.Height)));
-        nav.PaneHeader=Row(new Image{Width=25,Height=25,Source=new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(new Uri(Path.Combine(AppContext.BaseDirectory,"StudioMute.png")))},Text("StudioMute",18,true));
-        Page("设备与音轨","\uE7F4",Col(
-            Card("连接 Studio One","\uE968",
-                 Row(host,Command("探测设备","probe",true),Btn("刷新列表",()=>_=Discover())),
-                 Note("选择 local 控制本机，或输入已配置的 SSH 别名连接安装了 StudioMute 的电脑。")),
-            Card("音轨绑定","\uE9D9",Row(track,label),
-                 Note("请按混音器远程分组顺序选择通道，先保存并启用，再使用静音和恢复。名称仅用于显示。重排或切换工程后请重新核对。"),
-                 Row(Command("切换静音","toggle",true),Command("静音","mute"),Command("恢复声音","live"))),
-            Card("原生 MIDI 端口","\uE95E",Note("仅在机架电脑配置。管理员授权后会保存持久端口，并将 Windows MIDI 服务设为自动。退出或卸载本软件后仍保留。配置成功后，在 Studio One 添加 KORG nanoKONTROL 2，收发均选 StudioMute B。"),
-                 Row(Command("配置持久端口","provision",true),Command("检查端口","setup")))));
-        Page("全局快捷键","\uE765",Col(
-            Card("键盘映射","\uE765",Note("点选输入框后按下组合键，清空即停用。重新录入已生效的按键前请先停止后台，以免触发切换。"),
-                KeyRow(0,"切换静音"),KeyRow(1,"强制静音"),KeyRow(2,"恢复声音")),
-            Card("按键说明","\uE946",Note("支持 Ctrl、Alt、Shift、Win 修饰键与字母、数字、小键盘数字、功能键等组合。F12 由系统保留。"),
-                Note("保存后全局生效。单独绑定字母或数字会影响其他应用输入。强制静音和恢复需要机架返回可靠状态。"))));
-        Page("状态浮窗","\uE8B9",Col(
-            Card("显示策略","\uE7F4",Row(screen,mode),Row(position,x,y)),
-            Card("浮窗外观","\uE790",Row(color,opacity,size),
-                Note("使用 #RRGGBB 格式，例如 #B62942。预览不会改变音轨状态。"),Command("在所选屏幕预览","preview",true))));
-        startupMode.SelectionChanged+=(_,_)=>StartupHint();
-        StartupHint();
-        Page("开机自启动","\uE7E8",Col(
-            Card("本机启动设置","\uE770",startupStatus,Row(startupMode,startupRole),startupHint,
-                Row(Btn("应用启动设置",()=>_=StartupSettings(true),true),Btn("重新读取",()=>_=StartupSettings(false)))),
-            Card("双电脑配置","\uE977",Note("控制电脑选择「快捷键与浮窗」，需先在设备与音轨页保存配置。机架电脑无需启动本软件即可使用已配置的端口。"),
-                 Note("默认关闭。此处只管理当前电脑，请在另一台电脑上单独设置。关闭自启不会停用 Windows MIDI 系统服务。"))));
-
-        var heading=Text("设备与音轨",28,true);
-        nav.SelectionChanged+=(sender,e)=>{
-            if(e.SelectedItem is NavigationViewItem { Tag:int idx } item){
-                if(idx==3)_=StartupSettings(false);if(footer!=null)footer.Visibility=idx==3?Visibility.Collapsed:Visibility.Visible;heading.Text=item.Content.ToString();area.Children.Clear();area.Children.Add(pages[idx]);}
-        };
-        nav.SelectedItem=nav.MenuItems[0];
-        shell.MinWidth=580;
-        shell.Children.Add(Split(heading,Row(state,Command("检查状态","status"))));
-        shell.Children.Add(area);
-        result.IsTextSelectionEnabled=true;
-        footer=Col(target,new ScrollViewer{MaxHeight=95,Content=result},Split(Command("停止后台","stop"),Command("保存并启用","save",true)));
-        footer.Padding=new Thickness(28,14,28,20);
-        var grid=new Grid();
-        grid.RowDefinitions.Add(new(){Height=new GridLength(1,GridUnitType.Star)});
-        grid.RowDefinitions.Add(new(){Height=GridLength.Auto});
-        grid.Children.Add(new ScrollViewer{Content=shell,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled});
-        Grid.SetRow(footer,1);grid.Children.Add(footer);
-        nav.Content=grid;
-        Content=nav;
-        var cfg=Preferences.Initial;
-        try{if(File.Exists(Config))cfg=JsonSerializer.Deserialize<Preferences>(File.ReadAllText(Config),json)??throw new FormatException();}
-        catch(Exception ex){loadError="配置读取失败，请先备份并修复配置。"+ex.Message;}
-        Apply(cfg);
-        host.SelectionChanged+=(_,_)=>ResetStatus();
-        host.TextSubmitted+=(_,e)=>{ e.Handled=true;host.Text=e.Text;ResetStatus(); };
-        track.SelectionChanged+=(_,_)=>ResetStatus();
-        nav.Loaded+=async (_,_)=>await Discover();
-    }
-
     readonly ComboBox startupMode=new(){Header="启动方式",MinWidth=180,ItemsSource=new[]{"无","注册表","计划任务","服务"},SelectedIndex=0};
     readonly ComboBox startupRole=new(){Header="登录后执行",MinWidth=220,ItemsSource=new[]{"快捷键与浮窗","仅检查 MIDI 端口"},SelectedIndex=0};
     readonly TextBlock startupStatus=Text("正在读取本机启动设置…");
@@ -226,49 +342,7 @@ sealed class SettingsWindow : Window
         finally{startupBusy=false;}
     }
 
-    void ResetStatus(){if(busy)return;state.Text="未检查";target.Text="当前编辑的设置尚未验证";result.Text="请重新检查目标通道。";}
-    FrameworkElement KeyRow(int i,string name)
-    {
-        var field=keys[i];field.PlaceholderText="未设置";field.IsReadOnly=true;
-        field.MinWidth=175;field.HorizontalAlignment=HorizontalAlignment.Stretch;
-        field.PreviewKeyDown+=(_,e)=>{
-            if(e.Key==VirtualKey.Tab)return;
-            e.Handled=true;
-            if(e.Key==VirtualKey.Escape){nav.Focus(FocusState.Programmatic);return;}
-            int k=(int)e.Key;
-            string? main=k switch{
-                >=48 and <=57 or >=65 and <=90 => ((char)k).ToString(),
-                >=96 and <=105 => "NumPad"+(k-96),
-                >=112 and <=135 when k!=123 => "F"+(k-111),
-                32=>"Space",19=>"Pause",45=>"Insert",36=>"Home",35=>"End",33=>"PageUp",34=>"PageDown",145=>"ScrollLock",_=>null};
-            if(main==null){if(k==123)result.Text="F12 由系统保留。";return;}
-            var combo=new List<string>();
-            foreach(var (vk,s) in new[]{(VirtualKey.Control,"Ctrl"),(VirtualKey.Menu,"Alt"),(VirtualKey.Shift,"Shift"),(VirtualKey.LeftWindows,"Win"),(VirtualKey.RightWindows,"Win")})
-                if(InputKeyboardSource.GetKeyStateForCurrentThread(vk).HasFlag(CoreVirtualKeyStates.Down)&&!combo.Contains(s))combo.Add(s);
-            combo.Add(main);
-            field.Text=string.Join("+",combo);
-        };
-        return Split(Text(name,14,true),Row(field,Btn("清空",()=>field.Text="")));
-    }
-    void Apply(Preferences c)
-    {
-        host.ItemsSource=new[]{c.host};host.SelectedIndex=0;host.Text=c.host;
-        track.SelectedIndex=Math.Clamp(c.track-1,0,7);
-        label.Text=c.label??"";
-        keys[0].Text=c.toggleKey??"";keys[1].Text=c.muteKey??"";keys[2].Text=c.liveKey??"";
-        screen.ItemsSource=new[]{string.IsNullOrEmpty(c.screen)?"主屏幕":c.screen};screen.SelectedIndex=0;
-        position.SelectedIndex=Math.Max(0,Array.IndexOf(Positions,c.position));
-        mode.SelectedIndex=Math.Max(0,Array.IndexOf(Modes,c.mode));
-        color.Text=c.color??"#B62942";opacity.Value=c.opacity;size.Value=c.size;x.Value=c.x;y.Value=c.y;
-    }
-    Preferences Read()
-    {
-        string display=(string?)screen.SelectedItem??"主屏幕";
-        return new(host.Text.Trim().Equals("local",StringComparison.OrdinalIgnoreCase)?"local":host.Text.Trim(),track.SelectedIndex+1,label.Text.Trim(),
-          keys[0].Text,keys[1].Text,keys[2].Text,display=="主屏幕"?"":display,Positions[position.SelectedIndex],
-          Modes[mode.SelectedIndex],color.Text.Trim(),(int)opacity.Value,(int)size.Value,(int)x.Value,(int)y.Value);
-    }
-    static async Task<JsonElement> Call(string cmd,Preferences cfg)
+    static async Task<JsonElement> Call(string cmd,Rule cfg)
     {
         var exe=Path.Combine(AppContext.BaseDirectory,"studiomute-core.exe");
         if(!File.Exists(exe))throw new FileNotFoundException("设置目录中找不到 studiomute-core.exe。");
@@ -277,71 +351,202 @@ sealed class SettingsWindow : Window
             UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=AppContext.BaseDirectory,
             RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,
             StandardInputEncoding=utf8,StandardOutputEncoding=utf8,StandardErrorEncoding=utf8};
-        App.TraceEvent(cmd,"start");var elapsed=Stopwatch.StartNew();
+        if(cmd!="states")App.TraceEvent(cmd,"start");var elapsed=Stopwatch.StartNew();
         using var p=Process.Start(info)??throw new InvalidOperationException("无法启动控制程序。");
         using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var token=timeout.Token;
         var output=p.StandardOutput.ReadLineAsync(token);
         var stderr=p.StandardError.ReadToEndAsync(token);
         try{
-            if(cmd is not ("hosts" or "screens" or "stop" or "setup"))await p.StandardInput.WriteLineAsync(JsonSerializer.Serialize(cfg));p.StandardInput.Close();
+            if(cmd is not ("hosts" or "screens" or "stop" or "setup" or "discover" or "states"))await p.StandardInput.WriteLineAsync(JsonSerializer.Serialize(cfg));p.StandardInput.Close();
             await p.WaitForExitAsync(token);
             var stdout=(await output)?.Trim()??"";
             if(stdout.Length==0)throw new Exception((await stderr).Trim() is {Length:>0} msg?msg:"未收到控制程序反馈。");
             using var doc=JsonDocument.Parse(stdout);
             var root=doc.RootElement;
             if(!root.GetProperty("ok").GetBoolean())throw new Exception(root.TryGetProperty("error",out var er)?er.ToString():root.GetProperty("result").ToString());
-            App.TraceEvent(cmd,$"ok elapsed_ms={elapsed.ElapsedMilliseconds}");
+            if(cmd!="states")App.TraceEvent(cmd,$"ok elapsed_ms={elapsed.ElapsedMilliseconds}");
             return root.GetProperty("result").Clone();
         }catch(OperationCanceledException){
             App.TraceEvent(cmd,"timeout"); if(!p.HasExited)p.Kill(true);
             throw new TimeoutException("响应超时。请在机架上核对状态后再操作。");
-        }catch(Exception ex){App.TraceEvent(cmd,$"failed {ex.GetType().Name} elapsed_ms={elapsed.ElapsedMilliseconds}");throw;
+        }catch(Exception ex){if(cmd!="states")App.TraceEvent(cmd,$"failed {ex.GetType().Name} elapsed_ms={elapsed.ElapsedMilliseconds}");throw;
         }
     }
-    async Task Discover()
-    {
-        if(busy)return;
-        busy=true;nav.IsEnabled=false;
-        try{
-            var c=Read();
-            state.Text="未检查";
-            var hosts=(await Call("hosts",c)).Deserialize<string[]>()??[];
-            var screens=(await Call("screens",c)).Deserialize<string[]>()??[];
-            host.ItemsSource=hosts.Append("local").Append(c.host).Distinct().ToArray();host.SelectedItem=c.host;host.Text=c.host;
-            screen.ItemsSource=new[]{"主屏幕"}.Concat(screens).Append(c.screen).Where(s=>s.Length>0).Distinct().ToArray();
-            screen.SelectedItem=c.screen.Length==0?"主屏幕":c.screen;
-            target.Text="StudioMute   /   "+c.host+"   ·   通道 "+c.track.ToString("00");
-            result.Text=loadError??"已读取设备和屏幕。选择目标后点击「探测设备」。";
-        }catch(Exception ex){result.Text=ex.Message;}
-        finally{busy=false;nav.IsEnabled=true;}
+
+    static FontIcon Icon(string glyph,int size=16)=>new(){Glyph=glyph,FontSize=size,VerticalAlignment=VerticalAlignment.Center};
+    static TextBox Input(string title,string value,int width,Action<string> apply,int max=128){
+        var box=new TextBox{Header=title,Text=value,MinWidth=width,MaxLength=max,HorizontalAlignment=HorizontalAlignment.Stretch};
+        box.TextChanged+=(_,_)=>apply(box.Text);
+        return box;
     }
-    async Task Run(string cmd)
-    {
-        if(busy)return;
-        busy=true;nav.IsEnabled=false;
+    static ComboBox Choice(string title,string[] values,int selected,Action<int> apply,int min=140){
+        var box=new ComboBox{Header=title,ItemsSource=values,SelectedIndex=Math.Clamp(selected,0,values.Length-1),MinWidth=min,HorizontalAlignment=HorizontalAlignment.Stretch};
+        box.SelectionChanged+=(_,_)=>{if(box.SelectedIndex>=0)apply(box.SelectedIndex);};
+        return box;
+    }
+    static CheckBox Check(string title,bool value,Action<bool> apply){
+        var box=new CheckBox{Content=title,IsChecked=value};
+        box.Click+=(_,_)=>apply(box.IsChecked==true);
+        return box;
+    }
+    static Border Tag(string value){
+        var badge=Text(value,13,true);badge.IsTextSelectionEnabled=true;
+        return new Border{Child=badge,VerticalAlignment=VerticalAlignment.Center,Background=new SolidColorBrush(Windows.UI.Color.FromArgb(36,135,146,162)),Padding=new Thickness(10,5,10,5),CornerRadius=new CornerRadius(6)};
+    }
+    Border Badge(int index){
+        var tag=Tag("");
+        refreshers.Add(()=>{
+            var status=!all[index].enabled?"DISABLED":dirty||index>=states.Length?"UNKNOWN":states[index];
+            ((TextBlock)tag.Child).Text=status switch{"MUTED"=>"●  已静音","LIVE"=>"●  已开启","DISABLED"=>"已停用","MIXED"=>"◐  部分静音",_=>"○  未确认"};
+            tag.Background=new SolidColorBrush(status switch{
+                "MUTED"=>Windows.UI.Color.FromArgb(63,234,65,88),
+                "LIVE"=>Windows.UI.Color.FromArgb(65,29,182,126),
+                "MIXED"=>Windows.UI.Color.FromArgb(68,221,138,15),
+                _=>Windows.UI.Color.FromArgb(40,142,147,154)});
+        });
+        return tag;
+    }
+    void AddRule(bool clone=false){
+        if(all.Count>=32){result.Text="最多可创建 32 条控制规则。";return;}
+        var r=clone?ActiveRule.Copy():new Rule{host=ActiveRule.host};
+        r.id=Guid.NewGuid().ToString("D");r.label=clone?ActiveRule.label+" 副本":"规则 "+(all.Count+1);
+        r.toggleKey=r.muteKey=r.liveKey=r.holdMuteKey=r.holdLiveKey="";
+        all.Add(r);selected=all.Count-1;Mark();Go(Binding);
+    }
+    async void RemoveRule(){
+        if(all.Count<=1)return;
+        var answer=await new ContentDialog{XamlRoot=nav.XamlRoot,Title="移除规则",Content="将从编辑列表移除「"+ActiveRule.label+"」。保存后生效。",CloseButtonText="取消",PrimaryButtonText="移除",DefaultButton=ContentDialogButton.Close}.ShowAsync();
+        if(answer!=ContentDialogResult.Primary)return;
+        all.RemoveAt(selected);selected=Math.Max(0,selected-1);refreshers.Clear();Mark();Render();
+    }
+    Grid RuleSelector(){
+        var chooser=Choice(null!,all.Select((r,i)=>$"{i+1:00}   {r.label}   ·   {HostName(r.host)}").ToArray(),selected,i=>{if(i!=selected){selected=i;Render();}});
+        chooser.VerticalAlignment=VerticalAlignment.Center;
+        var remove=Btn("移除",RemoveRule);remove.IsEnabled=all.Count>1;
+        return Split(chooser,Row(Btn("+ 新增",()=>AddRule()),Btn("复制",()=>AddRule(true)),remove));
+    }
+    static bool ColorValid(string s)=>System.Text.RegularExpressions.Regex.IsMatch(s,@"^#[\da-fA-F]{6}$");
+    static void ValidateVisuals(Rule r){
+        if(string.IsNullOrWhiteSpace(r.label)||!ColorValid(r.color)||!ColorValid(r.warnColor)||!ColorValid(r.liveColor))throw new Exception("请填写规则名称，并为三种状态使用 #RRGGBB 颜色。");
+    }
+    Rule Root(){
+        if(loadError!=null)throw new Exception(loadError);
+        // The core checks conflicts by app scope, including key aliases.
+        foreach(var r in all){
+            ValidateVisuals(r);
+            if(string.IsNullOrWhiteSpace(r.host))throw new Exception("请为规则选择电脑。");
+            if(r.group=="exclusive"&&r.tracks.Length==0)throw new Exception("互斥切换至少需要两个通道。");
+        }
+        var root=all[0].Copy();root.advertise=advertise;
+        root.rules=all.Skip(1).Select(r=>r.Copy()).ToArray();
+        return root;
+    }
+    Rule Preview(Rule r){
+        var demo=r.Copy();
+        if(r.style=="list")demo.rules=all.Where(x=>x!=r&&x.style=="list"&&x.screen==r.screen&&x.position==r.position&&x.x==r.x&&x.y==r.y).Select(x=>x.Copy()).ToArray();
+        foreach(var row in demo.rules.Prepend(demo)){
+            row.apps=row.toggleKey=row.muteKey=row.liveKey=row.holdMuteKey=row.holdLiveKey=row.trackId=row.song="";
+            row.host=LocalKey;
+            row.enabled=true;
+            row.advertise=false;
+        }
+        return demo;
+    }
+    void Save()=>_=Run("save");
+    bool Begin(){
+        if(busy||closing)return false;
+        busy=true;epoch++;nav.IsEnabled=false;
+        result.Text="正在处理…";return true;
+    }
+    void End(){
+        busy=false;if(!closing)nav.IsEnabled=true;
+    }
+    async Task Discover(bool redraw=true,bool multicast=false){
+        if(!Begin())return;
+        try {
+            var first=Call("hosts",ActiveRule);
+            var second=Call("screens",ActiveRule);
+            await Task.WhenAll(first,second);
+            aliases=first.Result.Deserialize<string[]>()??[];
+            screens=second.Result.Deserialize<string[]>()??[];
+            if(multicast)nearby=(await Call("discover",ActiveRule)).Deserialize<string[]>()??[];
+            if(redraw||page is Devices or Overlay or Binding)Render();
+            result.Text=loadError??(multicast?$"局域网发现了 {nearby.Length} 台设备。连接前请核对 SSH 主机。":"已读取本机设备、SSH 别名和显示器。");
+        }catch(Exception ex){result.Text=ex.Message;}
+        finally{End();}
+    }
+    async Task RefreshStates(){
+        if(collecting||busy||closing||dirty||loadError!=null)return;
+        if(!File.Exists(Config)){states=[];resident.Text="后台未启动";RefreshBadges();return;}
+        var rev=epoch;collecting=true;
+        try {
+            if(configVersion!=File.ReadAllText(Config)){SyncPositions();if(page==Overlay)Render();}
+            var currentStates=(await Call("states",ActiveRule)).Deserialize<string[]>()??[];
+            if(closing||rev!=epoch)return;
+            states=currentStates.Length==all.Count?currentStates:[];
+            resident.Text=states.Length==0?"后台未连接":$"后台已连接   ·   {all.Count(r=>r.enabled)} 条启用";
+        }
+        catch(Exception ex){if(!closing&&rev==epoch){states=[];resident.Text="后台未连接";if(ex is IOException)result.Text=ex.Message;}}
+        finally{
+            if(!closing&&rev==epoch)RefreshBadges();
+            collecting=false;
+        }
+    }
+    async Task Run(string cmd,Rule? source=null){
+        if(!Begin())return;
         try{
-            var c=Read();
-            if(cmd is "save" or "preview" && (!System.Text.RegularExpressions.Regex.IsMatch(c.color,@"^#[\da-fA-F]{6}$")||string.IsNullOrWhiteSpace(c.label)||c.x<0||c.y<0))throw new Exception("请检查浮窗名称、边距及背景色。");
-            if(cmd=="save"&&loadError!=null)throw new Exception(loadError);
-            if((cmd=="setup"||cmd=="provision")&&c.host!="local")throw new Exception("请在机架电脑上选择 local。");
+            while(collecting&&!closing)await Task.Delay(25);
+            if(closing)return;
+            var r=source??ActiveRule;
+            if(cmd is "save" or "preview")SyncPositions();
+            if(cmd=="preview")ValidateVisuals(r);
+            if(cmd is "mute" or "live" or "toggle"){
+                if(dirty||!File.Exists(Config))throw new Exception("请先保存并启用，再控制通道。");
+                if(!r.enabled)throw new Exception("此规则已停用。");
+            }
             if(cmd=="provision"){
-                var app = Path.Combine(AppContext.BaseDirectory,"studiomute-core.exe");
+                var app=Path.Combine(AppContext.BaseDirectory,"studiomute-core.exe");
                 using var proc=Process.Start(new ProcessStartInfo(app,"provision"){UseShellExecute=true,Verb="runas",WindowStyle=ProcessWindowStyle.Hidden})??throw new IOException("无法启动端口配置。");
                 await proc.WaitForExitAsync();
-                state.Text=proc.ExitCode switch{0=>"端口已就绪",10=>"端口已保存",_=>"配置未完成"};
-                result.Text=proc.ExitCode switch{0=>"端口已持久化，Windows MIDI 服务已设为自动。",10=>"请重启 Windows 后再打开 Studio One。",_=>"请检查系统 MIDI 服务、同名端口和管理员权限。详情见 %TEMP%\\StudioMute-core.log。"};
+                result.Text=proc.ExitCode switch{
+                    0=>"端口已持久化，Windows MIDI 服务已设为自动。",
+                    10=>"端口已保存。请重启 Windows 后打开 Studio One。",
+                    _=>"请检查 MIDI 服务、同名端口和管理员权限。详情见 %TEMP%\\StudioMute-core.log。"};
                 return;
             }
-            target.Text="StudioMute   /   "+c.host+"   ·   通道 "+c.track.ToString("00");
-            state.Text="正在处理";result.Text="正在等待控制程序反馈…";
-            var response=(await Call(cmd,c)).ToString();
-            state.Text=response switch{_ when cmd=="save"=>"后台已启动",_ when cmd=="stop"=>"后台已停止",_ when cmd=="preview"=>"正在预览",_ when cmd=="probe"=>"探测完成","MUTED"=>"上次确认 · 已静音","LIVE"=>"上次确认 · 已恢复","UNKNOWN"=>"未确认","READY"=>"端口就绪",_=>"未确认"};
-            result.Text=response switch{"MUTED"=>$"{DateTime.Now:HH:mm:ss} 机架已确认通道静音。","LIVE"=>$"{DateTime.Now:HH:mm:ss} 机架已确认通道恢复。","READY"=>"端口已就绪，尚未确认静音状态。","UNKNOWN"=>"未确认当前状态，请核对机架。",_=>response};
-        }catch(Exception ex){state.Text="未确认";result.Text=ex.Message;}
-        finally{busy=false;nav.IsEnabled=true;}
+            var reply=await Call(cmd,cmd=="save"?Root():cmd=="preview"?Preview(r):r);
+            if(cmd=="tracks"){
+                var snap=reply.Deserialize<Snapshot>(json)??throw new Exception("无法读取工程快照。");
+                projects[r.host]=snap;
+                result.Text=$"已读取 {snap.tracks.Length} 条工程记录，显示的是最后保存时的快照。";
+                Render();
+                return;
+            }
+            var response=reply.ToString();
+            if(cmd=="probe"){deviceInfo[r.host]=response;Render();}
+            if(cmd=="stop"){states=[];resident.Text="后台已停止";RefreshBadges();}
+            if(cmd=="save"){
+                configVersion=File.ReadAllText(Config);
+                dirty=false;saveState.Text="已保存";states=[];Render();
+            }
+            result.Text=response switch{
+                "MUTED"=>$"{r.label}  ·  {DateTime.Now:HH:mm:ss} 已确认静音。",
+                "LIVE"=>$"{r.label}  ·  {DateTime.Now:HH:mm:ss} 已确认恢复。",
+                "MIXED"=>$"{r.label}  ·  部分通道已静音。",
+                "READY"=>"端口已就绪，尚未确认通道状态。",
+                "UNKNOWN"=>"未收到状态反馈，请核对机架。",
+                _=>response};
+        }catch(Exception ex){
+            if(cmd=="tracks"){projects.Remove((source??ActiveRule).host);Render();}
+            if(cmd=="probe"){deviceInfo[(source??ActiveRule).host]=ex.Message;Render();}
+            result.Text=ex.Message;
+        }finally{End();}
+        if(cmd!="stop")await RefreshStates();
     }
 }
+
+
 
 
 

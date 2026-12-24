@@ -10,6 +10,8 @@ if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
 }
 $bin = Convert-Path "$env:LOCALAPPDATA\Microsoft\WinGet\Packages\BrechtSanders.WinLibs.POSIX.MSVCRT_*\mingw64\bin" -ErrorAction SilentlyContinue | Select-Object -First 1
 if ($bin) { $env:Path = "$bin;$env:Path" }
+# Avoid embedding the build user's home directory and source checkout paths.
+$env:CARGO_ENCODED_RUSTFLAGS = (@("--remap-path-prefix=$HOME=/home/builder","--remap-path-prefix=$PSScriptRoot=/src/StudioMute") -join [char]31)
 Push-Location "$PSScriptRoot\core"
 try {
     cargo test --locked
@@ -30,6 +32,3 @@ foreach ($name in 'studiomute-core.exe','Windows.Devices.Midi2.dll','Windows.Dev
     Copy-Item -LiteralPath (Join-Path $dir $name) -Destination $agent -Force
 }
 Write-Output "Launch $dir\StudioMute.Settings.exe"
-
-
-

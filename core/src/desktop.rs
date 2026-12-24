@@ -1,4 +1,12 @@
+mod input;
+mod overlay;
 use super::*;
+use input::{Binding, Keys};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+};
 use std::{
     fs,
     ptr::{null, null_mut},
@@ -59,87 +67,13 @@ fn displays() -> Vec<(String, RECT)> {
 pub fn screens() -> Vec<String> {
     displays().into_iter().map(|p| p.0).collect()
 }
-fn key(s: &str) -> Result<(u32, u32), String> {
-    let mut m = MOD_NOREPEAT;
-    let mut k = 0;
-    for part in s.split('+') {
-        let p = part.trim().to_ascii_uppercase();
-        let flag = match p.as_str() {
-            "CTRL" | "CONTROL" => MOD_CONTROL,
-            "ALT" => MOD_ALT,
-            "SHIFT" => MOD_SHIFT,
-            "WIN" | "WINDOWS" => MOD_WIN,
-            _ => 0,
-        };
-        if flag != 0 {
-            if m & flag != 0 {
-                return Err("重复修饰键".into());
-            }
-            m |= flag;
-            continue;
-        }
-        if k != 0 {
-            return Err("每个组合只能有一个主键".into());
-        }
-        k = match p.as_str() {
-            "SPACE" => 32,
-            "PAUSE" => 19,
-            "INSERT" => 45,
-            "HOME" => 36,
-            "END" => 35,
-            "PAGEUP" => 33,
-            "PAGEDOWN" => 34,
-            "SCROLLLOCK" => 145,
-            "F12" => return Err("系统保留 F12".into()),
-            _ if p.len() == 1 && p.as_bytes()[0].is_ascii_alphanumeric() => p.as_bytes()[0] as u32,
-            _ if p.starts_with('F') => p[1..]
-                .parse::<u32>()
-                .ok()
-                .filter(|n| (1..=24).contains(n) && *n != 12)
-                .map_or(0, |n| 111 + n),
-            _ if p.starts_with("NUMPAD") => p[6..]
-                .parse::<u32>()
-                .ok()
-                .filter(|n| *n < 10)
-                .map_or(0, |n| 96 + n),
-            _ => 0,
-        };
-        if k == 0 {
-            return Err(format!("无效按键 {s}"));
-        }
-    }
-    if k == 0 {
-        return Err("缺少主键".into());
-    }
-    Ok((m, k))
-}
-fn bind(c: &Config) -> Answer {
-    let mut n = 0;
-    for (i, s) in [&c.toggle_key, &c.mute_key, &c.live_key]
-        .into_iter()
-        .enumerate()
-    {
-        if s.trim().is_empty() {
-            continue;
-        }
-        let (m, k) = key(s)?;
-        if unsafe { RegisterHotKey(null_mut(), 100 + i as i32, m, k) } == 0 {
-            return Err(format!("快捷键冲突 {s}"));
-        }
-        n += 1;
-    }
-    if n == 0 {
-        return Err("请至少设置一个快捷键".into());
-    }
-    Ok("已注册".into())
-}
 pub fn stop() -> Answer {
     let h = hwnd();
     if !h.is_null() {
         unsafe {
             PostMessageW(h, WM_CLOSE, 0, 0);
         }
-        for _ in 0..60 {
+        for _ in 0..220 {
             thread::sleep(Duration::from_millis(40));
             if hwnd().is_null() {
                 return Ok("后台已停止".into());
@@ -247,9 +181,8 @@ fn replace_config(p: &std::path::Path, data: &[u8]) -> Answer {
     Ok("".into())
 }
 pub fn save(c: &Config) -> Answer {
-    if !(1..=8).contains(&c.track) || c.host.trim().is_empty() {
-        return Err("请选择设备及通道 1–8".into());
-    }
+    c.validate()?;
+    let rules = c.bindings();
     let p = path();
     fs::create_dir_all(p.parent().unwrap()).map_err(err)?;
     let bytes = serde_json::to_vec_pretty(c).map_err(err)?;
@@ -260,12 +193,7 @@ pub fn save(c: &Config) -> Answer {
     };
     let running = !hwnd().is_null();
     stop()?;
-    let check = bind(c);
-    for id in 100..103 {
-        unsafe {
-            UnregisterHotKey(null_mut(), id);
-        }
-    }
+    let check = Keys::bind(&rules).map(drop);
     let r = check
         .and_then(|_| replace_config(&p, &bytes))
         .and_then(|_| start());
@@ -281,11 +209,8 @@ pub fn save(c: &Config) -> Answer {
     }
     r
 }
-pub fn resident(c: &Config) -> Option<u32> {
-    let old = read_config().ok()?;
-    if old.host != c.host || old.track != c.track {
-        return None;
-    }
+
+pub fn resident_pid() -> Option<u32> {
     let h = hwnd();
     if h.is_null() {
         return None;
@@ -294,166 +219,73 @@ pub fn resident(c: &Config) -> Option<u32> {
     unsafe {
         GetWindowThreadProcessId(h, &mut pid);
     }
-    Some(pid)
+    (pid != 0).then_some(pid)
+}
+pub fn resident(c: &Config) -> Option<u32> {
+    let old = read_config().ok()?;
+    if !old.bindings().iter().any(|r| r.enabled && r.same_target(c)) {
+        return None;
+    }
+    resident_pid()
 }
 pub fn notify(c: &Config, s: &str) {
+    let h = hwnd();
+    if h.is_null() {
+        return;
+    }
     if let Ok(old) = read_config() {
-        if old.host == c.host && old.track == c.track {
-            let h = hwnd();
-            if !h.is_null() {
+        for (i, r) in old.bindings().iter().enumerate() {
+            if r.enabled && r.same_target(c) {
+                let code = match s {
+                    "MUTED" => 1,
+                    "LIVE" => 2,
+                    "MIXED" => 3,
+                    "DISABLED" => 4,
+                    _ => 0,
+                };
                 unsafe {
-                    PostMessageW(
-                        h,
-                        CHANGE,
-                        match s {
-                            "MUTED" => 1,
-                            "LIVE" => 2,
-                            _ => 0,
-                        },
-                        0,
-                    );
+                    PostMessageW(h, CHANGE, code, i as isize);
                 }
             }
         }
     }
 }
-fn bg(s: &str) -> u32 {
-    let n = u32::from_str_radix(s.trim_start_matches('#'), 16).unwrap_or(0xbc3348);
-    n.swap_bytes() >> 8
-}
+
+const DRAG: u32 = WM_APP + 15;
+const REFLOW: u32 = WM_APP + 16;
+const QUIT: u32 = WM_APP + 17;
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
         match m {
-            WM_DESTROY => {
-                tray(h, false);
-                PostQuitMessage(0);
+            WM_CLOSE => {
+                PostMessageW(h, QUIT, 0, 0);
                 0
             }
             TRAY => {
                 tray_action(h, l as u32);
                 0
             }
-            WM_NCHITTEST => HTTRANSPARENT as isize,
+            WM_EXITSIZEMOVE => {
+                PostMessageW(h, DRAG, 0, 0);
+                0
+            }
+            WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => {
+                PostMessageW(h, REFLOW, 0, 0);
+                0
+            }
+            WM_NCHITTEST => overlay::hit(h),
+            WM_MOUSEACTIVATE => MA_NOACTIVATE as isize,
             WM_PAINT => {
-                let mut ps: PAINTSTRUCT = std::mem::zeroed();
-                let dc = BeginPaint(h, &mut ps);
-                let mut r = RECT::default();
-                GetClientRect(h, &mut r);
-                let brush = CreateSolidBrush(GetWindowLongPtrW(h, GWLP_USERDATA) as u32);
-                FillRect(dc, &r, brush);
-                DeleteObject(brush);
-                let font = CreateFontW(
-                    -((r.bottom * 4) / 10),
-                    0,
-                    0,
-                    0,
-                    600,
-                    0,
-                    0,
-                    0,
-                    1,
-                    0,
-                    0,
-                    5,
-                    0,
-                    wide("Microsoft YaHei UI").as_ptr(),
-                );
-                let old = SelectObject(dc, font);
-                SetBkMode(dc, TRANSPARENT as i32);
-                SetTextColor(dc, 0xffffff);
-                let mut buf = [0; 256];
-                let len = GetWindowTextW(h, buf.as_mut_ptr(), 256);
-                DrawTextW(
-                    dc,
-                    buf.as_mut_ptr(),
-                    len,
-                    &mut r,
-                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
-                );
-                SelectObject(dc, old);
-                DeleteObject(font);
-                EndPaint(h, &ps);
+                overlay::paint(h);
                 0
             }
             _ => DefWindowProcW(h, m, w, l),
         }
     }
 }
-fn display(h: HWND, c: &Config, state: &str, demo: bool) {
+fn make_window(class: &str) -> Result<HWND, String> {
     unsafe {
-        if !demo && (c.mode == "off" || (c.mode == "muted" && state == "LIVE")) {
-            ShowWindow(h, SW_HIDE);
-            return;
-        }
-        let v = displays();
-        let Some((_, r)) = v.iter().find(|a| a.0 == c.screen).or(v.first()) else {
-            return;
-        };
-        let (s, color) = match state {
-            "MUTED" => ("已静音", bg(&c.color)),
-            "LIVE" => ("已开启", 0x507912),
-            _ => ("状态未知", 0x0a519c),
-        };
-        let title = format!(
-            "{}  ·  {}{}",
-            c.label.chars().take(40).collect::<String>(),
-            s,
-            if demo { "  (预览)" } else { "" }
-        );
-        let size = c.size.clamp(12, 64);
-        let width = ((title.chars().count() as i32 + 2) * size)
-            .max(size * 8)
-            .min(r.right - r.left);
-        let height = size * 5 / 2;
-        let pos = |a: i32, b: i32, d: i32, lo: &str, hi: &str, z: i32| {
-            let z = z.clamp(0, (b - a - d).max(0));
-            if c.position.contains(lo) {
-                a + z
-            } else if c.position.contains(hi) {
-                b - d - z
-            } else {
-                (a + b - d) / 2
-            }
-        };
-        let x = pos(r.left, r.right, width, "left", "right", c.x);
-        let y = pos(r.top, r.bottom, height, "top", "bottom", c.y);
-        SetWindowLongPtrW(h, GWLP_USERDATA, color as isize);
-        SetWindowTextW(h, wide(&title).as_ptr());
-        SetLayeredWindowAttributes(
-            h,
-            0,
-            (c.opacity.clamp(20, 100) * 255 / 100) as u8,
-            LWA_ALPHA,
-        );
-        SetWindowPos(
-            h,
-            HWND_TOPMOST,
-            x,
-            y,
-            width,
-            height,
-            SWP_NOACTIVATE | SWP_SHOWWINDOW,
-        );
-        let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, height / 2, height / 2);
-        if SetWindowRgn(h, region, 1) == 0 {
-            DeleteObject(region);
-        }
-        InvalidateRect(h, null(), 1);
-    }
-}
-
-pub fn serve(c: Config, demo: bool) -> Answer {
-    use std::sync::mpsc;
-    if !demo {
-        bind(&c)?;
-    }
-    unsafe {
-        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        let name = if demo {
-            wide("StudioMute.Preview")
-        } else {
-            wide(&host_class())
-        };
+        let name = wide(class);
         let wc = WNDCLASSW {
             lpfnWndProc: Some(proc),
             hInstance: GetModuleHandleW(null()),
@@ -478,131 +310,256 @@ pub fn serve(c: Config, demo: bool) -> Answer {
         if h.is_null() {
             return Err("创建浮窗失败".into());
         }
-        let (tx, rx) = mpsc::channel::<&'static str>();
-        let (out, results) = mpsc::channel();
+        Ok(h)
+    }
+}
+
+struct Reply {
+    i: usize,
+    state: String,
+    manual: bool,
+    done: bool,
+}
+struct Worker {
+    requests: mpsc::Sender<Option<Binding>>,
+    pending: Option<(Instant, Binding)>,
+    busy: Option<Instant>,
+    holding: bool,
+    timed_out: bool,
+    poll: Instant,
+}
+fn send_result(tx: &mpsc::Sender<Reply>, i: usize, r: Answer, manual: bool, done: bool) {
+    let state = r.unwrap_or_else(|_| "UNKNOWN".into());
+    let _ = tx.send(Reply {
+        i,
+        state,
+        manual,
+        done,
+    });
+}
+impl Worker {
+    fn new(i: usize, c: Config, out: mpsc::Sender<Reply>, quit: Arc<AtomicBool>) -> Self {
+        let (tx, rx) = mpsc::channel::<Option<Binding>>();
+        // One worker per rule keeps unrelated hosts responsive. The main loop
+        // dispatches no more than one operation at a time to a given worker.
+        thread::spawn(move || {
+            while let Ok(work) = rx.recv() {
+                if quit.load(Ordering::Acquire) {
+                    send_result(&out, i, Err("closing".into()), false, true);
+                    break;
+                }
+                match work {
+                    None => send_result(&out, i, action(&c, "status"), false, true),
+                    Some(key) if !key.is_hold() => {
+                        send_result(&out, i, action(&c, key.op), true, true)
+                    }
+                    Some(key) => {
+                        if !key.held() {
+                            send_result(&out, i, action(&c, "status"), false, true);
+                            continue;
+                        }
+                        let r = action(&c, key.op);
+                        let success = r.is_ok();
+                        send_result(&out, i, r, true, false);
+                        let ended = Arc::new(AtomicBool::new(false));
+                        if success {
+                            let target = c.clone();
+                            let response = out.clone();
+                            let idle = ended.clone();
+                            thread::spawn(move || {
+                                while !idle.load(Ordering::Acquire) {
+                                    thread::sleep(Duration::from_millis(800));
+                                    if idle.load(Ordering::Acquire) {
+                                        break;
+                                    }
+                                    let feedback = action(&target, "status");
+                                    if idle.load(Ordering::Acquire) {
+                                        break;
+                                    }
+                                    send_result(&response, i, feedback, false, false);
+                                }
+                            });
+                        }
+                        // Watch key-up independently of the UI (tray menus and
+                        // dragging enter nested Windows message loops).
+                        while success && !quit.load(Ordering::Acquire) && key.held() {
+                            thread::sleep(Duration::from_millis(12))
+                        }
+                        ended.store(true, Ordering::Release);
+                        send_result(&out, i, action(&c, "release"), true, true);
+                    }
+                }
+            }
+        });
+        Self {
+            requests: tx,
+            pending: None,
+            busy: None,
+            holding: false,
+            timed_out: false,
+            poll: Instant::now(),
+        }
+    }
+    fn queue(&mut self, b: Binding) {
+        if !self.holding {
+            self.pending = Some((Instant::now(), b));
+        }
+    }
+    fn tick(&mut self, now: Instant) -> bool {
+        let mut stale = false;
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|(at, _)| now.saturating_duration_since(*at) > Duration::from_millis(450))
+        {
+            self.pending = None;
+            stale = true;
+        }
+        if let Some(when) = self.busy {
+            if !self.timed_out && now.saturating_duration_since(when) > Duration::from_millis(1200)
+            {
+                self.timed_out = true;
+                return true;
+            }
+            return stale;
+        }
+        if self.holding {
+            return stale;
+        }
+        if self.pending.is_some() || now >= self.poll {
+            let next = self.pending.take().map(|(_, b)| b);
+            self.holding = next.as_ref().is_some_and(|b| b.is_hold());
+            if self.requests.send(next).is_err() {
+                self.holding = false;
+                return true;
+            }
+            self.busy = Some(now);
+            self.timed_out = false;
+        }
+        stale
+    }
+}
+pub fn serve(c: Config, demo: bool) -> Answer {
+    let mut rules = c.bindings();
+    let mut keys = if demo {
+        Keys::default()
+    } else {
+        Keys::bind(&rules)?
+    };
+    unsafe {
+        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let class = if demo {
+            "StudioMute.Preview".to_string()
+        } else {
+            host_class()
+        };
+        let h = make_window(&class)?;
+        let mut view = overlay::Overlays::new(h, &rules, demo);
+        let (out, rx) = mpsc::channel();
+        let quit = Arc::new(AtomicBool::new(false));
+        let mut workers = Vec::new();
         if !demo {
             tray(h, true);
-            ipc::listen(c.clone());
-            let cc = c.clone();
-            thread::spawn(move || {
-                while let Ok(a) = rx.recv() {
-                    if out.send((a, action(&cc, a))).is_err() {
-                        break;
-                    }
-                }
-            });
-        }
-        let mut state = "".to_string();
-        let mut busy = false;
-        let mut requested = Instant::now();
-        let mut poll = Instant::now();
-        let mut hide = None;
-        let mut pending = None;
-        let mut last_press = Instant::now();
-        if demo {
-            display(h, &c, "MUTED", true);
-            hide = Some(Instant::now() + Duration::from_secs(3));
+            ipc::listen(c);
+            for (i, rule) in rules.iter().enumerate() {
+                workers.push(
+                    rule.enabled
+                        .then(|| Worker::new(i, rule.clone(), out.clone(), quit.clone())),
+                );
+            }
         }
         let mut msg = MSG::default();
-        SetTimer(h, 1, 40, None);
+        let started = Instant::now();
+        let mut closing = None;
+        let explorer = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
+        SetTimer(h, 1, 16, None);
+        if demo {
+            view.paint_all(&rules)?;
+        }
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             let now = Instant::now();
-            let mut update = None;
             match msg.message {
-                WM_HOTKEY if (100..103).contains(&msg.wParam) => {
-                    last_press = now;
-                    pending = Some(["toggle", "mute", "live"][msg.wParam - 100]);
+                QUIT if msg.hwnd == h => {
+                    quit.store(true, Ordering::Release);
+                    closing.get_or_insert(now);
                 }
-                CHANGE => {
-                    update = Some(
-                        match msg.wParam {
-                            1 => "MUTED",
-                            2 => "LIVE",
-                            _ => "UNKNOWN",
-                        }
-                        .to_string(),
-                    )
+                WM_HOTKEY => {
+                    if let Some(key) = keys.hotkey(msg.wParam)
+                        && let Some(worker) = workers[key.rule].as_mut()
+                    {
+                        worker.queue(key)
+                    }
                 }
+                CHANGE if !demo => {
+                    let s = match msg.wParam {
+                        1 => "MUTED",
+                        2 => "LIVE",
+                        3 => "MIXED",
+                        4 => "DISABLED",
+                        _ => "UNKNOWN",
+                    };
+                    if let Some(rule) = rules.get(msg.lParam as usize) {
+                        view.update(msg.lParam as usize, rule, s, true, now);
+                    }
+                }
+                DRAG => view.moved(msg.hwnd, &mut rules),
+                REFLOW => view.invalidate(),
                 WM_TIMER => {
-                    if hide.is_some_and(|t| now >= t) {
-                        if demo {
+                    if demo && started.elapsed() > Duration::from_secs(5) {
+                        break;
+                    }
+                    if closing.is_none() {
+                        keys.sample(|b| {
+                            if let Some(worker) = workers[b.rule].as_mut() {
+                                worker.queue(b)
+                            }
+                        });
+                    }
+                    while let Ok(r) = rx.try_recv() {
+                        if let Some(worker) = workers[r.i].as_mut() {
+                            // A heartbeat queued concurrently with key-up must
+                            // never put a released key back into hold mode.
+                            if !r.manual && !r.done && !worker.holding {
+                                continue;
+                            }
+                            worker.busy = if r.done { None } else { Some(now) };
+                            worker.timed_out = false;
+                            worker.holding = !r.done;
+                            worker.poll = now + Duration::from_millis(900);
+                            view.update(r.i, &rules[r.i], &r.state, r.manual, now);
+                        }
+                    }
+                    if let Some(stop) = closing {
+                        if !workers.iter().flatten().any(|w| w.holding)
+                            || now.saturating_duration_since(stop) > Duration::from_secs(8)
+                        {
                             break;
                         }
-                        ShowWindow(h, SW_HIDE);
-                        hide = None;
+                        continue;
                     }
-                    if let Ok((op, result)) = results.try_recv() {
-                        busy = false;
-                        let s = result.unwrap_or_else(|_| "UNKNOWN".into());
-                        if op != "status" || s != state {
-                            update = Some(s);
+                    for (i, worker) in workers.iter_mut().enumerate() {
+                        if let Some(worker) = worker
+                            && worker.tick(now)
+                        {
+                            cache_state(&rules[i], "UNKNOWN");
+                            view.update(i, &rules[i], "UNKNOWN", false, now);
                         }
-                        poll = now + Duration::from_secs(1);
                     }
-                    if busy
-                        && now.duration_since(requested) > Duration::from_millis(1200)
-                        && state != "UNKNOWN"
-                    {
-                        update = Some("UNKNOWN".into());
-                    }
-                    if pending.is_some()
-                        && now.duration_since(last_press) > Duration::from_millis(450)
-                    {
-                        pending = None;
-                        update = Some("UNKNOWN".into());
-                    }
-                    if !busy && !demo && (pending.is_some() || now >= poll) {
-                        let op = pending.take().unwrap_or("status");
-                        requested = now;
-                        busy = tx.send(op).is_ok();
-                    }
+                    view.tick(&rules, now)?;
                 }
-                WM_DISPLAYCHANGE => {
-                    if !state.is_empty() && IsWindowVisible(h) != 0 {
-                        display(h, &c, &state, demo);
-                    }
-                }
+                _ if !demo && msg.message == explorer => tray(h, true),
                 _ => {
                     TranslateMessage(&msg);
                     DispatchMessageW(&msg);
                 }
             }
-            if let Some(s) = update {
-                if state != s {
-                    diagnostic(&format!(
-                        "feedback {}",
-                        match s.as_str() {
-                            "LIVE" => "LIVE",
-                            "MUTED" => "MUTED",
-                            _ => "UNKNOWN",
-                        }
-                    ));
-                }
-                state = s;
-                display(h, &c, &state, false);
-                hide = if c.mode == "brief" {
-                    Some(now + Duration::from_millis(2000))
-                } else {
-                    None
-                };
-            }
         }
+        quit.store(true, Ordering::Release);
+        if !demo {
+            tray(h, false)
+        }
+        drop(view);
         DestroyWindow(h);
     }
     Ok("已退出".into())
-}
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn parse_keys() {
-        assert_eq!(key("Ctrl+Alt+F8").unwrap(), (0x4003, 119));
-        for bad in ["F12", "Ctrl+", "A+B", "Ctrl+Ctrl+A", "F25", "NumPad10"] {
-            assert!(key(bad).is_err())
-        }
-    }
-    #[test]
-    fn color() {
-        assert_eq!(bg("#123456"), 0x563412)
-    }
 }

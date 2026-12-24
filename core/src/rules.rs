@@ -1,0 +1,349 @@
+//! Rule evaluation. Only confirmed MIDI feedback authorizes an absolute change.
+use super::*;
+use std::{
+    collections::HashMap,
+    sync::{Arc, LazyLock, Mutex},
+    time::{Duration, Instant},
+};
+
+type Gate = Arc<Mutex<()>>;
+static GATES: LazyLock<Mutex<HashMap<String, Gate>>> = LazyLock::new(Default::default);
+static STATES: LazyLock<Mutex<HashMap<String, (String, Instant)>>> =
+    LazyLock::new(Default::default);
+struct Snapshot {
+    before: Vec<bool>,
+    expected: Vec<bool>,
+}
+static HELD: LazyLock<Mutex<HashMap<String, Snapshot>>> = LazyLock::new(Default::default);
+fn key(c: &Config) -> String {
+    json!([c.host, c.id, c.song, c.track, c.tracks, c.group, c.track_id]).to_string()
+}
+pub(crate) fn cache_state(c: &Config, s: &str) {
+    let mut states = STATES.lock().unwrap_or_else(|e| e.into_inner());
+    if states.len() > 128 {
+        states.retain(|_, v| v.1.elapsed().as_secs() < 10)
+    }
+    states.insert(key(c), (s.to_owned(), Instant::now()));
+}
+pub(crate) fn cached_state(c: &Config) -> String {
+    if !c.enabled {
+        return "DISABLED".into();
+    }
+    STATES
+        .lock()
+        .ok()
+        .and_then(|m| {
+            m.get(&key(c))
+                .filter(|v| v.1.elapsed() < Duration::from_secs(3))
+                .map(|v| v.0.clone())
+        })
+        .unwrap_or_else(|| "UNKNOWN".into())
+}
+fn request(c: &Config, t: u8, op: &str) -> Answer {
+    if !c.song.is_empty() {
+        return remote::bound_control(&c.host, &c.song, &c.track_id, t, op);
+    }
+    if c.host == "local" {
+        midi::control(t, op)
+    } else {
+        remote::control(&c.host, t, op)
+    }
+}
+fn read_all(c: &Config, targets: &[u8]) -> Result<Vec<bool>, String> {
+    targets
+        .iter()
+        .map(|&n| match request(c, n, "status")?.as_str() {
+            "MUTED" => Ok(true),
+            "LIVE" => Ok(false),
+            _ => Err(format!(
+                "通道 {n:02} 尚无实时反馈。请先在机架中确认该通道的静音状态。"
+            )),
+        })
+        .collect()
+}
+fn summary(bits: &[bool]) -> String {
+    if bits.iter().all(|&m| m) {
+        "MUTED"
+    } else if bits.iter().all(|&m| !m) {
+        "LIVE"
+    } else {
+        "MIXED"
+    }
+    .into()
+}
+// true = muted. Muting the previous route must precede unmuting a new route.
+fn plan(op: &str, exclusive: bool, before: &[bool]) -> Result<Vec<bool>, String> {
+    let mut after = before.to_vec();
+    match op {
+        "mute" | "holdMute" => after.fill(true),
+        "live" | "holdLive" => {
+            after.fill(exclusive);
+            after[0] = false
+        }
+        "toggle" if exclusive => {
+            let next = before
+                .iter()
+                .position(|m| !*m)
+                .map(|i| (i + 1) % before.len())
+                .unwrap_or(0);
+            after.fill(true);
+            after[next] = false;
+        }
+        "toggle" => after.fill(!before.iter().all(|&m| m)),
+        _ => return Err("无效动作".into()),
+    }
+    Ok(after)
+}
+fn change<F: FnMut(u8, &str) -> Answer>(
+    tracks: &[u8],
+    before: &[bool],
+    after: &[bool],
+    mut send: F,
+) -> Answer {
+    for desired in [true, false] {
+        for ((&n, &current), &next) in tracks.iter().zip(before).zip(after) {
+            if current == next || next != desired {
+                continue;
+            }
+            let (op, expected) = if next {
+                ("mute", "MUTED")
+            } else {
+                ("live", "LIVE")
+            };
+            if send(n, op)? != expected {
+                return Err(format!("通道 {n:02} 未确认，后续操作已停止。请核对机架。"));
+            }
+        }
+    }
+    Ok(summary(after))
+}
+fn acquire(gate: &Mutex<()>, timeout: Duration) -> Result<std::sync::MutexGuard<'_, ()>, String> {
+    let start = Instant::now();
+    loop {
+        if let Ok(guard) = gate.try_lock() {
+            return Ok(guard);
+        }
+        if start.elapsed() >= timeout {
+            return Err("设备正在处理另一条指令，请重试".into());
+        }
+        std::thread::sleep(Duration::from_millis(3))
+    }
+}
+// Never open another route on a failed hold. Compensate only channels which
+// were muted before this gesture and are still positively confirmed live.
+fn close_opened<F: FnMut(u8, &str) -> Answer>(
+    tracks: &[u8],
+    before: &[bool],
+    expected: &[bool],
+    mut send: F,
+) {
+    for ((&n, &was_muted), &wanted_mute) in tracks.iter().zip(before).zip(expected) {
+        if was_muted && !wanted_mute && send(n, "status").as_deref() == Ok("LIVE") {
+            let _ = send(n, "mute");
+        }
+    }
+}
+fn hold_change<F: FnMut(u8, &str) -> Answer>(
+    tracks: &[u8],
+    before: &[bool],
+    expected: &[bool],
+    mut send: F,
+) -> Answer {
+    let mut touched = Vec::new();
+    let result = change(tracks, before, expected, |n, op| {
+        if op == "live" {
+            touched.push(n)
+        }
+        send(n, op)
+    });
+    if result.is_err() {
+        let wanted: Vec<_> = tracks.iter().map(|n| !touched.contains(n)).collect();
+        close_opened(tracks, before, &wanted, send);
+    }
+    result
+}
+fn execute(c: &Config, op: &str) -> Answer {
+    c.validate_target()?;
+    if !matches!(
+        op,
+        "mute" | "live" | "toggle" | "status" | "holdMute" | "holdLive" | "release"
+    ) {
+        return Err("不支持的动作".into());
+    }
+    if !c.enabled {
+        return Ok("DISABLED".into());
+    }
+    let gate = GATES
+        .lock()
+        .map_err(err)?
+        .entry(c.host.to_ascii_lowercase())
+        .or_default()
+        .clone();
+    // A periodic feedback poll must not drop a concurrent user command. Bound
+    // the wait before sending. A command already sent is never replayed.
+    let _guard = if op == "release" {
+        gate.lock().map_err(err)?
+    } else {
+        let limit = if op == "status" { 650 } else { 240 };
+        acquire(&gate, Duration::from_millis(limit))?
+    };
+    let targets: Vec<_> = std::iter::once(c.track)
+        .chain(c.tracks.iter().copied())
+        .collect();
+    let id = key(c);
+    if op == "release" {
+        let prior = HELD.lock().map_err(err)?.remove(&id);
+        if let Some(prior) = prior {
+            let now = read_all(c, &targets).inspect_err(|_| {
+                close_opened(&targets, &prior.before, &prior.expected, |n, a| {
+                    request(c, n, a)
+                })
+            })?;
+            if now != prior.expected {
+                close_opened(&targets, &prior.before, &prior.expected, |n, a| {
+                    request(c, n, a)
+                });
+                return Err("按住期间通道已变化，已取消自动恢复".into());
+            }
+            return change(&targets, &now, &prior.before, |n, a| request(c, n, a)).inspect_err(
+                |_| {
+                    close_opened(&targets, &prior.before, &prior.expected, |n, a| {
+                        request(c, n, a)
+                    })
+                },
+            );
+        }
+    }
+    if !matches!(op, "status" | "release") && HELD.lock().map_err(err)?.contains_key(&id) {
+        return Err("规则处于按住状态".into());
+    }
+    let op = if op == "release" { "status" } else { op };
+    if targets.len() == 1 && !matches!(op, "holdMute" | "holdLive") {
+        return request(c, c.track, op);
+    }
+    let before = read_all(c, &targets)?;
+    if op == "status" {
+        return Ok(summary(&before));
+    }
+    let expected = plan(op, c.group == "exclusive", &before)?;
+    let r = if op == "holdLive" {
+        hold_change(&targets, &before, &expected, |n, a| request(c, n, a))?
+    } else {
+        change(&targets, &before, &expected, |n, a| request(c, n, a))?
+    };
+    if matches!(op, "holdMute" | "holdLive") {
+        HELD.lock()
+            .map_err(err)?
+            .insert(id, Snapshot { before, expected });
+    }
+    Ok(r)
+}
+pub(crate) fn action(c: &Config, op: &str) -> Answer {
+    let r = execute(c, op);
+    if let Err(ref cause) = r
+        && op != "status"
+    {
+        diagnostic(&format!(
+            "{} failed: {}",
+            op,
+            if cause.contains("设备正在处理") {
+                "device busy"
+            } else if cause.contains("反馈") {
+                "feedback missing"
+            } else {
+                "check binding or link"
+            }
+        ));
+    }
+    cache_state(c, r.as_deref().unwrap_or("UNKNOWN"));
+    r
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn concurrent_input_waits_for_poll_without_replay() {
+        let gate = Arc::new(Mutex::new(()));
+        let lock = gate.lock().unwrap();
+        assert!(acquire(&gate, Duration::from_millis(8)).is_err());
+        let clone = gate.clone();
+        let f = std::thread::spawn(move || acquire(&clone, Duration::from_millis(240)).is_ok());
+        std::thread::sleep(Duration::from_millis(25));
+        drop(lock);
+        assert!(f.join().unwrap())
+    }
+    #[test]
+    fn interrupted_talk_closes_only_confirmed_new_routes() {
+        let mut closed = vec![];
+        let result = hold_change(
+            &[1, 2, 3, 4],
+            &[false, true, true, true],
+            &[false, false, false, false],
+            |t, op| match (t, op) {
+                (2, "live" | "status") => Ok("LIVE".into()),
+                (3, "live") => Err("disconnected".into()),
+                (3, "status") => Ok("UNKNOWN".into()),
+                (_, "mute") => {
+                    closed.push(t);
+                    Ok("MUTED".into())
+                }
+                _ => panic!("unexpected command"),
+            },
+        );
+        assert!(result.is_err());
+        assert_eq!(closed, [2]);
+    }
+    #[test]
+    fn exclusive_mutes_first() {
+        let before = [true, false];
+        let after = plan("toggle", true, &before).unwrap();
+        assert_eq!(after, [false, true]);
+        let mut trace = vec![];
+        assert_eq!(
+            change(&[1, 2], &before, &after, |n, a| {
+                trace.push(n);
+                Ok(if a == "mute" { "MUTED" } else { "LIVE" }.into())
+            })
+            .unwrap(),
+            "MIXED"
+        );
+        assert_eq!(trace, [2, 1]);
+    }
+    #[test]
+    fn fail_closed() {
+        let mut sent = vec![];
+        let r = change(&[1, 2], &[true, false], &[false, true], |n, _| {
+            sent.push(n);
+            Ok("UNKNOWN".into())
+        });
+        assert!(r.is_err());
+        assert_eq!(sent, [2]);
+    }
+    #[test]
+    fn linked_toggle() {
+        assert_eq!(plan("toggle", false, &[true, false]).unwrap(), [true, true]);
+        assert_eq!(
+            plan("toggle", false, &[true, true]).unwrap(),
+            [false, false]
+        );
+    }
+    #[test]
+    fn preserved_defaults() {
+        let c: Config = serde_json::from_str(r#"{"track":2,"toggleKey":"Ctrl+Alt+F9"}"#).unwrap();
+        assert!(c.enabled);
+        assert_eq!(c.bindings().len(), 1);
+        assert!(c.validate().is_ok());
+        let c = Config {
+            tracks: vec![1, 2],
+            ..c
+        };
+        assert!(c.validate().is_err());
+    }
+    #[test]
+    fn reject_nested() {
+        let mut c = Config::default();
+        c.rules.push(c.clone());
+        c.rules.push(c.clone());
+        assert!(c.validate().is_err())
+    }
+}

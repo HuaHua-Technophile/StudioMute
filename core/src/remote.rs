@@ -1,7 +1,13 @@
 //! SSH configuration discovery is offline. Only an explicit probe or control
 //! request connects, using the user's OpenSSH host keys and key configuration.
 use base64::{Engine, engine::general_purpose::STANDARD};
-use serde_json::json;
+mod discovery;
+mod tracks;
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    sync::{Arc, LazyLock},
+};
 use std::{
     env, fs,
     io::{BufRead, BufReader, Read, Write},
@@ -19,7 +25,7 @@ use std::{
 const NO_WINDOW: u32 = 0x08000000;
 const PROBE: &str = include_str!("probe.ps1");
 const AGENT: &str = r".\AppData\Local\Programs\StudioMute\studiomute-core.exe agent";
-const MAX_LINE: u64 = 8192;
+const MAX_LINE: u64 = 1048576;
 const TIMEOUT: Duration = Duration::from_secs(7);
 
 fn valid_host(host: &str) -> bool {
@@ -170,18 +176,11 @@ pub fn probe(host: &str) -> Result<String, String> {
     let text = line
         .strip_prefix("SM1 ")
         .ok_or("未收到 StudioMute 设备信息")?;
-    Ok(if local {
-        text.split(" · ").take(2).collect::<Vec<_>>().join(" · ")
-    } else {
-        text.to_owned()
-    })
+    Ok(text.to_owned())
 }
-
-struct Session {
-    host: String,
-    link: Link,
-}
-static SESSION: Mutex<Option<Session>> = Mutex::new(None);
+type Session = Arc<Mutex<Option<Link>>>;
+static SESSIONS: LazyLock<Mutex<HashMap<String, Session>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn validate(track: u8, action: &str) -> Result<(), String> {
     if !(1..=8).contains(&track) || !matches!(action, "toggle" | "mute" | "live" | "status") {
@@ -189,9 +188,8 @@ fn validate(track: u8, action: &str) -> Result<(), String> {
     }
     Ok(())
 }
-
 fn decode(line: &str) -> Result<Result<String, String>, String> {
-    let reply: serde_json::Value = serde_json::from_str(line).map_err(|_| "控制端回复无效")?;
+    let reply: Value = serde_json::from_str(line).map_err(|_| "控制端回复无效")?;
     let text = reply["result"].as_str().ok_or("缺少控制结果")?;
     match (reply["ok"].as_bool(), text) {
         (Some(true), "MUTED" | "LIVE" | "UNKNOWN" | "READY") => Ok(Ok(text.to_owned())),
@@ -199,36 +197,123 @@ fn decode(line: &str) -> Result<Result<String, String>, String> {
         _ => Err("无法确认控制端状态".into()),
     }
 }
-
-/// One request in flight. Never replay a toggle after a broken connection.
-pub fn control(host: &str, track: u8, action: &str) -> Result<String, String> {
-    validate(track, action)?;
-    let mut slot = SESSION.lock().map_err(|_| "请重启远程控制器")?;
-    let reuse = slot
-        .as_mut()
-        .is_some_and(|s| s.host == host && matches!(s.link.child.try_wait(), Ok(None)));
-    let mut session = match slot.take() {
-        Some(s) if reuse => s,
-        _ => {
-            let mut cmd = ssh(host)?;
-            cmd.arg(AGENT);
-            Session {
-                host: host.to_owned(),
-                link: Link::start(cmd)?,
+/// Keep one connection per explicit target, serializing requests to that host
+/// only. On transport failure drop the connection; never replay a toggle.
+fn exchange(host: &str, payload: Value) -> Result<String, String> {
+    if !valid_host(host) || host.eq_ignore_ascii_case("local") {
+        return Err("无效 SSH 地址".into());
+    }
+    let key = host.to_ascii_lowercase();
+    let connection = {
+        let mut sessions = SESSIONS.lock().map_err(|_| "连接状态异常")?;
+        if !sessions.contains_key(&key) && sessions.len() >= 64 {
+            return Err("已达 SSH 会话上限，请重新启动后台".into());
+        }
+        sessions.entry(key).or_default().clone()
+    };
+    let mut slot = connection.lock().map_err(|_| "请重启远程控制器")?;
+    let mut link = match slot.take() {
+        Some(mut l) => {
+            if matches!(l.child.try_wait(), Ok(None)) {
+                l
+            } else {
+                new_agent(host)?
             }
         }
+        None => new_agent(host)?,
     };
-    let payload = json!({"track":track,"action":action});
-    session
-        .link
-        .input
+    link.input
         .write_all(format!("{payload}\n").as_bytes())
         .map_err(|_| "连接中断，未重发控制指令")?;
-    let result = decode(&session.link.line()?)?;
-    *slot = Some(session);
-    result
+    let line = link.line()?;
+    *slot = Some(link);
+    Ok(line)
+}
+fn new_agent(host: &str) -> Result<Link, String> {
+    let mut cmd = ssh(host)?;
+    cmd.arg(AGENT);
+    Link::start(cmd)
+}
+pub fn control(host: &str, track: u8, action: &str) -> Result<String, String> {
+    validate(track, action)?;
+    decode(&exchange(host, json!({"track":track,"action":action}))?)?
+}
+fn query(host: &str, payload: Value) -> Result<Value, String> {
+    let reply: Value = serde_json::from_str(&exchange(host, payload)?)
+        .map_err(|_| "机架端响应无效，请升级两端 StudioMute")?;
+    if reply["ok"] != true {
+        return Err(reply["result"]
+            .as_str()
+            .unwrap_or("机架端无法解析，请升级 StudioMute")
+            .to_owned());
+    }
+    Ok(reply["result"].clone())
+}
+/// A v0.3 agent treats payloads containing track/action as raw commands. Never
+/// include an "action" property in a guarded request, even for compatibility.
+pub fn bound_control(
+    host: &str,
+    song: &str,
+    track_id: &str,
+    track: u8,
+    action: &str,
+) -> Result<String, String> {
+    validate(track, action)?;
+    if host.eq_ignore_ascii_case("local") {
+        let slot = tracks::resolve(song, track_id, track)?;
+        return crate::midi::control(slot, action);
+    }
+    decode(&exchange(
+        host,
+        json!({"op":"bound","song":song,"id":track_id,"track":track,"intent":action}),
+    )?)?
 }
 
+pub fn tracks(host: &str) -> Result<Value, String> {
+    if host.eq_ignore_ascii_case("local") {
+        tracks::snapshot()
+    } else {
+        query(host, json!({"op":"tracks"}))
+    }
+}
+/// No caller-supplied paths or commands are accepted.
+pub fn agent_query(v: &Value) -> Option<Result<Value, String>> {
+    if v.get("op").is_none() {
+        // A raw MIDI request does not require a listener. If a title is available,
+        // use it to invalidate stale feedback without guessing from the recent list.
+        tracks::observe(v["action"] == "status");
+        return None;
+    }
+    match v.get("op")?.as_str() {
+        Some("tracks") => Some(tracks::snapshot()),
+        Some("bound") => Some((|| {
+            let song = v["song"].as_str().ok_or("缺少工程名称")?;
+            let id = v["id"].as_str().ok_or("缺少通道标识")?;
+            let n = v["track"]
+                .as_u64()
+                .filter(|n| (1..=8).contains(n))
+                .ok_or("无效通道")?;
+            let action = v["intent"].as_str().ok_or("缺少动作")?;
+            if song.is_empty() {
+                return Err("缺少工程名称".into());
+            }
+            bound_control("local", song, id, n as u8, action).map(Value::String)
+        })()),
+
+        _ => Some(Err("未知查询".into())),
+    }
+}
+pub fn advertise() {
+    discovery::advertise()
+}
+pub fn discover() -> Vec<String> {
+    discovery::discover()
+}
+pub fn disconnect() {
+    if let Ok(mut map) = SESSIONS.lock() {
+        map.clear()
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -267,10 +352,5 @@ mod tests {
             decode(r#"{"ok":true,"result":"READY"}"#).unwrap().unwrap(),
             "READY"
         );
-    }
-}
-pub fn disconnect() {
-    if let Ok(mut slot) = SESSION.lock() {
-        *slot = None;
     }
 }
