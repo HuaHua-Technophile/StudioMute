@@ -1,4 +1,4 @@
-# StudioMute 0.5.2
+# StudioMute 0.6.0
 
 Windows x64 utility for muting Studio One mixer channels from a local or remote keyboard. The WinUI 3 settings application uses a Rust background process for hotkeys, MIDI, SSH and the click-through desktop indicator. It sends control messages only. No microphone samples pass through StudioMute.
 
@@ -8,7 +8,7 @@ Run Setup for a per-user installation with Start menu entry, desktop shortcut an
 
 Use a Windows system with .NET 10 x64 and Windows App Runtime 1.8 x64 for the settings application. The machine running Studio One needs Windows MIDI Services with loopback and WinMM support. The app ships the pinned x64 Windows MIDI Services SDK DLL, which does not install the OS service.
 
-1. Open `dist/StudioMute.Settings.exe`. Choose **本机** or your SSH host alias in **音轨绑定**. Refresh loads concrete Host entries in the current user's .ssh/config. Local detection runs on startup. **设备管理** can also browse opt-in mDNS advertisements. SSH probing is explicit. Wildcard Host entries and Include files are not enumerated.
+1. Open `dist/StudioMute.Settings.exe`. Choose **本机** or your SSH host alias in **控制面板**. Refresh loads concrete Host entries in the current user's .ssh/config. Local detection runs on startup. The control panel can also browse opt-in mDNS advertisements. SSH probing is explicit. Wildcard Host entries and Include files are not enumerated.
 2. Select **Studio One host** during installation on the DAW machine (or use **配置持久端口** in the local UI). Existing bindings in the current account under PreSonus/Studio One*/MusicDevices.settings trigger the migration step. This requires administrator approval. Verify the persistent ports before binding any controller.
 3. In Studio One, add **KORG nanoKONTROL 2** under External Devices. Select **StudioMute B** for both Receive From and Send To. The controller owns A. If another control surface already drives this bank, check its placement before making changes. Never change a working performance setup mid-show.
 4. Choose channel 01–08 in the active remote bank. Verify the actual M button in a test song. Display labels have no effect on routing. Recheck after reordering, hiding tracks, changing banks or songs. For a saved song use **读取工程音轨** to inspect the saved routing and bind one channel by its UID.
@@ -28,7 +28,7 @@ Appearance saves automatically, independently of rule edits. Use **状态浮窗*
 
 ## Rules and feedback
 
-Use **控制面板** to create, copy and edit up to 32 rules. Existing single-rule files still load. Configure a separate shortcut, destination and overlay for each rule. Saved rule settings stay on the controller. Manual hosts and the selected theme are stored in preferences.json.
+Use **控制面板** to discover devices, expand each device to read its saved project and create, copy or edit up to 32 rules. Existing single-rule files still load. Configure a separate shortcut, destination and overlay for each rule. Saved rule settings stay on the controller. Manual hosts and the selected theme are stored in preferences.json.
 
 - **Saved song binding** reads the local .song mixer's RemoteBank order, names, routing, UIDs and saved mute flags. The saved flag is a snapshot. Only MIDI feedback drives live badges. A guarded action checks the current song title and the last saved strip identity. Hidden or reordered strips, ambiguous song names and banks larger than eight require verification. Save and rebind after editing. Unsaved changes and manual bank paging cannot be reliably identified.
 - **Remote binding** requires StudioMute 0.4 on both ends. Enable the background listener on the DAW desktop to confirm the active window. A rule with no hotkeys is sufficient. Without a confirmed title, the recent snapshot is for inspection only. Manual channel mode still works over SSH without a pre-running desktop listener. The host can always open Studio One independently.
@@ -36,7 +36,7 @@ Use **控制面板** to create, copy and edit up to 32 rules. Existing single-ru
 - **Hold to mute / talk** restores the previously confirmed state on release. The listener refuses to guess when feedback is missing or has changed. A disconnection, shutdown or routing change may prevent restoration. Always check the mixer after an interruption. Use a hardware mute for private conversations.
 - **Hotkeys** support modifier combinations, optional foreground executable names and mouse buttons 4/5. Mouse and app-scoped inputs still reach the foreground program. Windows may reserve already registered combinations.
 - **Overlay** options include six visibility modes, five styles, nine anchors, per-display positioning, active window or cursor tracking, all screens, drag, click-through, opacity, colors, radius and fade. Capture exclusion is best effort and must be checked in your recorder.
-- **Discovery** is opt-in under 常规设置. It announces the computer name on eligible networks. Discovering an address neither authorizes access nor bypasses SSH host-key checks. Use a configured alias if multicast is unavailable. StudioMute never needs the DAW or its controller to be running for normal host startup.
+- **Discovery** is opt-in on 控制面板. It announces the computer name on eligible networks. Discovering an address neither authorizes access nor bypasses SSH host-key checks. Use a configured alias if multicast is unavailable. StudioMute never needs the DAW or its controller to be running for normal host startup.
 
 ## Independent Studio One startup
 

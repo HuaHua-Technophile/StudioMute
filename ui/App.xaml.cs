@@ -202,15 +202,13 @@ sealed partial class SettingsWindow : Window
     }
     string device=LocalKey;
     StackPanel footer=null!;
-    const int Desk=0,Devices=1,Binding=2,Hotkeys=3,Overlay=4,Appearance=5,General=6,Logs=7,About=8;
+    const int Desk=0,Hotkeys=1,Overlay=2,Appearance=3,General=4,Logs=5,About=6;
     static readonly (string title,string glyph,string subtitle)[] Pages=[
         ("控制面板","\uE80F","状态来自 MIDI 反馈。断线后请在机架中确认静音状态。"),
-        ("设备管理","\uE7F4","管理本机和远程机架，检查 MIDI 端口。"),
-        ("音轨绑定","\uE9D9","选择工程中的通道，或按控制器分组手动指定。"),
         ("全局快捷键","\uE765","为每条规则设置独立的切换和按住操作。"),
         ("状态浮窗","\uE8B9","设置浮窗在何时、何处显示。"),
         ("外观设置","\uE771","主题同步到托盘菜单，背景仅用于设置窗口。"),
-        ("常规设置","\uE713","管理局域网发现和登录启动。"),
+        ("常规设置","\uE713","管理登录启动及应用设置。"),
         ("运行日志","\uE9D5","查看本机界面和后台最近的运行情况。"),
         ("关于","\uE946","Studio One 混音器快捷控制工具")];
 
@@ -288,7 +286,7 @@ sealed partial class SettingsWindow : Window
     void ReadSettings(){
         try{
             configVersion=ReadJson(Config);
-            Rule[] list=configVersion!=null?ParseRules(configVersion):[new()];
+            Rule[] list=configVersion!=null?ParseRules(configVersion):[new(){enabled=false}];
             advertise=list[0].advertise;list[0].advertise=false;
             all.AddRange(list);
             if(configVersion==null)saveState.Text="尚未保存";
@@ -349,11 +347,9 @@ sealed partial class SettingsWindow : Window
         if(page==Appearance && !appearancePending)result.Text=preferenceError??AppearanceHint;
         else if(page!=Appearance && result.Text==AppearanceHint)result.Text=loadError??"选择规则后可编辑音轨、快捷键与浮窗。";
         heading.Text=Pages[page].title;summary.Text=Pages[page].subtitle;
-        if(page is Binding or Hotkeys or Overlay)area.Children.Add(RuleSelector());
+        if(page is Hotkeys or Overlay)area.Children.Add(RuleSelector());
         switch(page){
             case Desk:Dashboard();break;
-            case Devices:DevicePage();break;
-            case Binding:BindingPage();break;
             case Hotkeys:ShortcutPage();break;
             case Overlay:OverlayPage();break;
             case Appearance:AppearancePage();break;
@@ -544,10 +540,11 @@ sealed partial class SettingsWindow : Window
     }
     void AddRule(bool clone=false){
         if(all.Count>=32){result.Text="最多可创建 32 条控制规则。";return;}
-        var r=clone?ActiveRule.Copy():new Rule{host=ActiveRule.host};
+        var r=clone?ActiveRule.Copy():new Rule{host=ActiveRule.host,enabled=false};
         r.id=Guid.NewGuid().ToString("D");r.label=clone?ActiveRule.label+" 副本":"规则 "+(all.Count+1);
         r.toggleKey=r.muteKey=r.liveKey=r.holdMuteKey=r.holdLiveKey="";
-        all.Add(r);selected=all.Count-1;Mark();Go(Binding);
+        if(clone&&confirmedTargets.Contains(ActiveRule))confirmedTargets.Add(r);
+        all.Add(r);selected=all.Count-1;Mark();GoBinding();
     }
     async void RemoveRule(){
         if(all.Count<=1)return;
@@ -576,6 +573,7 @@ sealed partial class SettingsWindow : Window
         // The core checks conflicts by app scope, including key aliases.
         foreach(var r in all){
             ValidateVisuals(r);
+            if(configVersion==null&&r.enabled&&!confirmedTargets.Contains(r))throw new Exception("请先确认规则的目标通道。");
             if(string.IsNullOrWhiteSpace(r.host))throw new Exception("请为规则选择电脑。");
             if(r.group=="exclusive"&&r.tracks.Length==0)throw new Exception("互斥切换至少需要两个通道。");
         }
@@ -596,7 +594,7 @@ sealed partial class SettingsWindow : Window
         return demo;
     }
     void Save(){
-        if(page==Desk && configVersion==null && !dirty && loadError==null){Go(Binding);return;}
+        if(page==Desk && configVersion==null && !dirty && loadError==null){GoBinding();return;}
         _=Run("save");
     }
     bool Begin(){
@@ -616,7 +614,7 @@ sealed partial class SettingsWindow : Window
             aliases=first.Result.Deserialize<string[]>()??[];
             screens=second.Result.Deserialize<string[]>()??[];
             if(multicast)nearby=(await Call("discover",ActiveRule)).Deserialize<string[]>()??[];
-            if(redraw||page is Devices or Overlay or Binding)Render();
+            if(redraw||page is Desk or Overlay)Render();
             result.Text=loadError??preferenceError??(multicast?$"局域网发现了 {nearby.Length} 台设备。连接前请核对 SSH 主机。":"已读取本机设备、SSH 别名和显示器。");
         }catch(Exception ex){result.Text=ex.Message;}
         finally{End();}
@@ -685,7 +683,7 @@ sealed partial class SettingsWindow : Window
                 return;
             }
             var response=reply.ToString();
-            if(cmd=="probe"){deviceInfo[r.host]=response;Render();}
+            if(cmd=="probe"){deviceInfo[r.host]=response;if(response.Contains("未运行")||response.Contains("未发现 Studio One"))projects.Remove(r.host);Render();}
 
             if(cmd=="save"){
                 var saved=ReadJson(Config)??throw new IOException("没有找到保存后的配置。");
@@ -712,7 +710,7 @@ sealed partial class SettingsWindow : Window
             if(closing)return;
             if(cmd is "mute" or "live" or "toggle" or "save")DropStates("状态未确认");
             if(cmd=="tracks"){projects.Remove((source??ActiveRule).host);Render();}
-            if(cmd=="probe"){deviceInfo[(source??ActiveRule).host]=ex.Message;Render();}
+            if(cmd=="probe"){var host=(source??ActiveRule).host;deviceInfo[host]=ex.Message;projects.Remove(host);Render();}
             result.Text=ex.Message;
         }finally{End();}
         await RefreshStates();
