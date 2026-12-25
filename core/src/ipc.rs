@@ -22,6 +22,9 @@ const FRAME: usize = 16 * 1024;
 // Both sides verify the user owning the opposite process. Read-only title
 // queries may cross Windows sessions, but only under that same account.
 pub(crate) fn peer(pid: u32) -> Result<bool, String> {
+    same_user_image(pid, "studiomute-core.exe")
+}
+pub(crate) fn same_user_image(pid: u32, name_expected: &str) -> Result<bool, String> {
     use windows_sys::Win32::{Security::*, System::Threading::*};
     struct Owned(HANDLE);
     impl Drop for Owned {
@@ -80,11 +83,11 @@ pub(crate) fn peer(pid: u32) -> Result<bool, String> {
         let exe = PathBuf::from(String::from_utf16_lossy(&name[..size as usize]));
         if !exe
             .file_name()
-            .is_some_and(|n| n.eq_ignore_ascii_case("studiomute-core.exe"))
+            .is_some_and(|n| n.eq_ignore_ascii_case(name_expected))
         {
             return Err("未知通信端".into());
         }
-        Ok(exe == std::env::current_exe().map_err(err)?)
+        Ok(exe.parent() == std::env::current_exe().map_err(err)?.parent())
     }
 }
 // Peek before reading so a stalled client cannot hold the only listener forever.
@@ -220,7 +223,7 @@ fn same_bindings(c: &Config, disk: &Config) -> bool {
             .zip(&b)
             .all(|(x, y)| x.enabled == y.enabled && target(x) == target(y))
 }
-fn serve_one(f: &mut File, c: &Config) -> Answer {
+fn serve_one(f: &mut File, c: Option<&Config>) -> Answer {
     let mut client = 0;
     if unsafe { GetNamedPipeClientProcessId(f.as_raw_handle(), &mut client) } == 0 {
         return Err("缺少客户端进程".into());
@@ -240,6 +243,13 @@ fn serve_one(f: &mut File, c: &Config) -> Answer {
     if !same_image {
         return Err("客户端与后台不是同一安装".into());
     }
+    let Some(c) = c else {
+        return if op == "states" {
+            Ok("[]".into())
+        } else {
+            Err("请先保存并启用规则".into())
+        };
+    };
     if !same_bindings(c, &read_config()?) {
         return Err("磁盘规则已变化，请重新载入并保存".into());
     }
@@ -272,7 +282,7 @@ fn serve_one(f: &mut File, c: &Config) -> Answer {
     }
     r
 }
-pub fn listen(c: Config) -> Result<(), String> {
+pub fn listen(c: Option<Config>) -> Result<(), String> {
     let mut file = unsafe {
         let name: Vec<u16> = pipe(std::process::id()).encode_utf16().chain([0]).collect();
         let h = CreateNamedPipeW(
@@ -301,7 +311,7 @@ pub fn listen(c: Config) -> Result<(), String> {
                 if ConnectNamedPipe(h, std::ptr::null_mut()) != 0
                     || GetLastError() == ERROR_PIPE_CONNECTED
                 {
-                    let result = serve_one(&mut file, &c);
+                    let result = serve_one(&mut file, c.as_ref());
                     let reply = serde_json::to_vec(&result).unwrap_or_default();
                     if reply.len() <= FRAME && file.write_all(&reply).is_ok() {
                         let _ = readable(&file, Duration::from_millis(300));

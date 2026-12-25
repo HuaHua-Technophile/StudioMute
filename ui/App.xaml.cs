@@ -27,7 +27,12 @@ public partial class App : Application
             else File.AppendAllText(path,message);
         } catch (Exception) { /* diagnostics must never interrupt the UI */ }
     }
-    static void Log(Exception ex)=>TraceEvent("unhandled",ex.GetType().Name+" "+ex.HResult);
+    internal static void Log(Exception ex,string stage="unhandled"){
+        // Record code locations without exception messages, file names or user data.
+        var frames=new StackTrace(ex,false).GetFrames().Take(12).Select(f=>f.GetMethod())
+            .Select(m=>m?.DeclaringType?.Name+"."+m?.Name);
+        TraceEvent(stage,ex.GetType().Name+" "+ex.HResult+" "+string.Join(" > ",frames));
+    }
     [DllImport("shell32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
     static extern int SetCurrentProcessExplicitAppUserModelID(string id);
     public App() {
@@ -229,14 +234,14 @@ sealed partial class SettingsWindow : Window
         shell.Children.Add(area);scroll.Content=shell;
         scroll.SizeChanged+=(_,args)=>shell.Width=Math.Clamp(args.NewSize.Width-16,552,980);
         result.IsTextSelectionEnabled=true;
-        ruleActions=Row(Btn("停止后台",()=>_=Run("stop")),Btn("保存并启用",Save,true));
+        ruleActions=Row(Btn("保存并启用",Save,true));
         footer=Col(Split(new ScrollViewer{MaxHeight=74,Content=result},ruleActions));
         footer.Padding=new Thickness(25,15,25,17);
         var grid=new Grid();
         grid.RowDefinitions.Add(new(){Height=new GridLength(1,GridUnitType.Star)});
         grid.RowDefinitions.Add(new(){Height=GridLength.Auto});
         grid.Children.Add(scroll);Grid.SetRow(footer,1);grid.Children.Add(footer);
-        nav.Content=grid;Content=BuildGlass(nav);ApplyTheme();
+        nav.Content=grid;Content=BuildGlass(nav);
         nav.SelectionChanged+=(_,args)=>{
             if(args.SelectedItem is NavigationViewItem {Tag:int index}){
                 page=index;Render();scroll.ChangeView(null,0,null,true);
@@ -244,13 +249,33 @@ sealed partial class SettingsWindow : Window
         };
         nav.SelectedItem=nav.MenuItems[Desk];
         poll.Tick+=async (_,_)=>await RefreshStates();
+        var launch=EnsureListener();
         nav.Loaded+=async (_,_)=>{
             if(started)return;started=true;
-            await Discover(false);await RefreshStates();
+            await Discover(false);
+            await launch;
+            if(closing)return;
+            await RefreshStates();
             _=InspectLocal();
             if(!closing)poll.Start();
         };
         Closed+=(_,_)=>{FlushAppearance();closing=true;poll.Stop();};
+    }
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)]
+    static extern bool SetPropW(nint h,string name,nint value);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)]
+    static extern nint RemovePropW(nint h,string name);
+    const string Recording="StudioMute.Recording.v1";
+    async Task EnsureListener(){
+        try{
+            var status=(await Call("ensure",ActiveRule)).GetString();
+            if(closing)return;
+            resident.Text=status=="RUNNING"?"后台已连接":"后台待命";
+            if(loadError==null && !dirty)
+                result.Text=status=="IDLE"&&configVersion!=null?"后台待命，请检查快捷键冲突并重新保存。":"关闭窗口后后台继续运行。完全退出请右键托盘图标。";
+        }catch(Exception ex){
+            if(!closing){resident.Text="后台未连接";result.Text="后台启动失败。"+ex.Message;}
+        }
     }
     async Task InspectLocal(){
         try{
@@ -284,7 +309,7 @@ sealed partial class SettingsWindow : Window
         result.Text=loadError??preferenceError??"选择规则后可编辑音轨、快捷键与浮窗。";
         device=ActiveRule.host;
     }
-    void ApplyTheme()=>ApplyGlass();
+
     bool StoreUi(){
         string? tmp=null;
         try{
@@ -450,7 +475,7 @@ sealed partial class SettingsWindow : Window
         var output=p.StandardOutput.ReadLineAsync(token);
         var stderr=p.StandardError.ReadToEndAsync(token);
         try{
-            if(cmd is not ("hosts" or "screens" or "stop" or "setup" or "discover" or "states")){
+            if(cmd is not ("hosts" or "screens" or "ensure" or "setup" or "discover" or "states")){
                 var request=JsonSerializer.SerializeToNode(cfg)!.AsObject();
                 if(cmd is "mute" or "live" or "toggle")request["requireResident"]=true;
                 await p.StandardInput.WriteLineAsync(request.ToJsonString().AsMemory(),token);
@@ -598,7 +623,7 @@ sealed partial class SettingsWindow : Window
     }
     async Task RefreshStates(){
         if(collecting||busy||closing||dirty||loadError!=null)return;
-        if(!File.Exists(Config)){DropStates("后台未启动");return;}
+        if(configVersion==null)return;
         var rev=epoch;collecting=true;
         try {
             var prior=configVersion;
@@ -608,7 +633,7 @@ sealed partial class SettingsWindow : Window
             if(closing||rev!=epoch)return;
             SyncPositions();
             states=currentStates.Length==all.Count?currentStates:[];
-            resident.Text=states.Length==0?"后台未连接":$"后台已连接   ·   {all.Count(r=>r.enabled)} 条启用";
+            resident.Text=states.Length==0?"后台待命":$"后台已连接   ·   {all.Count(r=>r.enabled)} 条启用";
         }
         catch(Exception ex){if(!closing&&rev==epoch){
             states=[];resident.Text="后台未连接";
@@ -661,7 +686,7 @@ sealed partial class SettingsWindow : Window
             }
             var response=reply.ToString();
             if(cmd=="probe"){deviceInfo[r.host]=response;Render();}
-            if(cmd=="stop"){states=[];resident.Text="后台已停止";RefreshBadges();}
+
             if(cmd=="save"){
                 var saved=ReadJson(Config)??throw new IOException("没有找到保存后的配置。");
                 var rows=ParseRules(saved);
@@ -685,12 +710,12 @@ sealed partial class SettingsWindow : Window
                 _=>response};
         }catch(Exception ex){
             if(closing)return;
-            if(cmd is "mute" or "live" or "toggle" or "save" or "stop")DropStates("状态未确认");
+            if(cmd is "mute" or "live" or "toggle" or "save")DropStates("状态未确认");
             if(cmd=="tracks"){projects.Remove((source??ActiveRule).host);Render();}
             if(cmd=="probe"){deviceInfo[(source??ActiveRule).host]=ex.Message;Render();}
             result.Text=ex.Message;
         }finally{End();}
-        if(cmd!="stop")await RefreshStates();
+        await RefreshStates();
     }
 }
 

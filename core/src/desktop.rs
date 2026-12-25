@@ -134,9 +134,13 @@ pub fn stop() -> Answer {
     Ok("后台未运行".into())
 }
 fn start() -> Answer {
+    launch(false)
+}
+fn launch(idle: bool) -> Answer {
+    let cmd = if idle { "idle" } else { "serve" };
     use windows_sys::Win32::System::Threading::*;
     let exe = env::current_exe().map_err(err)?;
-    let mut line = wide(&format!("\"{}\" serve", exe.display()));
+    let mut line = wide(&format!("\"{}\" {cmd}", exe.display()));
     let mut pi = PROCESS_INFORMATION::default();
     let info = STARTUPINFOW {
         cb: std::mem::size_of::<STARTUPINFOW>() as u32,
@@ -198,6 +202,31 @@ fn tray(h: HWND, add: bool) {
         }
     }
 }
+unsafe extern "system" fn close_settings(h: HWND, _: LPARAM) -> i32 {
+    unsafe {
+        let mut title = [0u16; 32];
+        let n = GetWindowTextW(h, title.as_mut_ptr(), title.len() as i32);
+        if n > 0
+            && title[..n as usize]
+                .iter()
+                .copied()
+                .eq("StudioMute".encode_utf16())
+        {
+            let mut pid = 0;
+            GetWindowThreadProcessId(h, &mut pid);
+            if pid != 0 && ipc::same_user_image(pid, "StudioMute.Settings.exe") == Ok(true) {
+                PostMessageW(h, WM_CLOSE, 0, 0);
+            }
+        }
+    }
+    1
+}
+fn recording() -> bool {
+    unsafe {
+        let h = GetForegroundWindow();
+        !h.is_null() && !GetPropW(h, windows_sys::w!("StudioMute.Recording.v1")).is_null()
+    }
+}
 fn tray_action(h: HWND, w: WPARAM, l: LPARAM) {
     use windows_sys::Win32::UI::Shell::{NIN_SELECT, NINF_KEY};
     const NIN_KEYSELECT: u32 = NIN_SELECT | NINF_KEY;
@@ -222,6 +251,7 @@ fn tray_action(h: HWND, w: WPARAM, l: LPARAM) {
                 let _ = Command::new(exe.with_file_name("StudioMute.Settings.exe")).spawn();
             }
         } else if action == 2 {
+            EnumWindows(Some(close_settings), 0);
             PostMessageW(h, WM_CLOSE, 0, 0);
         }
     }
@@ -237,6 +267,41 @@ fn replace_config(p: &std::path::Path, data: &[u8]) -> Answer {
         return Err(e.to_string());
     }
     Ok("".into())
+}
+fn mode() -> Answer {
+    Ok(if ipc::states()? == json!([]) {
+        "IDLE"
+    } else {
+        "RUNNING"
+    }
+    .into())
+}
+// A fresh editor has no rule yet. Never synthesize a default audio target.
+// The Save gate serializes concurrent launches with configuration replacement.
+pub fn ensure() -> Answer {
+    for _ in 0..110 {
+        if resident_pid().is_some() {
+            return mode();
+        }
+        if let Ok(_gate) = Claim::take("Save") {
+            if resident_pid().is_some() {
+                return mode();
+            }
+            if resident_present() {
+                return Err("当前后台属于另一安装".into());
+            }
+            if read_config().and_then(|c| c.validate()).is_ok() && start().is_ok() {
+                return Ok("RUNNING".into());
+            }
+            if resident_pid().is_some() {
+                return mode();
+            }
+            launch(true)?;
+            return Ok("IDLE".into());
+        }
+        thread::sleep(Duration::from_millis(40));
+    }
+    Err("后台正在切换，请稍后重试".into())
 }
 pub fn save(c: &Config) -> Answer {
     c.validate()?;
@@ -254,6 +319,7 @@ pub fn save(c: &Config) -> Answer {
         Err(e) => return Err(e.to_string()),
     };
     let running = !hwnd().is_null();
+    let idle = running && mode().as_deref() == Ok("IDLE");
     if !running && resident_present() {
         return Err("当前后台属于另一安装，请先退出该后台".into());
     }
@@ -261,7 +327,7 @@ pub fn save(c: &Config) -> Answer {
     let check = Keys::bind(&rules).map(drop);
     if let Err(e) = check.and_then(|_| replace_config(&p, &bytes)) {
         if running {
-            start()?;
+            launch(idle)?;
         }
         return Err(e);
     }
@@ -270,10 +336,13 @@ pub fn save(c: &Config) -> Answer {
         if let Some(data) = old {
             replace_config(&p, &data)?;
             if running {
-                start()?;
+                launch(idle)?;
             }
         } else {
             fs::remove_file(p).map_err(err)?;
+            if running {
+                launch(true)?;
+            }
         }
     }
     r
@@ -555,9 +624,18 @@ impl Worker {
         stale
     }
 }
-pub fn serve(c: Config, demo: bool) -> Answer {
+fn active_rules(c: Option<&Config>) -> Vec<Config> {
+    c.map(Config::bindings).unwrap_or_default()
+}
+#[test]
+fn idle_tray_has_no_implicit_mixer_binding() {
+    let rules = active_rules(None);
+    assert!(rules.is_empty());
+    assert_eq!(active_rules(Some(&Config::default())).len(), 1);
+}
+pub fn serve(c: Option<Config>, demo: bool) -> Answer {
     if demo {
-        c.validate()?;
+        c.as_ref().ok_or("缺少预览规则")?.validate()?;
     }
     let instance = if demo {
         None
@@ -567,7 +645,7 @@ pub fn serve(c: Config, demo: bool) -> Answer {
     if !demo && resident_present() {
         return Err("后台已在运行".into());
     }
-    let mut rules = c.bindings();
+    let mut rules = active_rules(c.as_ref());
     let mut keys = if demo {
         Keys::default()
     } else {
@@ -586,7 +664,7 @@ pub fn serve(c: Config, demo: bool) -> Answer {
             ipc::listen(c)?;
         }
         let h = make_window(&class)?;
-        if SetTimer(h, 1, 16, None) == 0 {
+        if SetTimer(h, 1, if rules.is_empty() { 500 } else { 16 }, None) == 0 {
             DestroyWindow(h);
             return Err("启动浮窗计时器失败".into());
         }
@@ -620,7 +698,8 @@ pub fn serve(c: Config, demo: bool) -> Answer {
                     closing.get_or_insert(now);
                 }
                 WM_HOTKEY if msg.hwnd.is_null() && closing.is_none() => {
-                    if let Some(key) = keys.hotkey(msg.wParam)
+                    if !recording()
+                        && let Some(key) = keys.hotkey(msg.wParam)
                         && let Some(worker) = workers[key.rule].as_mut()
                     {
                         worker.queue(key)
@@ -640,7 +719,11 @@ pub fn serve(c: Config, demo: bool) -> Answer {
                         break;
                     }
                     if closing.is_none() {
+                        let suppress = recording();
                         keys.sample(|b| {
+                            if suppress {
+                                return;
+                            }
                             if let Some(worker) = workers[b.rule].as_mut() {
                                 worker.queue(b)
                             }

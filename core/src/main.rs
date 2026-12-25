@@ -386,6 +386,8 @@ fn run(cmd: &str) -> Result<Value, String> {
         "states" => return ipc::states(),
         "screens" => return Ok(json!(desktop::screens())),
         "stop" => return desktop::stop().map(Value::String),
+        "ensure" => return desktop::ensure().map(Value::String),
+        "idle" => return desktop::serve(None, false).map(Value::String),
         "setup" => return midi::setup().map(Value::String),
         "serve" => {
             let c = read_config()?;
@@ -393,11 +395,11 @@ fn run(cmd: &str) -> Result<Value, String> {
             if c.advertise {
                 remote::advertise();
             }
-            return desktop::serve(c, false).map(Value::String);
+            return desktop::serve(Some(c), false).map(Value::String);
         }
         "demo" => {
             return desktop::serve(
-                serde_json::from_str(&env::var("SM_DEMO").map_err(err)?).map_err(err)?,
+                Some(serde_json::from_str(&env::var("SM_DEMO").map_err(err)?).map_err(err)?),
                 true,
             )
             .map(Value::String);
@@ -478,7 +480,7 @@ fn main() {
         while let Ok(Some(line)) = frame(&mut input) {
             reply(agent(&line))
         }
-    } else if cmd == "serve" || cmd == "demo" {
+    } else if matches!(cmd.as_str(), "serve" | "idle" | "demo") {
         diagnostic(&format!("{cmd} start"));
         let res = run(&cmd);
         diagnostic(&format!(
@@ -494,7 +496,7 @@ fn main() {
         let failed = result.is_err();
         reply(result);
         remote::disconnect();
-        if failed && cmd == "stop" {
+        if failed && matches!(cmd.as_str(), "stop" | "ensure") {
             std::process::exit(1)
         }
     }

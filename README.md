@@ -1,4 +1,4 @@
-# StudioMute 0.5.1
+# StudioMute 0.5.2
 
 Windows x64 utility for muting Studio One mixer channels from a local or remote keyboard. The WinUI 3 settings application uses a Rust background process for hotkeys, MIDI, SSH and the click-through desktop indicator. It sends control messages only. No microphone samples pass through StudioMute.
 
@@ -13,8 +13,8 @@ Use a Windows system with .NET 10 x64 and Windows App Runtime 1.8 x64 for the se
 3. In Studio One, add **KORG nanoKONTROL 2** under External Devices. Select **StudioMute B** for both Receive From and Send To. The controller owns A. If another control surface already drives this bank, check its placement before making changes. Never change a working performance setup mid-show.
 4. Choose channel 01–08 in the active remote bank. Verify the actual M button in a test song. Display labels have no effect on routing. Recheck after reordering, hiding tracks, changing banks or songs. For a saved song use **读取工程音轨** to inspect the saved routing and bind one channel by its UID.
 5. For a separate cue output, check **Cue mix mute follows channel** in Studio One. This setting affects other cue mixes as well. Independent routing, hardware monitoring and other inputs may still carry sound. Confirm each destination separately.
-6. Set toggle, mute and restore keys in **全局快捷键**. Default toggle is Ctrl+Alt+F8. F12 is reserved. Stop the existing listener before recording an already active shortcut. Configure monitor, position, margin, opacity, size, background and visibility in **状态浮窗**. Preview does not send MIDI.
-7. Choose **保存并启用**. Close the settings window while keeping the tray process running. Double-click the tray icon for settings or right-click to quit. Settings persist in %APPDATA%/StudioMute/config.json. Start the listener again after signing in by saving in the GUI. No startup entry is added automatically.
+6. Set toggle, mute and restore keys in **全局快捷键**. Default toggle is Ctrl+Alt+F8. F12 is reserved. Shortcut dispatch is suppressed while a recording field has focus. Configure monitor, position, margin, opacity, size, background and visibility in **状态浮窗**. Preview does not send MIDI.
+7. Choose **保存并启用**. Close the settings window while keeping the tray process running. Double-click the tray icon for settings or right-click to quit. Settings persist in %APPDATA%/StudioMute/config.json. Opening Settings starts the saved listener or reuses the existing one. With no valid configuration the tray stays idle. Closing Settings leaves the listener running. Use the tray exit command to close both. No startup entry is added automatically.
 
 ## Appearance
 
@@ -22,7 +22,7 @@ Open **外观设置** to change the settings window and tray theme. Choose syste
 
 Select a built-in scene or use a local JPEG, PNG or BMP (up to 32 MiB, 48 megapixels and 16,384 pixels per side). StudioMute stores a local file path in preferences.json. Keep the original file available. A missing image falls back to the built-in background. **恢复默认** forgets the file path and resets appearance only.
 
-Transparency changes the window background. **纯透明** leaves the desktop visible between readable controls. Frost softens the in-app artwork or photo, without applying a blur filter to other applications. Windows accessibility, transparency settings and graphics capabilities may limit these effects. Choose a solid background before sharing a screen if the underlying desktop is private.
+Transparency changes the window background. **纯透明** leaves the desktop visible between readable controls. Frost softens the in-app artwork and the desktop visible through the window on supported systems. For frosted glass without artwork, select **纯色**, increase background transparency and adjust **磨砂度**. **纯透明** bypasses both filters. Windows accessibility, transparency settings and graphics capabilities may limit these effects. Choose a solid background before sharing a screen if the underlying desktop is private.
 
 Appearance saves automatically, independently of rule edits. Use **状态浮窗** to customize the separate on-screen mute indicator.
 
@@ -34,7 +34,7 @@ Use **控制面板** to create, copy and edit up to 32 rules. Existing single-ru
 - **Remote binding** requires StudioMute 0.4 on both ends. Enable the background listener on the DAW desktop to confirm the active window. A rule with no hotkeys is sufficient. Without a confirmed title, the recent snapshot is for inspection only. Manual channel mode still works over SSH without a pre-running desktop listener. The host can always open Studio One independently.
 - **Groups** use manual strip numbers in one bank. Linked toggle mutes all if any are live. Exclusive mode mutes the outgoing route before opening the next one. Check each strip and establish its LED feedback before using a group. If a step fails, inspect the mixer before retrying. Operations are sequential, not atomic.
 - **Hold to mute / talk** restores the previously confirmed state on release. The listener refuses to guess when feedback is missing or has changed. A disconnection, shutdown or routing change may prevent restoration. Always check the mixer after an interruption. Use a hardware mute for private conversations.
-- **Hotkeys** support modifier combinations, optional foreground executable names and mouse buttons 4/5. Mouse and app-scoped inputs still reach the foreground program. Stop the listener before re-recording an in-use key.
+- **Hotkeys** support modifier combinations, optional foreground executable names and mouse buttons 4/5. Mouse and app-scoped inputs still reach the foreground program. Windows may reserve already registered combinations.
 - **Overlay** options include six visibility modes, five styles, nine anchors, per-display positioning, active window or cursor tracking, all screens, drag, click-through, opacity, colors, radius and fade. Capture exclusion is best effort and must be checked in your recorder.
 - **Discovery** is opt-in under 常规设置. It announces the computer name on eligible networks. Discovering an address neither authorizes access nor bypasses SSH host-key checks. Use a configured alias if multicast is unavailable. StudioMute never needs the DAW or its controller to be running for normal host startup.
 

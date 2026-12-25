@@ -208,7 +208,7 @@ sealed partial class SettingsWindow
 
     void ShortcutPage(){
         var r=ActiveRule;
-        var list=Col(Note("录入前请先停止后台，避免误触已启用的按键。点选输入框后按下组合键，按 Esc 退出录入。"));
+        var list=Col(Note("点选输入框后按下组合键，按 Esc 退出录入。录入时暂停触发快捷键。"));
         string[] values=r.Keys().ToArray();
         Action<string>[] assign=[v=>r.toggleKey=v,v=>r.muteKey=v,v=>r.liveKey=v,v=>r.holdMuteKey=v,v=>r.holdLiveKey=v];
         for(int i=0;i<values.Length;i++){
@@ -229,6 +229,11 @@ sealed partial class SettingsWindow
                     break;
                 }
             }
+            var hwnd=WinRT.Interop.WindowNative.GetWindowHandle(this);
+            field.GotFocus+=(_,_)=>{
+                if(!SetPropW(hwnd,Recording,1)){nav.Focus(FocusState.Programmatic);result.Text="无法暂停快捷键，已取消录入。";}
+            };
+            field.LostFocus+=(_,_)=>RemovePropW(hwnd,Recording);
             field.PreviewKeyDown+=(_,e)=>{
                 if(e.Key==VirtualKey.Tab)return;
                 e.Handled=true;

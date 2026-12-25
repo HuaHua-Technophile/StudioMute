@@ -50,7 +50,7 @@ sealed partial class SettingsWindow
     void UpdateAppearance(bool dragging=false){
         appearancePending=true;
         appearanceTimer.Stop();
-        ApplyTheme();
+        ScheduleGlass(!dragging);
         if(dragging)appearanceTimer.Start();else FlushAppearance();
     }
     async void ChooseImage(){
@@ -142,16 +142,17 @@ sealed partial class SettingsWindow
         });
         var parameters=Col();
         var notice=Note("");
-        var transparency=MakeSlider("背景透明度",100-personal.opacity,100,"%",v=>personal.opacity=100-v);
+
         var frost=MakeSlider("磨砂度",personal.blur,60,"",v=>personal.blur=v);
+        var transparency=MakeSlider("背景透明度",100-personal.opacity,100,"%",v=>{personal.opacity=100-v;Sync();});
         parameters.Children.Add(transparency);parameters.Children.Add(frost);
         void Sync(){
             bool clear=personal.background=="clear",solid=personal.background=="solid";
             parameters.Visibility=clear?Visibility.Collapsed:Visibility.Visible;
-            frost.Visibility=solid?Visibility.Collapsed:Visibility.Visible;
+            frost.Children.OfType<Slider>().Single().IsEnabled=!solid||personal.opacity<100;
             useImage.Visibility=personal.background!="image"&&personal.imagePath.Length>0?Visibility.Visible:Visibility.Collapsed;
             imageName.Text=personal.background=="image"?Path.GetFileName(personal.imagePath):"支持本地 JPG、PNG 和 BMP 图片";
-            notice.Text=clear?"背景透出桌面。共享屏幕前请注意下方窗口的内容。":solid?"纯色背景不使用磨砂。":"提高磨砂度可柔化背景细节，文字和控件保持清晰。";
+            notice.Text=clear?"背景透出桌面。共享屏幕前请注意下方窗口的内容。":solid?"提高透明度后可调节桌面磨砂。":"磨砂柔化背景图和透出的桌面，文字和控件保持清晰。";
         }
         var scenes=AppearanceOptions(["极光","冰川","晚霞","纯色","纯透明"],Array.IndexOf(SceneKeys,personal.background),
             i=>{personal.background=SceneKeys[i];UpdateAppearance();Sync();},

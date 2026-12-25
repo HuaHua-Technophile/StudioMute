@@ -35,7 +35,23 @@ sealed partial class SettingsWindow
     string glassMessage {
         set {((TextBlock)GlassStatus.Child).Text=value;GlassStatus.Visibility=value.Length==0?Visibility.Collapsed:Visibility.Visible;}
     }
-    bool transparencyAvailable=true,backdropReady;
+    bool transparencyAvailable,backdropReady,attached,queued,themeDirty,hostEnabled;
+
+    readonly Grid artwork=new(){IsHitTestVisible=false};
+
+    [DllImport("dwmapi.dll")]static extern int DwmSetWindowAttribute(nint window,int attribute,ref int value,int size);
+    void ScheduleGlass(bool theme=false){
+        themeDirty|=theme;
+        if(queued||closing)return;
+        queued=DispatcherQueue.TryEnqueue(()=>{
+            queued=false;
+            if(closing||glassRoot==null)return;
+            bool refresh=themeDirty;themeDirty=false;
+            try{
+                if(refresh)ApplyGlass();else ApplyMaterial();
+            }catch(Exception e){App.Log(e,"glass update");glassMessage="当前图形效果不可用，请切换纯色背景。";}
+        });
+    }
     bool wasHigh,wasEffects;
     string imageError="";
 
@@ -74,31 +90,36 @@ sealed partial class SettingsWindow
         menu.Resources["NavigationViewContentGridBorderBrush"]=navLine;
         menu.Resources["NavigationViewExpandedPaneBackground"]=paneTint;
         menu.Resources["NavigationViewDefaultPaneBackground"]=paneShade;
-        root.Children.Add(surface);
-        root.Children.Add(frostLayer);
+
+        root.Children.Add(artwork);
+        artwork.Children.Add(surface);
+        artwork.Children.Add(frostLayer);
         root.Children.Add(tintLayer);
         root.Children.Add(menu);
         nint hwnd=WinRT.Interop.WindowNative.GetWindowHandle(this);
         root.Loaded+=(_,_)=>{
-            transparencyAvailable=backdropReady && EnableClearFrame(hwnd) && SetWindowSubclass(hwnd,BackgroundProc,1,0);
-            if(transparencyAvailable){
+            attached=EnableClearFrame(hwnd) && SetWindowSubclass(hwnd,BackgroundProc,1,0);
+            int enabled=1;
+            hostEnabled=attached && DwmSetWindowAttribute(hwnd,17,ref enabled,4)==0;
+            transparencyAvailable=attached && backdropReady;
+            if(attached){
                 var dc=GetDC(hwnd);
                 if(dc!=0)try{ClearClient(hwnd,dc);}finally{ReleaseDC(hwnd,dc);}
             }
-            ApplyGlass();
+            ScheduleGlass(true);
             poll.Tick+=(_,_)=>{
-                if(!closing&&(wasHigh!=contrast.HighContrast||wasEffects!=windowsUi.AdvancedEffectsEnabled))ApplyGlass();
+                if(!closing&&(wasHigh!=contrast.HighContrast||wasEffects!=windowsUi.AdvancedEffectsEnabled))ScheduleGlass(true);
             };
         };
-        root.ActualThemeChanged+=(_,_)=>ApplyGlass();
+        root.ActualThemeChanged+=(_,_)=>ScheduleGlass(true);
         Closed+=(_,_)=>{
-            if(transparencyAvailable)RemoveWindowSubclass(hwnd,BackgroundProc,1);
+            if(attached)RemoveWindowSubclass(hwnd,BackgroundProc,1);
             ReleaseFilter();
+            ApplyDesktopBlur(0);
             surface.Children.Clear();
         };
-        try{SystemBackdrop=new ClearBackdrop(()=>backdropReady=true);}
+        try{SystemBackdrop=new ClearBackdrop(ready=>{backdropReady=ready;ScheduleGlass(true);});}
         catch(Exception ex){App.TraceEvent("glass setup",ex.GetType().Name);}
-        ApplyGlass();
         return root;
     }
 
@@ -138,11 +159,20 @@ sealed partial class SettingsWindow
         }
     }
 
+    void ApplyDesktopBlur(int amount){
+        try{if(SystemBackdrop is ClearBackdrop backdrop)backdrop.SetBlur(hostEnabled?amount:0);
+            if(!hostEnabled&&amount>0)glassMessage="当前系统不支持桌面磨砂，仅柔化背景图。";}
+        catch(Exception ex){App.TraceEvent("desktop blur",ex.GetType().Name+" "+ex.HResult);glassMessage="桌面磨砂不可用。";}
+    }
     void ApplyGlass() {
         var theme=personal.theme switch {"dark" or "oled"=>ElementTheme.Dark,"light"=>ElementTheme.Light,_=>ElementTheme.Default};
-        nav.RequestedTheme=theme;
+
         if(glassRoot is not Grid root || closing)return;
-        root.RequestedTheme=theme;
+        if(root.RequestedTheme!=theme){
+            root.RequestedTheme=theme;
+            ScheduleGlass(true);
+            return;
+        }
         bool dark=root.ActualTheme==ElementTheme.Dark,oled=personal.theme=="oled";
         bool high=wasHigh=contrast.HighContrast;
         bool effects=wasEffects=windowsUi.AdvancedEffectsEnabled;
@@ -170,10 +200,17 @@ sealed partial class SettingsWindow
         title.ForegroundColor=title.ButtonForegroundColor=text;
         title.InactiveBackgroundColor=title.ButtonInactiveBackgroundColor=paper;
         title.InactiveForegroundColor=title.ButtonInactiveForegroundColor=text;
+        ApplyMaterial();
+    }
+    void ApplyMaterial(){
+        if(glassRoot is not Grid root || closing)return;
+        transparencyAvailable=attached && backdropReady;
+        bool dark=root.ActualTheme==ElementTheme.Dark,oled=personal.theme=="oled",high=wasHigh,effects=wasEffects;
+        Color paper=high?windowsUi.GetColorValue(UIColorType.Background):Ink(oled?0u:dark?0x101621u:0xF5F8FFu);
         var mode=personal.background??"aurora";
         var file=mode=="image"?personal.imagePath??"":"";
         bool fallback=high||!effects||!transparencyAvailable;
-        if(high||!effects)mode="solid";
+        if(high)mode="solid";
         var key=(mode,file,dark,oled);
         glassMessage=imageError;
         if(current!=key){
@@ -184,11 +221,12 @@ sealed partial class SettingsWindow
             else if(mode!="clear"&&mode!="solid")surface.Children.Add(Artwork(mode,dark));
         }
         int alpha=fallback?255:mode=="clear"?0:(int)Math.Round(Math.Clamp(personal.opacity,0,100)*2.55);
-        surface.Opacity=alpha/255d;
+        artwork.Opacity=alpha/255d;
         root.Background=new SolidColorBrush(paper with {A=(byte)(mode=="solid"||fallback?alpha:0)});
         tintLayer.Background=new SolidColorBrush(paper with {A=(byte)(alpha*(mode is "clear" or "solid"?0:oled?218:mode=="image"?100:24)/255)});
-        ApplyFilter(mode is "clear" or "solid"?0:Math.Clamp(personal.blur,0,60));
-        if(fallback)glassMessage=high?"系统高对比度已启用，使用纯色背景。":!effects?"系统透明效果已关闭，使用纯色背景。":"桌面透明效果不可用，背景已切换为不透明。";
+        ApplyFilter(mode is "clear" or "solid" || alpha==0?0:Math.Clamp(personal.blur,0,60));
+        ApplyDesktopBlur(!fallback && alpha<255 && mode!="clear" ? personal.blur : 0);
+        if(fallback)glassMessage=high?"系统高对比度已启用，使用纯色背景。":!effects?"系统透明效果已关闭，保留应用内背景。":"桌面透明效果不可用，背景已切换为不透明。";
     }
 
     async void LoadGlassImage(string file,bool dark) {
@@ -245,7 +283,7 @@ sealed partial class SettingsWindow
         return new Viewbox{Stretch=Stretch.UniformToFill,Child=mesh};
     }
 
-    sealed class ClearBackdrop(Action connected):SystemBackdrop {
+    sealed class ClearBackdrop(Action<bool> connected):SystemBackdrop {
         [DllImport("CoreMessaging.dll")]
         static extern int CreateDispatcherQueueController(Options options,out nint controller);
         [StructLayout(LayoutKind.Sequential)]
@@ -255,6 +293,23 @@ sealed partial class SettingsWindow
         // the life of the single UI thread, independent of theme changes.
         static Windows.System.DispatcherQueueController? queue;
         Windows.UI.Composition.Compositor? compositor;
+        ICompositionSupportsSystemBackdrop? active;
+        Windows.UI.Composition.CompositionColorBrush? clear;
+        Windows.UI.Composition.CompositionEffectBrush? blur;
+        bool blurVisible;
+        public void SetBlur(int amount){
+            if(active==null||compositor==null)return;
+            if(amount<=0){if(blurVisible)active.SystemBackdrop=clear;blurVisible=false;return;}
+            if(blur==null){
+                using var effect=new GaussianBlurEffect{Name="Frost",BlurAmount=amount,BorderMode=EffectBorderMode.Hard,Source=new Windows.UI.Composition.CompositionEffectSourceParameter("desktop")};
+                using var factory=compositor.CreateEffectFactory(effect,new[]{"Frost.BlurAmount"});
+                var brush=factory.CreateBrush();
+                brush.SetSourceParameter("desktop",compositor.CreateHostBackdropBrush());
+                blur=brush;
+            }
+            blur.Properties.InsertScalar("Frost.BlurAmount",amount);
+            if(!blurVisible){active.SystemBackdrop=blur;blurVisible=true;}
+        }
         protected override void OnTargetConnected(ICompositionSupportsSystemBackdrop target,XamlRoot root){
             base.OnTargetConnected(target,root);
             try{
@@ -264,11 +319,14 @@ sealed partial class SettingsWindow
                     finally{Marshal.Release(raw);}
                 }
                 compositor=new Windows.UI.Composition.Compositor();
-                target.SystemBackdrop=compositor.CreateColorBrush(Colors.Transparent);
-                connected();
+                active=target;
+                target.SystemBackdrop=clear=compositor.CreateColorBrush(Colors.Transparent);
+                connected(true);
             }catch(Exception ex){App.TraceEvent("desktop alpha",ex.GetType().Name);}
         }
         protected override void OnTargetDisconnected(ICompositionSupportsSystemBackdrop target){
+            active=null;clear=null;blur=null;blurVisible=false;
+            connected(false);
             target.SystemBackdrop=null;
             compositor?.Dispose();
             compositor=null;
