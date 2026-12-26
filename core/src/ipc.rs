@@ -142,7 +142,7 @@ fn request(pid: u32, v: Value) -> Answer {
     let mut actual = 0;
     if unsafe { GetNamedPipeServerProcessId(stream.as_raw_handle(), &mut actual) } == 0
         || actual != pid
-        || (!peer(pid)? && v["op"] != "title")
+        || !peer(pid)?
     {
         return Err("后台身份不匹配".into());
     }
@@ -162,7 +162,41 @@ fn request(pid: u32, v: Value) -> Answer {
     serde_json::from_slice(&data).map_err(err)?
 }
 fn target(c: &Config) -> Value {
-    json!([c.id, c.host, c.track, c.tracks, c.group, c.song, c.track_id])
+    json!([
+        c.id,
+        c.host.to_ascii_lowercase(),
+        c.track,
+        c.tracks,
+        c.group,
+        c.song,
+        c.track_id
+    ])
+}
+fn matches_target(rule: &Config, requested: &Value) -> bool {
+    let mut t = target(rule);
+    if rule.id.is_empty() && requested[0].is_string() {
+        t[0] = requested[0].clone();
+    }
+    t == *requested
+}
+#[test]
+fn resident_and_server_agree_on_legacy_and_explicit_ids() {
+    for id in ["", "one"] {
+        let rule = Config {
+            id: id.into(),
+            ..Config::default()
+        };
+        for requested in ["", "one", "two"] {
+            let c = Config {
+                id: requested.into(),
+                host: "LOCAL".into(),
+                ..Config::default()
+            };
+            let expected = id.is_empty() || requested == id;
+            assert_eq!(rule.same_target(&c), expected);
+            assert_eq!(matches_target(&rule, &target(&c)), expected);
+        }
+    }
 }
 pub fn call(pid: u32, c: &Config, op: &str) -> Answer {
     request(pid, json!({"op":op,"target":target(c)}))
@@ -237,11 +271,11 @@ fn serve_one(f: &mut File, c: Option<&Config>) -> Answer {
     f.read_exact(&mut buf).map_err(err)?;
     let v = packet(&buf)?;
     let op = v["op"].as_str().ok_or("无效请求")?;
-    if op == "title" {
-        return midi::studio().map(|s| s.1);
-    }
     if !same_image {
         return Err("客户端与后台不是同一安装".into());
+    }
+    if op == "title" {
+        return midi::studio().map(|s| s.1);
     }
     let Some(c) = c else {
         return if op == "states" {
@@ -265,16 +299,7 @@ fn serve_one(f: &mut File, c: Option<&Config>) -> Answer {
     let item = c
         .bindings()
         .into_iter()
-        .find(|r| {
-            if !r.enabled {
-                return false;
-            }
-            let mut t = target(r);
-            if r.id.is_empty() {
-                t[0] = v["target"][0].clone()
-            }
-            t == v["target"]
-        })
+        .find(|r| r.enabled && matches_target(r, &v["target"]))
         .ok_or("目标已变化，请保存配置后再操作")?;
     let r = action(&item, op);
     if op != "status" {

@@ -107,7 +107,7 @@ impl Config {
             && self.song == b.song
             && self.track_id == b.track_id
             && self.group == b.group
-            && (self.id == b.id || self.id.is_empty() || b.id.is_empty())
+            && (self.id == b.id || self.id.is_empty())
     }
     fn validate(&self) -> Result<(), String> {
         if self.rules.len() >= 32 || self.rules.iter().any(|r| !r.rules.is_empty()) {
@@ -294,18 +294,20 @@ fn decode_request(cmd: &str, line: &str) -> Result<(Config, bool), String> {
     Ok((c, resident))
 }
 
-fn path() -> PathBuf {
-    if let Ok(exe) = env::current_exe() {
-        if exe.with_file_name("portable.flag").is_file() {
-            return exe.with_file_name("data").join("config.json");
-        }
+fn path() -> Result<PathBuf, String> {
+    let exe = env::current_exe().map_err(err)?;
+    if exe.with_file_name("portable.flag").is_file() {
+        return Ok(exe.with_file_name("data").join("config.json"));
     }
-    PathBuf::from(env::var_os("APPDATA").unwrap()).join("StudioMute/config.json")
+    let base = env::var_os("APPDATA")
+        .filter(|s| !s.is_empty())
+        .ok_or("当前账户缺少 APPDATA")?;
+    Ok(PathBuf::from(base).join("StudioMute/config.json"))
 }
 fn read_config() -> Result<Config, String> {
     let mut bytes = Vec::new();
     use std::io::Read;
-    std::fs::File::open(path())
+    std::fs::File::open(path()?)
         .map_err(err)?
         .take(MAX_FRAME + 1)
         .read_to_end(&mut bytes)
@@ -397,30 +399,30 @@ fn run(cmd: &str) -> Result<Value, String> {
             }
             return desktop::serve(Some(c), false).map(Value::String);
         }
-        "demo" => {
-            return desktop::serve(
-                Some(serde_json::from_str(&env::var("SM_DEMO").map_err(err)?).map_err(err)?),
-                true,
-            )
-            .map(Value::String);
-        }
         _ => {}
     }
     let line = frame(&mut io::stdin().lock())?.ok_or("缺少请求")?;
     let (c, require_resident) = decode_request(cmd, &line)?;
     match cmd {
+        "demo" => return desktop::serve(Some(c), true).map(Value::String),
         "tracks" => return remote::tracks(&c.host),
         "probe" => remote::probe(&c.host),
-        "preview" => Command::new(env::current_exe().map_err(err)?)
-            .arg("demo")
-            .env("SM_DEMO", serde_json::to_string(&c).map_err(err)?)
-            .creation_flags(0x08000000)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .map(|_| "浮窗预览".into())
-            .map_err(err),
+        "preview" => {
+            use std::io::Write;
+            // Forward the validated, size-limited frame without inheriting it
+            // in an environment variable or retaining a copy on disk.
+            let mut child = Command::new(env::current_exe().map_err(err)?)
+                .arg("demo")
+                .creation_flags(0x08000000)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .map_err(err)?;
+            let mut input = child.stdin.take().ok_or("预览输入不可用")?;
+            input.write_all(line.as_bytes()).map_err(err)?;
+            Ok("浮窗预览".into())
+        }
         "save" => {
             c.validate()?;
             desktop::save(&c)

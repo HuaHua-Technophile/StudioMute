@@ -88,7 +88,9 @@ fn palette() -> Option<Palette> {
         }
     }
     let mut bytes = Vec::new();
-    if let Ok(file) = fs::File::open(path().with_file_name("preferences.json")) {
+    if let Ok(p) = path()
+        && let Ok(file) = fs::File::open(p.with_file_name("preferences.json"))
+    {
         let _ = file.take(256 * 1024).read_to_end(&mut bytes);
     }
     Some(choose(&bytes, system_dark()))

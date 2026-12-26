@@ -41,26 +41,15 @@ try {
     if (!$allowed.Count) { throw 'No installer payload' }
     $changes = @(Compare-Object $allowed @(Get-ChildItem -LiteralPath $stage -Force | ForEach-Object Name))
     if ($changes.Count) { throw "Review installer file list: $($changes.InputObject -join ', ')" }
-    foreach ($destination in $dir,$agent) {
-        [void](New-Item -ItemType Directory -Path $destination -Force)
-        if ((Get-Item -LiteralPath $destination).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Linked output: $destination" }
-    }
+    . "$PSScriptRoot\Publish-Build.ps1"
+    $outputs = [ordered]@{}
     foreach ($name in $allowed) {
-        $file = Join-Path $stage $name
-        $hash = (Get-FileHash -LiteralPath $file).Hash
-        $targets = @($dir)
-        if ($name -in 'studiomute-core.exe','Windows.Devices.Midi2.dll','Windows.Devices.Midi2.LICENSE.txt') { $targets += $agent }
-        foreach ($destination in $targets) {
-            $out = Join-Path $destination $name
-            if (Test-Path -LiteralPath $out) {
-                $item = Get-Item -LiteralPath $out -Force
-                if ($item.LinkType -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "Linked output: $out" }
-                if ((Get-FileHash -LiteralPath $out).Hash -eq $hash) { continue }
-            }
-            Copy-Item -LiteralPath $file -Destination $out -Force
-            if ((Get-FileHash -LiteralPath $out).Hash -ne $hash) { throw "Output mismatch: $name" }
+        $outputs[(Join-Path $dir $name)] = Join-Path $stage $name
+        if ($name -in 'studiomute-core.exe','Windows.Devices.Midi2.dll','Windows.Devices.Midi2.LICENSE.txt') {
+            $outputs[(Join-Path $agent $name)] = Join-Path $stage $name
         }
     }
+    Publish-BuildFiles $outputs
     Write-Output "Launch $dir\StudioMute.Settings.exe"
 } finally {
     $env:Path = $originalPath

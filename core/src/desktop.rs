@@ -23,16 +23,16 @@ use windows_sys::Win32::{
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
-fn host_class() -> String {
-    let exe = env::current_exe().expect("program path");
-    if exe.with_file_name("portable.flag").is_file() {
+fn host_class() -> Answer {
+    let exe = env::current_exe().map_err(err)?;
+    Ok(if exe.with_file_name("portable.flag").is_file() {
         use std::hash::{Hash, Hasher};
         let mut h = std::hash::DefaultHasher::new();
         exe.to_string_lossy().to_lowercase().hash(&mut h);
         format!("StudioMute.Portable.{:016x}", h.finish())
     } else {
         "StudioMute.Host.v1".into()
-    }
+    })
 }
 const CHANGE: u32 = WM_APP + 12;
 // Serialize saves (including overlay drags) separately from the resident
@@ -41,7 +41,7 @@ struct Claim(HANDLE);
 impl Claim {
     fn take(role: &str) -> Result<Self, String> {
         use windows_sys::Win32::System::Threading::CreateMutexW;
-        let name = wide(&format!(r"Local\{}.{}", host_class(), role));
+        let name = wide(&format!(r"Local\{}.{}", host_class()?, role));
         unsafe {
             let handle = CreateMutexW(null(), 0, name.as_ptr());
             if handle.is_null() {
@@ -63,7 +63,7 @@ impl Drop for Claim {
     }
 }
 fn resident_window() -> Option<(HWND, u32)> {
-    let name = wide(&host_class());
+    let name = wide(&host_class().ok()?);
     let mut h = null_mut();
     unsafe {
         loop {
@@ -83,7 +83,8 @@ fn hwnd() -> HWND {
     resident_window().map_or(null_mut(), |(h, _)| h)
 }
 pub fn resident_present() -> bool {
-    unsafe { !FindWindowW(wide(&host_class()).as_ptr(), null()).is_null() }
+    let Ok(name) = host_class() else { return true };
+    unsafe { !FindWindowW(wide(&name).as_ptr(), null()).is_null() }
 }
 unsafe extern "system" fn monitor(m: HMONITOR, _: HDC, _: *mut RECT, l: LPARAM) -> i32 {
     unsafe {
@@ -116,6 +117,7 @@ pub fn screens() -> Vec<String> {
     displays().into_iter().map(|p| p.0).collect()
 }
 pub fn stop() -> Answer {
+    host_class()?;
     let h = hwnd();
     if !h.is_null() {
         unsafe {
@@ -279,6 +281,7 @@ fn mode() -> Answer {
 // A fresh editor has no rule yet. Never synthesize a default audio target.
 // The Save gate serializes concurrent launches with configuration replacement.
 pub fn ensure() -> Answer {
+    host_class()?;
     for _ in 0..110 {
         if resident_pid().is_some() {
             return mode();
@@ -307,7 +310,7 @@ pub fn save(c: &Config) -> Answer {
     c.validate()?;
     let _save = Claim::take("Save")?;
     let rules = c.bindings();
-    let p = path();
+    let p = path()?;
     fs::create_dir_all(p.parent().unwrap()).map_err(err)?;
     let bytes = serde_json::to_vec_pretty(c).map_err(err)?;
     if bytes.len() as u64 > MAX_FRAME {
@@ -443,6 +446,7 @@ fn make_window(class: &str) -> Result<HWND, String> {
 struct Reply {
     i: usize,
     received: bool,
+    skipped_busy: bool,
     manual: bool,
     done: bool,
 }
@@ -473,6 +477,7 @@ struct Worker {
     requests: mpsc::Sender<Option<Binding>>,
     pending: Option<(Instant, Binding)>,
     busy: Option<Instant>,
+    polling: bool,
     holding: bool,
     force_mute: Arc<AtomicBool>,
     timed_out: bool,
@@ -480,9 +485,12 @@ struct Worker {
 }
 fn send_result(tx: &mpsc::Sender<Reply>, i: usize, r: Answer, manual: bool, done: bool) {
     let received = r.is_ok();
+    // A skipped local poll has not touched the connection.
+    let skipped_busy = r.as_ref().is_err_and(|e| e == rules::BUSY);
     let _ = tx.send(Reply {
         i,
         received,
+        skipped_busy,
         manual,
         done,
     });
@@ -562,6 +570,7 @@ impl Worker {
             requests: tx,
             pending: None,
             busy: None,
+            polling: false,
             holding: false,
             force_mute,
             timed_out: false,
@@ -590,9 +599,27 @@ impl Worker {
         }
         self.holding = false;
     }
+    fn finish_poll(&mut self, now: Instant, received: bool) {
+        if !self.polling {
+            return;
+        }
+        self.polling = false;
+        if !received
+            || self.pending.as_ref().is_some_and(|(since, _)| {
+                now.saturating_duration_since(*since) > Duration::from_secs(8)
+            })
+        {
+            // Never carry input across a failed poll, reconnect or suspend.
+            self.pending = None;
+        } else if let Some((since, _)) = &mut self.pending {
+            // The key was waiting on feedback, not on another user command.
+            *since = now;
+        }
+    }
     fn tick(&mut self, now: Instant) -> bool {
         let mut stale = false;
         if !self.holding
+            && !self.polling
             && self.pending.as_ref().is_some_and(|(at, _)| {
                 now.saturating_duration_since(*at) > Duration::from_millis(450)
             })
@@ -613,9 +640,11 @@ impl Worker {
         }
         if self.pending.is_some() || now >= self.poll {
             let next = self.pending.take().map(|(_, b)| b);
+            self.polling = next.is_none();
             self.holding = next.as_ref().is_some_and(|b| b.is_hold());
             if self.requests.send(next).is_err() {
                 self.holding = false;
+                self.polling = false;
                 return true;
             }
             self.busy = Some(now);
@@ -656,7 +685,7 @@ pub fn serve(c: Option<Config>, demo: bool) -> Answer {
         let class = if demo {
             "StudioMute.Preview".to_string()
         } else {
-            host_class()
+            host_class()?
         };
         // start() treats the host window as the readiness signal. Publish
         // it only after the pipe and its serving thread exist.
@@ -735,6 +764,9 @@ pub fn serve(c: Option<Config>, demo: bool) -> Answer {
                             // never put a released key back into hold mode.
                             if !r.manual && !r.done && !worker.holding {
                                 continue;
+                            }
+                            if r.done {
+                                worker.finish_poll(now, r.received || r.skipped_busy);
                             }
                             worker.busy = if r.done { None } else { Some(now) };
                             worker.timed_out = false;

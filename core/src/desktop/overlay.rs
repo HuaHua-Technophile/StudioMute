@@ -823,7 +823,7 @@ impl Overlays {
             let mut cfg = rules[0].clone();
             cfg.rules = rules[1..].to_vec();
             if let Ok(bytes) = serde_json::to_vec_pretty(&cfg)
-                && replace_config(&path(), &bytes).is_err()
+                && path().and_then(|p| replace_config(&p, &bytes)).is_err()
             {
                 rules.clone_from_slice(&previous);
                 diagnostic("overlay save failed")

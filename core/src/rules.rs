@@ -7,6 +7,9 @@ use std::{
 };
 
 type Gate = Arc<Mutex<()>>;
+// Leave room for the SSH reply (7 seconds) within the IPC deadline (12 seconds).
+const COMMAND_WAIT: Duration = Duration::from_secs(4);
+pub(crate) const BUSY: &str = "设备正在处理另一条指令，请重试";
 static GATES: LazyLock<Mutex<HashMap<String, Gate>>> = LazyLock::new(Default::default);
 static STATES: LazyLock<Mutex<HashMap<String, (String, Instant)>>> =
     LazyLock::new(Default::default);
@@ -131,7 +134,7 @@ fn acquire(gate: &Mutex<()>, timeout: Duration) -> Result<std::sync::MutexGuard<
             return Ok(guard);
         }
         if start.elapsed() >= timeout {
-            return Err("设备正在处理另一条指令，请重试".into());
+            return Err(BUSY.into());
         }
         std::thread::sleep(Duration::from_millis(3))
     }
@@ -202,9 +205,16 @@ fn execute(c: &Config, op: &str, still_held: &dyn Fn() -> bool) -> Answer {
     let _guard = if matches!(op, "release" | "releaseMuted") {
         gate.lock().map_err(err)?
     } else {
-        let limit = if op == "status" { 650 } else { 240 };
-        acquire(&gate, Duration::from_millis(limit))?
+        let limit = if op == "status" {
+            Duration::from_millis(650)
+        } else {
+            COMMAND_WAIT
+        };
+        acquire(&gate, limit)?
     };
+    if matches!(op, "holdLive" | "holdMute") && !still_held() {
+        return Err("按键已释放，已取消按住操作".into());
+    }
     let targets: Vec<_> = std::iter::once(c.track)
         .chain(c.tracks.iter().copied())
         .collect();
@@ -267,6 +277,9 @@ fn execute(c: &Config, op: &str, still_held: &dyn Fn() -> bool) -> Answer {
         return Ok(summary(&before));
     }
     let expected = plan(op, c.group == "exclusive", &before)?;
+    if op == "holdMute" && !still_held() {
+        return Err("按键已释放，已取消按住操作".into());
+    }
     let r = if op == "holdLive" {
         hold_change(&targets, &before, &expected, still_held, |n, a| {
             request(c, n, a)
@@ -334,8 +347,8 @@ mod tests {
         let lock = gate.lock().unwrap();
         assert!(acquire(&gate, Duration::from_millis(8)).is_err());
         let clone = gate.clone();
-        let f = std::thread::spawn(move || acquire(&clone, Duration::from_millis(240)).is_ok());
-        std::thread::sleep(Duration::from_millis(25));
+        let f = std::thread::spawn(move || acquire(&clone, COMMAND_WAIT).is_ok());
+        std::thread::sleep(Duration::from_millis(500));
         drop(lock);
         assert!(f.join().unwrap())
     }

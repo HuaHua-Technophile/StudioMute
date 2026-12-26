@@ -274,6 +274,30 @@ mod tests {
         }
     }
     #[test]
+    fn a_slow_poll_releases_pending_input_only_on_success() {
+        let config = Config::default();
+        let key = Keys::parse(&[config.clone()]).unwrap().0[0].clone();
+        let (tx, _) = mpsc::channel();
+        let mut worker = Worker::new(0, config, tx, Arc::new(AtomicBool::new(false)));
+        let (sender, receiver) = mpsc::channel();
+        worker.requests = sender;
+        for success in [false, true] {
+            worker.busy = Some(Instant::now());
+            worker.polling = true;
+            worker.queue(key.clone());
+            let later = Instant::now() + Duration::from_secs(2);
+            worker.tick(later);
+            assert!(worker.pending.is_some());
+            assert!(receiver.try_recv().is_err());
+            worker.finish_poll(later, success);
+            worker.busy = None;
+            worker.poll = later + Duration::from_secs(1);
+            worker.tick(later);
+            assert_eq!(matches!(receiver.try_recv(), Ok(Some(_))), success);
+            assert!(worker.pending.is_none());
+        }
+    }
+    #[test]
     fn force_mute_interrupts_hold_without_duplicate_dispatch() {
         let config = Config {
             mute_key: "F9".into(),

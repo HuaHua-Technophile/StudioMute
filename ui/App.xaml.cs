@@ -289,6 +289,9 @@ sealed partial class SettingsWindow : Window
             Rule[] list=configVersion!=null?ParseRules(configVersion):[new(){enabled=false}];
             advertise=list[0].advertise;list[0].advertise=false;
             all.AddRange(list);
+            // Saving discovery alone also writes a disabled placeholder. Its channel was never confirmed.
+            foreach(var r in all)
+                if(r.enabled && r.trackId.Length==0) confirmedTargets.Add(r);
             if(configVersion==null)saveState.Text="尚未保存";
         }catch(Exception ex){
             all.Clear();all.Add(new(){enabled=false});
@@ -316,11 +319,13 @@ sealed partial class SettingsWindow : Window
             var bytes=Encoding.UTF8.GetBytes(text);
             if(bytes.Length>MaxJsonBytes)throw new IOException("偏好文件超过 256 KB。");
             Directory.CreateDirectory(Folder);
-            tmp=Path.Combine(Path.GetTempPath(),$"StudioMute-{Guid.NewGuid():N}.json");
+            tmp=Path.Combine(Folder,$".preferences-{Guid.NewGuid():N}.tmp");
             using(var f=new FileStream(tmp,FileMode.CreateNew,FileAccess.Write,FileShare.None))
                 f.Write(bytes);
             // A second editor can update devices while the appearance timer is pending.
-            using var gate=new Mutex(false,@"Local\StudioMute.Preferences.v1");
+            var identity=Encoding.UTF8.GetBytes(Path.GetFullPath(Personal).ToUpperInvariant());
+            var key=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(identity));
+            using var gate=new Mutex(false,@"Global\StudioMute.Preferences."+key);
             try{
                 if(!gate.WaitOne(0))throw new IOException("另一个窗口正在保存偏好，请稍后重试。");
             }catch(AbandonedMutexException){/* This thread now owns the mutex. */}
@@ -336,7 +341,7 @@ sealed partial class SettingsWindow : Window
     }
     void Mark(){
         if(!dirty){epoch++;states=[];resident.Text="正在编辑";}
-        dirty=true;saveState.Text="有未保存的修改";result.Text="保存后，所有规则将一起生效。";RefreshBadges();
+        dirty=true;saveState.Text="有未保存的修改";result.Text=loadError??"保存后，所有规则将一起生效。";RefreshBadges();
     }
     void RefreshBadges(){foreach(var update in refreshers)update();}
     void Go(int index){if(index==page)Render();else nav.SelectedItem=nav.MenuItems[index];}
@@ -403,7 +408,9 @@ sealed partial class SettingsWindow : Window
         using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(90));
         try{await p.WaitForExitAsync(timeout.Token);}
         catch(OperationCanceledException){
-            throw new TimeoutException("启动设置仍在处理中，请检查授权窗口，稍后重新读取。");
+            try{if(!p.HasExited)p.Kill(entireProcessTree:true);}
+            catch(Exception ex){App.TraceEvent("startup timeout",ex.GetType().Name);}
+            throw new TimeoutException("启动设置超时，请检查授权窗口并重新读取启动状态。");
         }
         if(p.ExitCode>15||p.ExitCode<0){
             var detail=await stderr;
@@ -412,7 +419,7 @@ sealed partial class SettingsWindow : Window
         return p.ExitCode;
     }
     void StartupHint(){
-        startupRole.IsEnabled=startupMode.SelectedIndex>0;
+        startupRole.IsEnabled=!startupBusy && startupMode.SelectedIndex>0;
         startupHint.Text=startupMode.SelectedIndex switch {
             1=>"仅当前用户登录时启动，写入 Windows 注册表 Run 项。",
             2=>"在任务计划程序中创建当前用户的登录任务。",
@@ -422,7 +429,7 @@ sealed partial class SettingsWindow : Window
     async Task StartupSettings(bool apply){
         if(startupBusy)return;
         startupBusy=true;
-        if(startupCard!=null)startupCard.IsHitTestVisible=false;
+        if(startupActions!=null)startupActions.IsEnabled=false;
         startupMode.IsEnabled=startupRole.IsEnabled=false;
         try{
             var mode=startupMode.SelectedIndex;
@@ -448,7 +455,7 @@ sealed partial class SettingsWindow : Window
         finally{
             startupBusy=false;
             if(!closing){
-                if(startupCard!=null)startupCard.IsHitTestVisible=true;
+                if(startupActions!=null)startupActions.IsEnabled=true;
                 startupMode.IsEnabled=true;StartupHint();
             }
         }
@@ -537,10 +544,13 @@ sealed partial class SettingsWindow : Window
         });
         return tag;
     }
+    static string TruncateLabel(string value,int count)=>
+        string.Concat(value.EnumerateRunes().Take(count).Select(rune=>rune.ToString()));
     void AddRule(bool clone=false){
         if(all.Count>=32){result.Text="最多可创建 32 条控制规则。";return;}
         var r=clone?ActiveRule.Copy():new Rule{host=ActiveRule.host,enabled=false};
-        r.id=Guid.NewGuid().ToString("D");r.label=clone?ActiveRule.label+" 副本":"规则 "+(all.Count+1);
+        r.id=Guid.NewGuid().ToString("D");
+        r.label=clone?TruncateLabel(ActiveRule.label,61)+" 副本":"规则 "+(all.Count+1);
         r.toggleKey=r.muteKey=r.liveKey=r.holdMuteKey=r.holdLiveKey="";
         if(clone&&confirmedTargets.Contains(ActiveRule))confirmedTargets.Add(r);
         all.Add(r);selected=all.Count-1;Mark();GoBinding();
@@ -682,7 +692,14 @@ sealed partial class SettingsWindow : Window
                 return;
             }
             var response=reply.ToString();
-            if(cmd=="probe"){deviceInfo[r.host]=response;if(response.Contains("未运行")||response.Contains("未发现 Studio One"))projects.Remove(r.host);Render();}
+            if(cmd=="probe"){
+                deviceInfo[r.host]=response;
+                // Only the second probe field describes the DAW. The song title may itself contain 未运行.
+                var daw=response.Split(" · ",3).ElementAtOrDefault(1);
+                if(daw=="未发现 Studio One" || daw?.EndsWith(" 已安装，未运行",StringComparison.Ordinal)==true)
+                    projects.Remove(r.host);
+                Render();
+            }
 
             if(cmd=="save"){
                 var saved=ReadJson(Config)??throw new IOException("没有找到保存后的配置。");
@@ -704,7 +721,7 @@ sealed partial class SettingsWindow : Window
                 "MIXED"=>$"{r.label}  ·  部分通道已静音。",
                 "READY"=>"端口已就绪，尚未确认通道状态。",
                 "UNKNOWN"=>"未收到状态反馈，请核对机架。",
-                _=>response};
+                _=>cmd=="save"?(all.Any(x=>x.enabled)?$"已保存，{all.Count(x=>x.enabled)} 条规则启用。":"已保存，当前未启用控制规则。"):response};
         }catch(Exception ex){
             if(closing)return;
             if(cmd is "mute" or "live" or "toggle" or "save")DropStates("状态未确认");

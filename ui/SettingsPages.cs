@@ -120,7 +120,7 @@ sealed partial class SettingsWindow
             all.Add(r);
         }
         if(track!=null&&project!=null){
-            r.label=string.IsNullOrWhiteSpace(track.name)?r.label:track.name[..Math.Min(track.name.Length,64)];
+            r.label=string.IsNullOrWhiteSpace(track.name)?r.label:TruncateLabel(track.name,64);
             r.track=track.index;r.trackId=track.id;r.song=project.song;
             ConfirmTarget(r);
         }
@@ -211,11 +211,17 @@ sealed partial class SettingsWindow
             AutomationProperties.SetName(group,$"设备 {HostName(host)}");
             area.Children.Add(PageBar(group));
         }
-        startupCard??=Card("开机自启动","\uE770",startupStatus,Row(startupMode,startupRole),startupHint,
-            Row(Btn("应用启动设置",()=>_=StartupSettings(true),true),Btn("重新读取",()=>_=StartupSettings(false))),
-            Note("启动设置只管理本机并默认关闭。选择「快捷键与浮窗」前需先保存有效规则；机架电脑可选「仅检查 MIDI 端口」。关闭自启不会停用 Windows MIDI 系统服务。"));
+        // The dashboard is rebuilt for edits, probes and device discovery. Read startup
+        // settings once so those operations preserve the user's pending selection.
+        if(startupCard==null){
+            startupActions=new ContentControl{Content=Row(
+                Btn("应用启动设置",()=>_=StartupSettings(true),true),
+                Btn("重新读取",()=>_=StartupSettings(false)))};
+            startupCard=Card("开机自启动","\uE770",startupStatus,Row(startupMode,startupRole),startupHint,
+                startupActions,Note("本机默认关闭自启动。选择「快捷键与浮窗」前请先保存有效规则。关闭自启动后，Windows MIDI 系统服务仍可用。"));
+            _=StartupSettings(false);
+        }
         area.Children.Add(startupCard);
-        _=StartupSettings(false);
     }
     static void ClearTrack(Rule r){
         r.song="";r.trackId="";r.tracks=[];r.group="all";
@@ -269,10 +275,10 @@ sealed partial class SettingsWindow
             content.Children.Add(Row(manual,group));
             content.Children.Add(Note("附加通道"));
             content.Children.Add(extras);
-            content.Children.Add(Btn(confirmedTargets.Contains(r)?"再次确认手动通道":"确认手动通道",()=>{
+            var confirm=Btn(confirmedTargets.Contains(r)?"再次确认手动通道":"确认手动通道",()=>{
                 ConfirmTarget(r);Mark();Render();
                 result.Text=$"已确认 {HostName(r.host)} · {Channels(r)}。可启用规则。";
-            }));
+            });confirm.IsEnabled=loadError==null;content.Children.Add(confirm);
             content.Children.Add(Note("编号对应当前远程控制分组。重排音轨或切换工程后请重新核对；手动绑定不会校验工程。"));
         }
         return PageBar(content);
@@ -427,6 +433,7 @@ sealed partial class SettingsWindow
             Note("拖动需关闭鼠标穿透。录屏隐藏取决于捕获方式，直播前请检查实际画面。")));
     }
     FrameworkElement? startupCard;
+    ContentControl? startupActions;
     void LogPage(){
         area.Children.Add(PageBar(Split(Note("日志保存在本机临时目录，仅显示最新 50 行。"),Btn("刷新日志",Render))));
         foreach(var log in new[]{"StudioMute-core.log","StudioMute-ui.log"}){

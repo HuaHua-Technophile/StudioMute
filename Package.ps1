@@ -36,14 +36,17 @@ function Write-PackageZip([string]$Root, [string[]]$Paths, [string]$Output, [swi
 
 function Get-SourceManifest {
     # Include new modules, but never local test logs, build outputs or user profiles.
-    $fixed = @('.gitignore','AGENTS.md','README.md','LICENSE','Build.ps1','Package.ps1',
+    $fixed = @('.gitignore','AGENTS.md','README.md','LICENSE','Build.ps1','Package.ps1','Publish-Build.ps1',
         'StudioMute.iss','Prepare-Midi.ps1','Windows.Devices.Midi2.LICENSE.txt',
         'core/Cargo.lock','core/Cargo.toml','core/build.rs','ui/StudioMute.Settings.csproj',
         'ui/Directory.Build.props','ui/app.manifest','assets/StudioMute.svg',
         'assets/StudioMute.ico','assets/StudioMute.png')
     $allowed = '^(core/src/[\w./-]+\.(rs|ps1)|ui/[\w./-]+\.(cs|xaml)|startup/[\w./-]+\.cs)$'
     $controlled = ((Test-Path -LiteralPath '.git') -and (Get-Command git -ErrorAction SilentlyContinue))
+    if ((Test-Path -LiteralPath '.git') -and !$controlled) { throw 'Git is required for a repository build.' }
     if ($controlled) {
+        git diff --quiet -- .
+        if ($LASTEXITCODE) { throw 'Stage all tracked edits before packaging.' }
         $files = @(git -c core.quotepath=false ls-files --cached)
         if ($LASTEXITCODE) { throw 'Cannot enumerate source repository.' }
         $extras = @(git -c core.quotepath=false ls-files --others --exclude-standard -- core/src ui startup)
@@ -61,11 +64,18 @@ function Get-SourceManifest {
     ($fixed + $modules) | Sort-Object -Unique
 }
 
+$snapshot = $null
 Push-Location $PSScriptRoot
 try {
     $sources = @(Get-SourceManifest)
+    $tree = $null
+    if (Test-Path -LiteralPath .git) {
+        $tree = git write-tree
+        if ($LASTEXITCODE) { throw 'Invalid Git index.' }
+    }
     $version = ([xml](Get-Content -LiteralPath ui/StudioMute.Settings.csproj -Raw)).Project.PropertyGroup.Version
-    if ($version -notmatch '^\d+\.\d+\.\d+$' -or
+    if (!(Select-String -LiteralPath README.md -Pattern ("^# StudioMute " + [regex]::Escape($version) + "$") -Quiet) -or
+        $version -notmatch '^\d+\.\d+\.\d+$' -or
         !(Select-String -Path core/Cargo.toml -Pattern ('^version = "' + [regex]::Escape($version) + '"$') -Quiet) -or
         !(Select-String -Path StudioMute.iss -Pattern ('^AppVersion=' + [regex]::Escape($version) + '$') -Quiet) -or
         !(Select-String -Path StudioMute.iss -Pattern ('^OutputBaseFilename=StudioMute-' + [regex]::Escape($version) + '-Setup-x64$') -Quiet)) {
@@ -74,7 +84,7 @@ try {
     $compiler = @("$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe","$env:ProgramFiles\Inno Setup 6\ISCC.exe","$([Environment]::GetFolderPath('ProgramFilesX86'))\Inno Setup 6\ISCC.exe") |
         Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
     if (!$compiler) { throw 'Inno Setup 6 missing' }
-    & ./Build.ps1 -MidiPackage $MidiPackage
+    . "$PSScriptRoot\Publish-Build.ps1"
     $payload = @(Get-Content -LiteralPath StudioMute.iss | ForEach-Object {
         if ($_ -match '^Source: "dist\\([a-zA-Z0-9_.-]+)";') { $Matches[1] }
         elseif ($_ -match '^\s*Source:') { throw "Non-explicit Inno source: $_" }
@@ -82,13 +92,58 @@ try {
     if ($payload.Count -eq 0 -or ($payload | Sort-Object -Unique).Count -ne $payload.Count) {
         throw 'Empty or duplicate installer file list.'
     }
-    $prefix = Join-Path $PSScriptRoot "release\StudioMute-$version"
-    Assert-PackagePath "$PSScriptRoot\release"
-    foreach ($suffix in 'Setup-x64.exe','Portable-x64.zip','source.zip') {
-        Assert-PackagePath "$prefix-$suffix"
+    # Build only the staged source set. Untracked or ignored project files
+    # must not silently change the binaries shipped in the installer.
+    $snapshot = Join-Path $env:TEMP ('StudioMute-snapshot-' + [guid]::NewGuid().ToString('N'))
+    [void][IO.Directory]::CreateDirectory($snapshot)
+    foreach ($name in $sources) {
+        $target = Join-Path $snapshot $name
+        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $target))
+        Assert-PackagePath $name
+        [IO.File]::Copy((Join-Path $PSScriptRoot $name),$target)
+        if ($tree) {
+            $blob = git hash-object --no-filters -- $target
+            if ($LASTEXITCODE -or $blob -ne (git rev-parse --verify "${tree}:$name")) {
+                throw "Source differs from staged Git blob: $name"
+            }
+        }
     }
-    & $compiler /Q .\StudioMute.iss
+    $cache = 'dist\Windows.Devices.Midi2.dll'
+    if (!$MidiPackage -and (Test-Path -LiteralPath $cache -PathType Leaf)) {
+        [void][IO.Directory]::CreateDirectory("$snapshot\dist")
+        Copy-Item -LiteralPath $cache -Destination "$snapshot\dist"
+    }
+    & "$snapshot\Build.ps1" -MidiPackage $MidiPackage | Where-Object { $_ -notlike 'Launch *' }
+    & $compiler /Q "$snapshot\StudioMute.iss"
     if ($LASTEXITCODE) { throw 'Installer build failed' }
-    Write-PackageZip -Root "$PSScriptRoot\dist" -Paths $payload -Output "$prefix-Portable-x64.zip" -Portable
-    Write-PackageZip -Root $PSScriptRoot -Paths $sources -Output "$prefix-source.zip"
-} finally { Pop-Location }
+    $prefix = "StudioMute-$version"
+    $out = "$snapshot\release"
+    $assets = @("$prefix-Setup-x64.exe","$prefix-Portable-x64.zip","$prefix-source.zip")
+    Write-PackageZip -Root "$snapshot\dist" -Paths $payload -Output "$out\$($assets[1])" -Portable
+    Write-PackageZip -Root $snapshot -Paths $sources -Output "$out\$($assets[2])"
+
+    $outputs = [ordered]@{}
+    foreach ($subdir in 'dist','agent') {
+        foreach ($file in Get-ChildItem -LiteralPath "$snapshot\$subdir" -File) {
+            $outputs["$PSScriptRoot\$subdir\$($file.Name)"] = $file.FullName
+        }
+    }
+    $sums = foreach ($name in $assets) {
+        $outputs["$PSScriptRoot\release\$name"] = "$out\$name"
+        (Get-FileHash -LiteralPath "$out\$name" -Algorithm SHA256).Hash.ToLowerInvariant() + '  ' + $name
+    }
+    Set-Content -LiteralPath "$out\SHA256SUMS.txt" -Value $sums -Encoding ascii
+    $outputs["$PSScriptRoot\release\SHA256SUMS.txt"] = "$out\SHA256SUMS.txt"
+    if ($tree) {
+        git diff --quiet -- .
+        if ($LASTEXITCODE -or (git write-tree) -ne $tree) { throw 'Sources changed during the build.' }
+    }
+    Publish-BuildFiles $outputs
+    Write-Output $sums
+} finally {
+    Pop-Location
+    if ($snapshot -and [IO.Path]::GetDirectoryName($snapshot) -eq [IO.Path]::TrimEndingDirectorySeparator($env:TEMP) -and
+        [IO.Path]::GetFileName($snapshot) -match '^StudioMute-snapshot-[a-f0-9]{32}$') {
+        [IO.Directory]::Delete($snapshot,$true)
+    }
+}

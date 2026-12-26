@@ -1,0 +1,69 @@
+# Caller supplies only reviewed destination paths. Keep backups until the entire
+# candidate (including its checksums) passes verification. A sibling file is
+# required for an atomic rename when TEMP and the checkout use different drives.
+function Publish-BuildFiles([System.Collections.IDictionary]$Files) {
+    $backups = Join-Path $env:TEMP ('StudioMute-backup-' + [guid]::NewGuid().ToString('N'))
+    [void][IO.Directory]::CreateDirectory($backups)
+    $changes = [Collections.Generic.List[object]]::new()
+    $applied = 0
+    $keep = $false
+    try {
+        foreach ($target in $Files.Keys) {
+            $source = $Files[$target]
+            $folder = Split-Path -Parent $target
+            foreach ($path in $folder,$target) {
+                $item = Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+                if ($item -and ($item.LinkType -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint))) {
+                    throw "Linked build output: $path"
+                }
+            }
+            [void][IO.Directory]::CreateDirectory($folder)
+            if ([IO.Directory]::Exists($target)) { throw "Expected a file: $target" }
+            $hash = (Get-FileHash -LiteralPath $source).Hash
+            $backup = $null
+            if ([IO.File]::Exists($target)) {
+                $old = (Get-FileHash -LiteralPath $target).Hash
+                if ($old -eq $hash) { continue }
+                $backup = Join-Path $backups $changes.Count.ToString()
+                [IO.File]::Copy($target,$backup)
+                if ((Get-FileHash -LiteralPath $backup).Hash -ne $old) { throw "Backup failed: $target" }
+            }
+            $pending = Join-Path $folder ([IO.Path]::GetRandomFileName())
+            [IO.File]::Copy($source,$pending)
+            $changes.Add([pscustomobject]@{Target=$target; Pending=$pending; Backup=$backup; Hash=$hash})
+            if ((Get-FileHash -LiteralPath $pending).Hash -ne $hash) { throw "Copy failed: $target" }
+        }
+        foreach ($entry in $changes) {
+            [IO.File]::Move($entry.Pending,$entry.Target,($null -ne $entry.Backup))
+            $applied++
+            if ((Get-FileHash -LiteralPath $entry.Target).Hash -ne $entry.Hash) {
+                throw "Published file mismatch: $($entry.Target)"
+            }
+        }
+    } catch {
+        for ($i=$applied-1; $i -ge 0; $i--) {
+            $entry = $changes[$i]
+            try {
+                if ($entry.Backup) {
+                    [IO.File]::Copy($entry.Backup,$entry.Pending)
+                    [IO.File]::Move($entry.Pending,$entry.Target,$true)
+                } else {
+                    [IO.File]::Delete($entry.Target)
+                }
+            } catch {
+                $keep = $true
+                Write-Warning "Rollback failed for $($entry.Target). Recovery files: $backups"
+                $changes | Select-Object Target,Backup | Export-Csv (Join-Path $backups "restore.csv") -NoTypeInformation
+            }
+        }
+        throw
+    } finally {
+        foreach ($entry in $changes) {
+            if ([IO.File]::Exists($entry.Pending)) { [IO.File]::Delete($entry.Pending) }
+        }
+        if (!$keep) {
+            foreach ($file in [IO.Directory]::GetFiles($backups)) { [IO.File]::Delete($file) }
+            [IO.Directory]::Delete($backups)
+        }
+    }
+}

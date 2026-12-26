@@ -1,7 +1,7 @@
 ﻿[Setup]
 AppId={{4C735B01-94D1-4DBD-9D7C-3E8DC9C12B4B}
 AppName=StudioMute
-AppVersion=0.6.2
+AppVersion=0.6.3
 AppPublisher=StudioMute contributors
 DefaultDirName={localappdata}\Programs\StudioMute
 DisableDirPage=yes
@@ -15,7 +15,7 @@ MinVersion=10.0.19041
 SetupIconFile=assets\StudioMute.ico
 UninstallDisplayIcon={app}\StudioMute.Settings.exe
 OutputDir=release
-OutputBaseFilename=StudioMute-0.6.2-Setup-x64
+OutputBaseFilename=StudioMute-0.6.3-Setup-x64
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
@@ -140,15 +140,14 @@ begin
   if PortableFolder then
     RaiseException('Move the portable copy and its data to a separate folder before uninstalling.');
   Helper := ExpandConstant('{app}\StudioMute.Startup.exe');
-  if FileExists(Helper) then
-  begin
-    if not Exec(Helper, 'set none serve', ExpandConstant('{app}'), SW_HIDE,
-        ewWaitUntilTerminated, Code) then
-      RaiseException('Unable to remove StudioMute startup registrations. ' + SysErrorMessage(Code));
-    Log('Remove StudioMute startup return code: ' + IntToStr(Code));
-    if Code <> 0 then
-      RaiseException('Startup cleanup was not confirmed. Disable StudioMute startup and retry uninstall.');
-  end;
+  if not FileExists(Helper) then
+    RaiseException('The StudioMute startup helper is missing. Reinstall StudioMute in this folder to repair it, then retry uninstall.');
+  if not Exec(Helper, 'set none serve', ExpandConstant('{app}'), SW_HIDE,
+      ewWaitUntilTerminated, Code) then
+    RaiseException('Unable to remove StudioMute startup registrations. ' + SysErrorMessage(Code));
+  Log('Remove StudioMute startup return code: ' + IntToStr(Code));
+  if Code <> 0 then
+    RaiseException('Startup cleanup was not confirmed. Disable StudioMute startup and retry uninstall.');
   ErrorText := VerifyStop(ExpandConstant('{app}\studiomute-core.exe'));
   if ErrorText <> '' then RaiseException(ErrorText);
 end;
