@@ -50,6 +50,9 @@ internal sealed class FrostGpu : IDisposable
         }
         """;
 
+    // Share immutable bytecode across monitor changes and window restores.
+    private static readonly Lazy<byte[]> VertexCode = new(() => Compile("Triangle", "vs_4_0"));
+    private static readonly Lazy<byte[]> PixelCode = new(() => Compile("FilterPixel", "ps_4_0"));
     private readonly ID3D11Device device;
     private readonly ID3D11DeviceContext context;
     private readonly Vector4[] parameters = new Vector4[30];
@@ -67,8 +70,8 @@ internal sealed class FrostGpu : IDisposable
         this.context = context;
         try
         {
-            vertex = device.CreateVertexShader(Compile("Triangle", "vs_4_0"));
-            pixel = device.CreatePixelShader(Compile("FilterPixel", "ps_4_0"));
+            vertex = device.CreateVertexShader(VertexCode.Value);
+            pixel = device.CreatePixelShader(PixelCode.Value);
             constants = device.CreateBuffer(new BufferDescription((uint)parameters.Length * 16, BindFlags.ConstantBuffer));
             sampler = device.CreateSamplerState(SamplerDescription.LinearClamp);
         }

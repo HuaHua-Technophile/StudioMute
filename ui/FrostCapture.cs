@@ -17,6 +17,8 @@ internal sealed class FrostCapture : IDisposable
     internal string DisplayName { get; }
     readonly IDXGIOutputDuplication duplication;
     ID3D11Texture2D? cached;
+    // Borrowed on the window thread only, valid until the next frame or disposal.
+    internal ID3D11Texture2D? CachedFrame => cached;
     bool disposed;
 
     internal FrostCapture(nint monitor)
@@ -54,6 +56,8 @@ internal sealed class FrostCapture : IDisposable
                 Context = context;
                 try
                 {
+                    using var dxgi = device.QueryInterface<IDXGIDevice1>();
+                    dxgi.SetMaximumFrameLatency(1);
                     duplication = output1.DuplicateOutput(device);
                 }
                 catch

@@ -1,6 +1,7 @@
 using Microsoft.Graphics.Canvas.Effects;
 using Microsoft.UI;
 using Microsoft.UI.Composition;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Hosting;
@@ -8,6 +9,7 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.UI.Xaml.Shapes;
 using System.Runtime.InteropServices;
+using System.Diagnostics;
 using Windows.Foundation;
 using Windows.Graphics.Imaging;
 using Windows.UI;
@@ -18,13 +20,33 @@ namespace StudioMute;
 sealed partial class SettingsWindow
 {
     readonly SwapChainPanel precisePanel=new(){Opacity=0,IsHitTestVisible=false};
-    readonly DispatcherTimer renderTimer=new(){Interval=TimeSpan.FromMilliseconds(33)};
+    readonly DispatcherTimer renderTimer=new(){Interval=TimeSpan.FromMilliseconds(16)};
     DesktopFrost? desktopRenderer;
     bool precisionRequested,precisionFailed,preciseVisible;
-    bool windowActive;
-    int recoveryAttempts;
+    bool windowActive,rendering,frameQueued,glassClosed,movePending;
+    int recoveryAttempts,requestedLevel;
+    long retryAt,fastUntil,lastFollow;
+    nuint moveTimer;
+    partial void InitializeFrostCover(Grid root);
+    partial void UpdateFrostCover(bool required, Color paper);
+
+    bool CanRender => precisionRequested && !glassClosed && !closing && !precisionFailed
+        && Environment.TickCount64 >= retryAt;
+
+    // A cold renderer needs a frame as soon as the panel has a size. Queue one
+    // draw outside layout/activation, coalescing any events in the same turn.
+    void RequestFrame(){
+        if(!CanRender || frameQueued)return;
+        fastUntil=Environment.TickCount64+160;
+        frameQueued=DispatcherQueue.TryEnqueue(DispatcherQueuePriority.High,()=>{
+            frameQueued=false;
+            RenderDesktop();
+        });
+    }
+
     void SetCadence(bool suspended){
-        var interval=TimeSpan.FromMilliseconds(suspended?250:windowActive?50:125);
+        bool warming=!preciseVisible || Environment.TickCount64<fastUntil;
+        var interval=TimeSpan.FromMilliseconds(suspended?250:warming?16:windowActive?50:125);
         if(renderTimer.Interval!=interval)renderTimer.Interval=interval;
     }
 
@@ -38,14 +60,17 @@ sealed partial class SettingsWindow
     }
 
     void RenderDesktop(){
-        if(closing||!precisionRequested||precisionFailed)return;
+        if(!CanRender || rendering)return;
+        rendering=true;
         try{
             desktopRenderer??=new DesktopFrost(precisePanel,WinRT.Interop.WindowNative.GetWindowHandle(this));
             var previous=preciseVisible;
             bool visible=desktopRenderer.Draw(personal.blur);
-            SetCadence(desktopRenderer.Suspended);
-            if(!visible&&desktopRenderer.Suspended)StopPrecision();
+            bool suspended=desktopRenderer.Suspended;
+            if(!visible&&suspended)StopPrecision();
             preciseVisible=visible;
+            SetCadence(suspended);
+            movePending=false;
             if(visible)recoveryAttempts=0;
             if(visible!=previous)ApplyMaterial();
         }catch(Exception ex){
@@ -53,23 +78,34 @@ sealed partial class SettingsWindow
             StopPrecision();
             // Desktop switches and display changes invalidate the duplication session.
             if(++recoveryAttempts<=3){
-                renderTimer.Interval=TimeSpan.FromMilliseconds(500 << (recoveryAttempts-1));
+                int delay=500 << (recoveryAttempts-1);
+                retryAt=Environment.TickCount64+delay;
+                renderTimer.Interval=TimeSpan.FromMilliseconds(delay);
             }else{
                 precisionFailed=true;
                 renderTimer.Stop();
             }
-            ApplyMaterial();
+            ScheduleGlass();
+        }finally{
+            rendering=false;
         }
     }
 
     void ConfigurePrecision(bool enabled){
-        if(precisionRequested==enabled)return;
+        bool changed=requestedLevel!=personal.blur;
+        requestedLevel=personal.blur;
+        if(precisionRequested==enabled){
+            if(enabled && changed)RequestFrame();
+            return;
+        }
         precisionRequested=enabled;
         precisionFailed=false;
         recoveryAttempts=0;
+        retryAt=0;
         if(enabled){
             SetCadence(false);
             renderTimer.Start();
+            RequestFrame();
         }
         else{
             renderTimer.Stop();
@@ -149,8 +185,13 @@ sealed partial class SettingsWindow
         menu.Resources["NavigationViewExpandedPaneBackground"]=paneTint;
         menu.Resources["NavigationViewDefaultPaneBackground"]=paneShade;
 
+        InitializeFrostCover(root);
         root.Children.Add(precisePanel);
-        Activated+=(_,args)=>windowActive=args.WindowActivationState!=WindowActivationState.Deactivated;
+        Activated+=(_,args)=>{
+            windowActive=args.WindowActivationState!=WindowActivationState.Deactivated;
+            if(windowActive)RequestFrame();
+        };
+        precisePanel.SizeChanged+=(_,_)=>RequestFrame();
         renderTimer.Tick+=(_,_)=>RenderDesktop();
         root.Children.Add(artwork);
         artwork.Children.Add(surface);
@@ -158,8 +199,9 @@ sealed partial class SettingsWindow
         root.Children.Add(tintLayer);
         root.Children.Add(menu);
         nint hwnd=WinRT.Interop.WindowNative.GetWindowHandle(this);
+        backgroundProc=HandleBackground;
         root.Loaded+=(_,_)=>{
-            attached=EnableClearFrame(hwnd) && SetWindowSubclass(hwnd,BackgroundProc,1,0);
+            attached=EnableClearFrame(hwnd) && SetWindowSubclass(hwnd,backgroundProc,1,0);
             transparencyAvailable=attached && backdropReady;
             if(attached){
                 var dc=GetDC(hwnd);
@@ -172,9 +214,11 @@ sealed partial class SettingsWindow
         };
         root.ActualThemeChanged+=(_,_)=>ScheduleGlass(true);
         Closed+=(_,_)=>{
+            glassClosed=true;
+            EndMove(hwnd);
             renderTimer.Stop();
             StopPrecision();
-            if(attached)RemoveWindowSubclass(hwnd,BackgroundProc,1);
+            if(attached)RemoveWindowSubclass(hwnd,backgroundProc,1);
             ReleaseFilter();
             surface.Children.Clear();
         };
@@ -277,6 +321,7 @@ sealed partial class SettingsWindow
         }
         int alpha=fallback?255:(int)Math.Round(Math.Clamp(personal.opacity,0,100)*2.55);
         ConfigurePrecision(!fallback && alpha<255 && personal.blur>0);
+        UpdateFrostCover(personal.blur > 0 && personal.opacity < 100, paper);
         precisePanel.Opacity=preciseVisible?1:0;
         artwork.Opacity=alpha/255d;
         root.Background=new SolidColorBrush(paper with {A=(byte)((mode=="solid"&&!preciseVisible)||fallback?alpha:0)});
@@ -374,7 +419,10 @@ sealed partial class SettingsWindow
         }
     }
     delegate nint Subclass(nint window,uint message,nint w,nint l,nuint id,nuint data);
-    static readonly Subclass BackgroundProc=HandleBackground;
+    // Retain the native delegate as long as this window is alive.
+    Subclass backgroundProc=null!;
+    [DllImport("user32.dll")]static extern nuint SetTimer(nint hwnd,nuint id,uint interval,nint callback);
+    [DllImport("user32.dll")]static extern bool KillTimer(nint hwnd,nuint id);
     [DllImport("comctl32.dll")]static extern bool SetWindowSubclass(nint window,Subclass proc,nuint id,nuint data);
     [DllImport("comctl32.dll")]static extern bool RemoveWindowSubclass(nint window,Subclass proc,nuint id);
     [DllImport("comctl32.dll")]static extern nint DefSubclassProc(nint window,uint message,nint w,nint l);
@@ -389,10 +437,76 @@ sealed partial class SettingsWindow
         GetClientRect(window,out var rect)&&FillRect(dc,ref rect,GetStockObject(4))!=0;
     // WinUI repaints the client backing store white when the light theme is
     // active. Erase only that GDI backing store, not the composition visuals.
-    static nint HandleBackground(nint window,uint message,nint w,nint l,nuint id,nuint data){
+    void EndMove(nint hwnd){
+        if(moveTimer!=0)KillTimer(hwnd,moveTimer);
+        moveTimer=0;
+        movePending=false;
+    }
+
+    void FollowWindow(bool final=false){
+        if(!CanRender)return;
+        if(rendering || !preciseVisible || desktopRenderer is not {Ready:true}){
+            RequestFrame();
+            return;
+        }
+        // WM_WINDOWPOSCHANGED arrives inside the system move loop, where the
+        // XAML dispatcher may stop ticking. Limit bursts to ~120 draws/sec.
+        long stamp=Stopwatch.GetTimestamp();
+        if(!final && Stopwatch.GetElapsedTime(lastFollow,stamp).TotalMilliseconds<8){
+            movePending=true;
+            if(moveTimer==0)RequestFrame();
+            return;
+        }
+        lastFollow=stamp;
+        rendering=true;
+        try{
+            movePending=!desktopRenderer.TryFollow(personal.blur);
+        }finally{
+            rendering=false;
+        }
+        if(movePending)RequestFrame();
+    }
+
+    nint HandleBackground(nint window,uint message,nint w,nint l,nuint id,nuint data){
         if(message==0x0014&&ClearClient(window,w))return 1; // WM_ERASEBKGND
         if(message==0x031E)EnableClearFrame(window); // WM_DWMCOMPOSITIONCHANGED
-        return DefSubclassProc(window,message,w,l);
+        // Let USER32 apply the position and WinUI process WM_MOVE / WM_SIZE
+        // before sampling the new client origin. Never mutate XAML here.
+        var result=DefSubclassProc(window,message,w,l);
+        if(glassClosed || closing)return result;
+        try{
+            switch(message){
+                case 0x0231: // WM_ENTERSIZEMOVE
+                    if(precisionRequested && moveTimer==0)
+                        moveTimer=SetTimer(window,0x534D4652,12,0);
+                    break;
+                case 0x0047: // WM_WINDOWPOSCHANGED
+                    FollowWindow();
+                    break;
+                case 0x0113 when moveTimer!=0 && (nuint)w==moveTimer: // WM_TIMER
+                    // The cursor can stop while the user still holds the title
+                    // bar. Continue sampling video behind the stationary window.
+                    if(movePending || (preciseVisible && Stopwatch.GetElapsedTime(lastFollow).TotalMilliseconds>=33))
+                        FollowWindow();
+                    break;
+                case 0x0232: // WM_EXITSIZEMOVE
+                    EndMove(window);
+                    FollowWindow(final:true);
+                    RequestFrame();
+                    break;
+                case 0x0005: // WM_SIZE, including restore and minimize
+                case 0x007E: // WM_DISPLAYCHANGE
+                case 0x02E0: // WM_DPICHANGED
+                    RequestFrame();
+                    break;
+            }
+        }catch(Exception ex){
+            // No managed exception may escape the native callback. The next
+            // dispatcher draw owns normal device-loss recovery and backoff.
+            App.Log(ex,"frost follow");
+            movePending=false;
+        }
+        return result;
     }
     [StructLayout(LayoutKind.Sequential)]
     struct BlurRegion {public uint flags;public int enable;public nint region;public int maximized;}

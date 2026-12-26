@@ -36,6 +36,7 @@ internal sealed class DesktopFrost : IDisposable
     (int width,int height,float scaleX,float scaleY) dimensions;
     (int x,int y,float sigma)? last;
     long frameDeadline;
+    long lastDesktopPoll;
     bool retryPresent;
 
     public DesktopFrost(SwapChainPanel panel, nint hwnd)
@@ -110,6 +111,36 @@ internal sealed class DesktopFrost : IDisposable
         last=null;
     }
 
+    internal bool Ready => last.HasValue && !Suspended;
+
+    // Called inside the native sizing loop. Do not read XAML layout, resize
+    // buffers or switch devices here. The normal draw path handles those cases.
+    internal bool TryFollow(int level)
+    {
+        if (!Ready || capture?.CachedFrame is not { } frame || level <= 0 ||
+            IsIconic(hwnd) || MonitorFromWindow(hwnd, 0) != display)
+            return false;
+        var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
+        var origin = new System.Drawing.Point();
+        if (!ClientToScreen(hwnd, ref origin) || !GetMonitorInfoW(display, ref info))
+            return false;
+        int x = origin.X - info.Bounds.Left;
+        int y = origin.Y - info.Bounds.Top;
+        if (x < 0 || y < 0 || dimensions.width > info.Bounds.Right - origin.X ||
+            dimensions.height > info.Bounds.Bottom - origin.Y)
+            return false;
+        if (!GetWindowDisplayAffinity(hwnd, out var affinity) || affinity != 0x11)
+            return false;
+        // Use the latest desktop texture for position-only updates. Also
+        // sample live content while USER32 owns the modal move loop.
+        bool moved = retryPresent || last != (x, y, (float)level);
+        if (Environment.TickCount64 - lastDesktopPoll >= 33)
+            RefreshFrame(x, y, level, moved);
+        else if (moved)
+            PresentFrame(frame, x, y, level);
+        return !retryPresent;
+    }
+
     internal bool Suspended { get; private set; }
     internal bool Draw(int level)
     {
@@ -132,26 +163,34 @@ internal sealed class DesktopFrost : IDisposable
         bool redraw=retryPresent || last!=(x,y,sigma);
         if(!GetWindowDisplayAffinity(hwnd,out var affinity)||affinity!=0x11)
             throw new InvalidOperationException("窗口捕获排除已失效。");
-        capture!.TryFrame(source =>
-        {
-            using var output = chain!.GetBuffer<ID3D11Texture2D>(0);
-            renderer!.Render(source, output, x, y, sigma);
-            var result = chain.Present(0, PresentFlags.DoNotWait);
-            if (result == Vortice.DXGI.ResultCode.WasStillDrawing)
-            {
-                // Keep the last visible buffer while the compositor is busy.
-                // Retry from the cached frame even when the desktop is static.
-                if (!retryPresent) frameDeadline = Environment.TickCount64 + 3000;
-                retryPresent = true;
-                return;
-            }
-            result.CheckError();
-            last = (x, y, sigma);
-            retryPresent = false;
-        }, redraw);
+        RefreshFrame(x, y, sigma, redraw);
+        return last != null;
+    }
+
+    void RefreshFrame(int x, int y, float sigma, bool redraw)
+    {
+        lastDesktopPoll = Environment.TickCount64;
+        capture!.TryFrame(source => PresentFrame(source, x, y, sigma), redraw);
         if ((last == null || retryPresent) && Environment.TickCount64 > frameDeadline)
             throw new TimeoutException("桌面采样超时。");
-        return last != null;
+    }
+
+    void PresentFrame(ID3D11Texture2D source, int x, int y, float sigma)
+    {
+        using var output = chain!.GetBuffer<ID3D11Texture2D>(0);
+        renderer!.Render(source, output, x, y, sigma);
+        var result = chain.Present(0, PresentFlags.DoNotWait);
+        if (result == Vortice.DXGI.ResultCode.WasStillDrawing)
+        {
+            // Keep the last visible buffer while the compositor is busy.
+            // Retry from the cached frame even when the desktop is static.
+            if (!retryPresent) frameDeadline = Environment.TickCount64 + 3000;
+            retryPresent = true;
+            return;
+        }
+        result.CheckError();
+        last = (x, y, sigma);
+        retryPresent = false;
     }
 
     public void Dispose()
