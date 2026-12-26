@@ -1,4 +1,4 @@
-# StudioMute 0.6.1
+# StudioMute 0.6.2
 
 Windows x64 utility for muting Studio One mixer channels from a local or remote keyboard. The WinUI 3 settings application uses a Rust background process for hotkeys, MIDI, SSH and the click-through desktop indicator. It sends control messages only. No microphone samples pass through StudioMute.
 
@@ -77,7 +77,7 @@ Windows x64 local release validation covered native loopback with an emulated su
 
 Startup is off by default and is managed per machine and Windows account. The settings app reads the actual registrations. Opening the app or saving hotkeys never opts you in.
 
-Open **常规设置** → **开机自启动**, select a method and role, and click **应用启动设置**. Use **快捷键与浮窗** on the controller after saving a binding. The optional **仅检查 MIDI 端口** login action only checks availability. No StudioMute login task is required on a DAW-only computer. Install the full settings directory there to manage startup locally. Keep the software in a stable location. Select **无** before moving or uninstalling it.
+Open **控制面板** → **开机自启动**, select a method and role, and click **应用启动设置**. Use **快捷键与浮窗** on the controller after saving a binding. The optional **仅检查 MIDI 端口** login action only checks availability. No StudioMute login task is required on a DAW-only computer. Install the full settings directory there to manage startup locally. Keep the software in a stable location. Select **无** before moving or uninstalling it.
 
 - **无** removes StudioMute login registrations without closing the current listener.
 - **注册表** uses the current account's Run key.

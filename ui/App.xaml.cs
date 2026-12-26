@@ -203,13 +203,12 @@ sealed partial class SettingsWindow : Window
     }
     string device=LocalKey;
     StackPanel footer=null!;
-    const int Desk=0,Hotkeys=1,Overlay=2,Appearance=3,General=4,Logs=5,About=6;
+    const int Desk=0,Hotkeys=1,Overlay=2,Appearance=3,Logs=4,About=5;
     static readonly (string title,string glyph,string subtitle)[] Pages=[
         ("控制面板","\uE80F","状态来自 MIDI 反馈。断线后请在机架中确认静音状态。"),
         ("全局快捷键","\uE765","为每条规则设置独立的切换和按住操作。"),
         ("状态浮窗","\uE8B9","设置浮窗在何时、何处显示。"),
         ("外观设置","\uE771","主题同步到托盘菜单，背景仅用于设置窗口。"),
-        ("常规设置","\uE713","管理登录启动及应用设置。"),
         ("运行日志","\uE9D5","查看本机界面和后台最近的运行情况。"),
         ("关于","\uE946","Studio One 混音器快捷控制工具")];
 
@@ -354,7 +353,6 @@ sealed partial class SettingsWindow : Window
             case Hotkeys:ShortcutPage();break;
             case Overlay:OverlayPage();break;
             case Appearance:AppearancePage();break;
-            case General:GeneralPage();break;
             case Logs:LogPage();break;
             case About:AboutPage();break;
         }
@@ -424,7 +422,7 @@ sealed partial class SettingsWindow : Window
     async Task StartupSettings(bool apply){
         if(startupBusy)return;
         startupBusy=true;
-        if(general!=null)general.IsHitTestVisible=false;
+        if(startupCard!=null)startupCard.IsHitTestVisible=false;
         startupMode.IsEnabled=startupRole.IsEnabled=false;
         try{
             var mode=startupMode.SelectedIndex;
@@ -450,7 +448,7 @@ sealed partial class SettingsWindow : Window
         finally{
             startupBusy=false;
             if(!closing){
-                if(general!=null)general.IsHitTestVisible=true;
+                if(startupCard!=null)startupCard.IsHitTestVisible=true;
                 startupMode.IsEnabled=true;StartupHint();
             }
         }

@@ -211,6 +211,11 @@ sealed partial class SettingsWindow
             AutomationProperties.SetName(group,$"设备 {HostName(host)}");
             area.Children.Add(PageBar(group));
         }
+        startupCard??=Card("开机自启动","\uE770",startupStatus,Row(startupMode,startupRole),startupHint,
+            Row(Btn("应用启动设置",()=>_=StartupSettings(true),true),Btn("重新读取",()=>_=StartupSettings(false))),
+            Note("启动设置只管理本机并默认关闭。选择「快捷键与浮窗」前需先保存有效规则；机架电脑可选「仅检查 MIDI 端口」。关闭自启不会停用 Windows MIDI 系统服务。"));
+        area.Children.Add(startupCard);
+        _=StartupSettings(false);
     }
     static void ClearTrack(Rule r){
         r.song="";r.trackId="";r.tracks=[];r.group="all";
@@ -421,17 +426,7 @@ sealed partial class SettingsWindow
             Check("尝试从录屏和直播中隐藏",r.excludeCapture,v=>{r.excludeCapture=v;Mark();}),
             Note("拖动需关闭鼠标穿透。录屏隐藏取决于捕获方式，直播前请检查实际画面。")));
     }
-    StackPanel? general;
-    void GeneralPage(){
-        general??=Col(
-            Card("界面外观","\uE790",
-                Split(Note("切换主题与背景，调整透明度和磨砂效果。"),Btn("设置外观",GoAppearance))),
-            Card("开机自启动","\uE770",startupStatus,Row(startupMode,startupRole),startupHint,
-                Row(Btn("应用启动设置",()=>_=StartupSettings(true),true),Btn("重新读取",()=>_=StartupSettings(false)))),
-            Card("双电脑配置","\uE977",Note("控制电脑选择「快捷键与浮窗」，需先保存规则。机架电脑无需启动本软件即可使用已配置的端口。"),
-                Note("启动设置仅管理本机，默认关闭。关闭自启不会停用 Windows MIDI 系统服务。")));
-        area.Children.Add(general);_=StartupSettings(false);
-    }
+    FrameworkElement? startupCard;
     void LogPage(){
         area.Children.Add(PageBar(Split(Note("日志保存在本机临时目录，仅显示最新 50 行。"),Btn("刷新日志",Render))));
         foreach(var log in new[]{"StudioMute-core.log","StudioMute-ui.log"}){
