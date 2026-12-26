@@ -123,6 +123,8 @@ internal sealed class FrostGpu : IDisposable
         if (layer != null && layer.Width >= width && layer.Height >= height)
             return layer;
         // Bucket dimensions to avoid creating textures on every resize tick.
+        width = Math.Max(width, layer?.Width ?? 0);
+        height = Math.Max(height, layer?.Height ?? 0);
         var next = new Layer(device, (width + 63) & ~63, (height + 63) & ~63);
         layer?.Dispose();
         return layer = next;
@@ -152,20 +154,22 @@ internal sealed class FrostGpu : IDisposable
 
     private void Pass(Layer source, int width, int height, ID3D11RenderTargetView target,
         int targetWidth, int targetHeight, float step, float x = 0, float y = 0,
-        float dx = 0, float dy = 0, int count = 0, float center = 1)
+        float dx = 0, float dy = 0, int count = 0, float center = 1, int vx = 0, int vy = 0)
     {
-        parameters[0] = new Vector4(x, y, step, center);
+        // SV_Position includes the viewport offset. Only the final pass is offset.
+        parameters[0] = new Vector4(x - vx * step, y - vy * step, step, center);
         parameters[1] = new Vector4(1f / source.Width, 1f / source.Height, width - .5f, height - .5f);
         parameters[2] = new Vector4(dx, dy, count, 0);
         context.UpdateSubresource<Vector4>(parameters, constants);
         context.OMSetRenderTargets(target);
-        context.RSSetViewport(0, 0, targetWidth, targetHeight);
+        context.RSSetViewport(vx, vy, targetWidth, targetHeight);
         context.PSSetShaderResource(0, source.Input);
         context.Draw(3, 0);
         context.PSUnsetShaderResource(0);
     }
 
-    public void Render(ID3D11Texture2D source, ID3D11Texture2D output, int x, int y, float sigma)
+    public void Render(ID3D11Texture2D source, ID3D11Texture2D output, int x, int y, float sigma,
+        System.Drawing.Rectangle? region = null)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         if (!float.IsFinite(sigma) || sigma < 0 || sigma > 60)
@@ -173,7 +177,11 @@ internal sealed class FrostGpu : IDisposable
         var src = source.Description;
         var dst = output.Description;
         int sw = (int)src.Width, sh = (int)src.Height;
-        int ow = (int)dst.Width, oh = (int)dst.Height;
+        var area = region ?? new System.Drawing.Rectangle(0, 0, (int)dst.Width, (int)dst.Height);
+        int ow = area.Width, oh = area.Height;
+        if (area.X < 0 || area.Y < 0 || ow < 1 || oh < 1 ||
+            area.X + (long)ow > dst.Width || area.Y + (long)oh > dst.Height)
+            throw new ArgumentOutOfRangeException(nameof(region));
         if (src.Format != Format.B8G8R8A8_UNorm || dst.Format != Format.B8G8R8A8_UNorm ||
             src.SampleDescription.Count != 1 || dst.SampleDescription.Count != 1)
             throw new ArgumentException("Expected single-sample BGRA8 UNorm textures.");
@@ -189,7 +197,7 @@ internal sealed class FrostGpu : IDisposable
         var bounds = new Box(left, top, 0, right, bottom, 1);
         if (sigma == 0 && x == left && y == top && right - left == ow && bottom - top == oh)
         {
-            context.CopySubresourceRegion(output, 0, 0, 0, 0, source, 0, bounds);
+            context.CopySubresourceRegion(output, 0, (uint)area.X, (uint)area.Y, 0, source, 0, bounds);
             return;
         }
         int width = right - left, height = bottom - top;
@@ -205,7 +213,7 @@ internal sealed class FrostGpu : IDisposable
         {
             if (sigma == 0)
             {
-                Pass(current, width, height, target, ow, oh, 1, x - left, y - top);
+                Pass(current, width, height, target, ow, oh, 1, x - left, y - top, vx: area.X, vy: area.Y);
                 return;
             }
 
@@ -225,11 +233,12 @@ internal sealed class FrostGpu : IDisposable
             var horizontal = Reserve(ref scratch, width, height);
             Pass(current, width, height, horizontal.Target, width, height, 1, 0, 0, 1, 0, count, center);
             if (scale == 1)
-                Pass(horizontal, width, height, target, ow, oh, 1, x - left, y - top, 0, 1, count, center);
+                Pass(horizontal, width, height, target, ow, oh, 1, x - left, y - top, 0, 1, count, center, area.X, area.Y);
             else
             {
                 Pass(horizontal, width, height, current.Target, width, height, 1, 0, 0, 0, 1, count, center);
-                Pass(current, width, height, target, ow, oh, 1f / scale, (x - left) / (float)scale, (y - top) / (float)scale);
+                Pass(current, width, height, target, ow, oh, 1f / scale, (x - left) / (float)scale, (y - top) / (float)scale,
+                    vx: area.X, vy: area.Y);
             }
         }
         finally

@@ -33,19 +33,34 @@ internal static class Program
         desc.BindFlags=BindFlags.None;
         desc.CPUAccessFlags=CpuAccessFlags.Read;
         using var copy=device.CreateTexture2D(desc);
+        int[] ReadRow()
+        {
+            context.CopyResource(copy,output);
+            var mapping=context.Map(copy,0,MapMode.Read,Vortice.Direct3D11.MapFlags.None);
+            var row=new int[w];
+            try{
+                var start=mapping.DataPointer+(int)mapping.RowPitch*(h/2);
+                for(int i=0;i<w;i++)row[i]=Marshal.ReadByte(start,i*4+2);
+            }finally{context.Unmap(copy,0);}
+            return row;
+        }
         for(int attempt=0;attempt<300;attempt++){
             if(capture.TryFrame(frame=>{
                 bool verified=false;
                 foreach(var s in args[4].Split(',')){
                     var sigma=float.Parse(s,System.Globalization.CultureInfo.InvariantCulture);
                     renderer.Render(frame,output,x-info.bounds.l,y-info.bounds.t,sigma);
-                    context.CopyResource(copy,output);
-                    var mapping=context.Map(copy,0,MapMode.Read,Vortice.Direct3D11.MapFlags.None);
-                    var row=new int[w];
-                    try{
-                        var start=mapping.DataPointer+(int)mapping.RowPitch*(h/2);
-                        for(int i=0;i<w;i++)row[i]=Marshal.ReadByte(start,i*4+2);
-                    }finally{context.Unmap(copy,0);}
+                    var row=ReadRow();
+                    // A monitor slice must sample the correct source and leave
+                    // both neighboring regions untouched, even at odd offsets.
+                    var tile=new System.Drawing.Rectangle(107,91,367,320);
+                    renderer.Render(frame,output,x-info.bounds.l+323,y-info.bounds.t+tile.Y,sigma,tile);
+                    var partial=ReadRow();
+                    for(int i=0;i<w;i++){
+                        int expected=row[i>=tile.Left && i<tile.Right ? i+216 : i];
+                        if(Math.Abs(expected-partial[i])>1)
+                            throw new InvalidOperationException($"Viewport mismatch at {i}, sigma={sigma}.");
+                    }
                     if(!verified){
                         bool high=args[4].StartsWith("0,10,",StringComparison.Ordinal);
                         for(int i=0;i<w;i++){

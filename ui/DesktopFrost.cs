@@ -4,6 +4,7 @@ using Microsoft.UI.Xaml.Controls;
 using Vortice.Direct3D11;
 using Vortice.DXGI;
 using WinRT;
+using Rectangle = System.Drawing.Rectangle;
 
 namespace StudioMute;
 
@@ -24,6 +25,18 @@ internal sealed class DesktopFrost : IDisposable
     [DllImport("user32")] static extern bool GetWindowDisplayAffinity(nint hwnd, out uint affinity);
     [DllImport("user32")] static extern bool IsIconic(nint hwnd);
     [DllImport("user32")] static extern bool IsWindowVisible(nint hwnd);
+    delegate bool EnumMonitor(nint monitor, nint dc, nint rect, nint data);
+    [DllImport("user32")] static extern bool EnumDisplayMonitors(nint dc, ref Rect clip, EnumMonitor callback, nint data);
+
+    sealed class Neighbor : IDisposable
+    {
+        public Rectangle Bounds;
+        public FrostCapture? Capture;
+        public long RetryAt;
+        public void Dispose() => Capture?.Dispose();
+    }
+    readonly Dictionary<nint, Neighbor> neighbors = new();
+    Rectangle desktop;
 
     readonly SwapChainPanel panel;
     readonly nint hwnd;
@@ -74,6 +87,8 @@ internal sealed class DesktopFrost : IDisposable
         {
             chain?.Dispose();
             chain = null;
+            foreach (var n in neighbors.Values) n.Dispose();
+            neighbors.Clear();
             renderer?.Dispose();
             renderer = null;
             capture?.Dispose();
@@ -118,7 +133,7 @@ internal sealed class DesktopFrost : IDisposable
     internal bool TryFollow(int level)
     {
         if (!Ready || capture?.CachedFrame is not { } frame || level <= 0 ||
-            IsIconic(hwnd) || MonitorFromWindow(hwnd, 0) != display)
+            IsIconic(hwnd))
             return false;
         var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
         var origin = new System.Drawing.Point();
@@ -126,8 +141,7 @@ internal sealed class DesktopFrost : IDisposable
             return false;
         int x = origin.X - info.Bounds.Left;
         int y = origin.Y - info.Bounds.Top;
-        if (x < 0 || y < 0 || dimensions.width > info.Bounds.Right - origin.X ||
-            dimensions.height > info.Bounds.Bottom - origin.Y)
+        if (!desktop.IntersectsWith(new Rectangle(origin.X, origin.Y, dimensions.width, dimensions.height)))
             return false;
         if (!GetWindowDisplayAffinity(hwnd, out var affinity) || affinity != 0x11)
             return false;
@@ -138,7 +152,9 @@ internal sealed class DesktopFrost : IDisposable
             RefreshFrame(x, y, level, moved);
         else if (moved)
             PresentFrame(frame, x, y, level);
-        return !retryPresent;
+        // Let the dispatcher open/close adjacent outputs outside the native hook.
+        return !retryPresent && desktop.Contains(new Rectangle(origin.X, origin.Y, dimensions.width, dimensions.height))
+            && neighbors.Count == 0;
     }
 
     internal bool Suspended { get; private set; }
@@ -154,8 +170,33 @@ internal sealed class DesktopFrost : IDisposable
         var monitor=MonitorFromWindow(hwnd,0);
         var info=new MonitorInfo{Size=Marshal.SizeOf<MonitorInfo>()};
         if(monitor==0||!GetMonitorInfoW(monitor,ref info))return false;
+        var window = new Rectangle(origin.X, origin.Y, width, height);
+        // Keep the existing swap chain when crossing the majority-area threshold.
+        // Promote a warm adjacent output only once the old one is out of view.
+        if (monitor != display && neighbors.TryGetValue(monitor, out var next) &&
+            next.Capture?.CachedFrame != null)
+        {
+            var old = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
+            if (GetMonitorInfoW(display, ref old) && Rectangle.FromLTRB(old.Bounds.Left,
+                old.Bounds.Top, old.Bounds.Right, old.Bounds.Bottom).IntersectsWith(window))
+            {
+                monitor = display;
+                info = old;
+            }
+            else
+            {
+                neighbors.Remove(monitor);
+                capture!.TransferOwnershipTo(next.Capture);
+                capture.Dispose();
+                capture = next.Capture;
+                display = monitor;
+                last = null;
+                frameDeadline = Environment.TickCount64 + 3000;
+            }
+        }
         int x=origin.X-info.Bounds.Left,y=origin.Y-info.Bounds.Top;
-        if(x<0||y<0||width>info.Bounds.Right-origin.X||height>info.Bounds.Bottom-origin.Y)return false;
+        desktop = Rectangle.FromLTRB(info.Bounds.Left, info.Bounds.Top, info.Bounds.Right, info.Bounds.Bottom);
+        if (!desktop.IntersectsWith(window)) return false;
         Suspended=false;
         if(display!=monitor)Connect(monitor);
         Resize(width,height,sx,sy);
@@ -163,13 +204,64 @@ internal sealed class DesktopFrost : IDisposable
         bool redraw=retryPresent || last!=(x,y,sigma);
         if(!GetWindowDisplayAffinity(hwnd,out var affinity)||affinity!=0x11)
             throw new InvalidOperationException("窗口捕获排除已失效。");
+        redraw |= UpdateNeighbors(window);
         RefreshFrame(x, y, sigma, redraw);
         return last != null;
+    }
+
+    bool UpdateNeighbors(Rectangle window)
+    {
+        if (desktop.Contains(window) && neighbors.Count == 0) return false;
+        var visible = new List<nint>();
+        if (!desktop.Contains(window))
+        {
+            var clip = new Rect { Left=window.Left, Top=window.Top, Right=window.Right, Bottom=window.Bottom };
+            EnumDisplayMonitors(0, ref clip, (id, _, _, _) => {
+                if (id != display) visible.Add(id);
+                return true;
+            }, 0);
+        }
+        bool changed = false;
+        foreach (var id in neighbors.Keys.ToArray())
+        {
+            if (visible.Contains(id)) continue;
+            neighbors[id].Dispose();
+            neighbors.Remove(id);
+            changed = true;
+        }
+        foreach (var id in visible)
+        {
+            var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
+            if (!GetMonitorInfoW(id, ref info)) continue;
+            var b = info.Bounds;
+            if (!neighbors.TryGetValue(id, out var n)) neighbors[id] = n = new Neighbor();
+            var bounds = Rectangle.FromLTRB(b.Left, b.Top, b.Right, b.Bottom);
+            changed |= n.Bounds != bounds;
+            n.Bounds = bounds;
+            if (n.Capture != null || Environment.TickCount64 < n.RetryAt) continue;
+            try { n.Capture = new FrostCapture(id, capture!); }
+            catch (Exception ex) { Defer(n, ex); }
+        }
+        return changed;
+    }
+
+    static void Defer(Neighbor n, Exception ex)
+    {
+        n.Dispose();
+        n.Capture = null;
+        n.RetryAt = Environment.TickCount64 + 30000;
+        App.Log(ex, "adjacent display frost");
     }
 
     void RefreshFrame(int x, int y, float sigma, bool redraw)
     {
         lastDesktopPoll = Environment.TickCount64;
+        foreach (var n in neighbors.Values)
+        {
+            if (n.Capture == null) continue;
+            try { redraw |= n.Capture.TryFrame(static _ => { }); }
+            catch (Exception ex) { Defer(n, ex); redraw = true; }
+        }
         capture!.TryFrame(source => PresentFrame(source, x, y, sigma), redraw);
         if ((last == null || retryPresent) && Environment.TickCount64 > frameDeadline)
             throw new TimeoutException("桌面采样超时。");
@@ -179,6 +271,18 @@ internal sealed class DesktopFrost : IDisposable
     {
         using var output = chain!.GetBuffer<ID3D11Texture2D>(0);
         renderer!.Render(source, output, x, y, sigma);
+        // The base pass clamps off-screen pixels. Replace visible slices on
+        // adjacent outputs without reading back desktop pixels to the CPU.
+        var window = new Rectangle(desktop.Left + x, desktop.Top + y, dimensions.width, dimensions.height);
+        foreach (var n in neighbors.Values)
+        {
+            if (n.Capture?.CachedFrame is not { } frame) continue;
+            var area = Rectangle.Intersect(window, n.Bounds);
+            if (area.Width <= 0 || area.Height <= 0) continue;
+            int u = area.X - n.Bounds.X, v = area.Y - n.Bounds.Y;
+            area.Offset(-window.X, -window.Y);
+            renderer.Render(frame, output, u, v, sigma, area);
+        }
         var result = chain.Present(0, PresentFlags.DoNotWait);
         if (result == Vortice.DXGI.ResultCode.WasStillDrawing)
         {

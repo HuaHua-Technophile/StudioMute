@@ -21,7 +21,15 @@ internal sealed class FrostCapture : IDisposable
     internal ID3D11Texture2D? CachedFrame => cached;
     bool disposed;
 
-    internal FrostCapture(nint monitor)
+    bool borrowedDevice;
+    internal void TransferOwnershipTo(FrostCapture next)
+    {
+        if (disposed || borrowedDevice || next.disposed || !next.borrowedDevice || next.Device != Device)
+            throw new InvalidOperationException("Invalid capture device handoff.");
+        borrowedDevice = true;
+        next.borrowedDevice = false;
+    }
+    internal FrostCapture(nint monitor, FrostCapture? owner = null)
     {
         if (monitor == 0) throw new ArgumentException("Missing monitor.", nameof(monitor));
 
@@ -50,6 +58,15 @@ internal sealed class FrostCapture : IDisposable
                 AdapterName = adapter.Description1.Description;
                 DisplayName = description.DeviceName;
                 using var output1 = output.QueryInterface<IDXGIOutput1>();
+                if (owner != null)
+                {
+                    // DuplicateOutput verifies the device belongs to this adapter.
+                    borrowedDevice = true;
+                    Device = owner.Device;
+                    Context = owner.Context;
+                    duplication = output1.DuplicateOutput(Device);
+                    return;
+                }
                 D3D11.D3D11CreateDevice(adapter, DriverType.Unknown, DeviceCreationFlags.BgraSupport,
                     new[] { FeatureLevel.Level_11_0 }, out ID3D11Device device, out ID3D11DeviceContext context).CheckError();
                 Device = device;
@@ -117,6 +134,7 @@ internal sealed class FrostCapture : IDisposable
         disposed = true;
         duplication.Dispose();
         cached?.Dispose();
+        if (borrowedDevice) return;
         Context.ClearState();
         Context.Dispose();
         Device.Dispose();
