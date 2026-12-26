@@ -1,4 +1,4 @@
-<p align="center"><img src="assets/StudioMute.png" width="120" alt="StudioMute"></p>
+<p align="center"><img src="https://cdn.jsdelivr.net/gh/HuaHua-Technophile/StudioMute@main/assets/StudioMute.png" width="120" alt="StudioMute"></p>
 
 <h1 align="center"><a name="studiomute-062"></a>🎚️ StudioMute 0.6.2</h1>
 
