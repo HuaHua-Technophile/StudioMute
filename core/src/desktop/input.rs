@@ -247,12 +247,20 @@ impl Keys {
             .filter(|k| k.registered)
             .cloned()
     }
+    pub(super) fn needs_sampling(&self) -> bool {
+        self.0.iter().any(|k| !k.registered)
+    }
     pub(super) fn sample(&mut self, mut apply: impl FnMut(Binding)) {
+        let mut suppress = None;
         for k in self.0.iter_mut().filter(|b| !b.registered) {
             let pressed = down(k.key);
             let rising = pressed && !k.pressed;
             k.pressed = pressed;
-            if rising && modifiers() == k.mods && k.held() {
+            if rising
+                && modifiers() == k.mods
+                && k.held()
+                && !*suppress.get_or_insert_with(recording)
+            {
                 apply(k.clone());
             }
         }

@@ -406,7 +406,7 @@ pub fn resident_pid() -> Option<u32> {
 }
 pub fn resident(c: &Config) -> Option<u32> {
     let old = read_config().ok()?;
-    if !old.bindings().iter().any(|r| r.enabled && r.same_target(c)) {
+    if !old.bindings_ref().any(|r| r.enabled && r.same_target(c)) {
         return None;
     }
     resident_pid()
@@ -417,7 +417,7 @@ pub fn notify(c: &Config, _s: &str) {
         return;
     }
     if let Ok(old) = read_config() {
-        for (i, r) in old.bindings().iter().enumerate() {
+        for (i, r) in old.bindings_ref().enumerate() {
             if r.enabled && r.same_target(c) {
                 unsafe {
                     PostMessageW(h, CHANGE, 0, i as isize);
@@ -706,6 +706,64 @@ impl Worker {
 fn active_rules(c: Option<&Config>) -> Vec<Config> {
     c.map(Config::bindings).unwrap_or_default()
 }
+const FAST_MS: u32 = 16;
+const MAINTENANCE_MS: u32 = 250;
+fn requires_timer(demo: bool, rules: &[Config]) -> bool {
+    demo || rules.iter().any(|c| c.enabled)
+}
+fn delay_ms(until: Instant, now: Instant) -> u32 {
+    until
+        .saturating_duration_since(now)
+        .as_nanos()
+        .div_ceil(1_000_000)
+        .clamp(FAST_MS as u128, MAINTENANCE_MS as u128) as u32
+}
+
+// Registered keys arrive through WM_HOTKEY. Only mouse/scoped bindings
+// require continuous input sampling. Bound slower maintenance by the next
+// feedback poll so quiet periods don't lengthen the 900 ms polling interval.
+fn timer_ms(sample: bool, animating: bool, workers: &[Option<Worker>], now: Instant) -> u32 {
+    if sample || animating {
+        return FAST_MS;
+    }
+    let mut ms = MAINTENANCE_MS;
+    for worker in workers.iter().flatten() {
+        if worker.busy.is_some() {
+            if !worker.timed_out || worker.holding || worker.pending.is_some() {
+                return FAST_MS;
+            }
+        } else {
+            ms = ms.min(delay_ms(worker.poll, now));
+        }
+    }
+    ms
+}
+#[test]
+fn idle_disabled_and_active_cadence() {
+    let disabled = Config {
+        enabled: false,
+        ..Config::default()
+    };
+    assert!(!requires_timer(false, &[]));
+    assert!(!requires_timer(false, std::slice::from_ref(&disabled)));
+    assert!(requires_timer(true, &[disabled]));
+    let now = Instant::now();
+    assert_eq!(delay_ms(now, now), FAST_MS);
+    assert_eq!(delay_ms(now + Duration::from_micros(42_001), now), 43);
+    let (tx, _) = mpsc::channel();
+    let mut w = Worker::new(0, Config::default(), tx, Arc::new(AtomicBool::new(false)));
+    w.poll = now + Duration::from_millis(900);
+    let mut workers = [Some(w)];
+    assert_eq!(timer_ms(false, false, &workers, now), 250);
+    assert_eq!(timer_ms(true, false, &workers, now), 16);
+    assert_eq!(timer_ms(false, true, &workers, now), 16);
+    assert_eq!(
+        timer_ms(false, false, &workers, now + Duration::from_millis(750)),
+        150
+    );
+    workers[0].as_mut().unwrap().busy = Some(now);
+    assert_eq!(timer_ms(false, false, &workers, now), 16);
+}
 #[test]
 fn idle_tray_has_no_implicit_mixer_binding() {
     let rules = active_rules(None);
@@ -743,7 +801,10 @@ pub fn serve(c: Option<Config>, demo: bool) -> Answer {
             ipc::listen(c)?;
         }
         let h = make_window(&class)?;
-        if SetTimer(h, 1, if rules.is_empty() { 500 } else { 16 }, None) == 0 {
+        let sample = keys.needs_sampling();
+        let timed = requires_timer(demo, &rules);
+        let mut cadence = FAST_MS;
+        if timed && SetTimer(h, 1, cadence, None) == 0 {
             DestroyWindow(h);
             return Err("启动浮窗计时器失败".into());
         }
@@ -775,13 +836,22 @@ pub fn serve(c: Option<Config>, demo: bool) -> Answer {
                 QUIT if msg.hwnd == h => {
                     quit.store(true, Ordering::Release);
                     closing.get_or_insert(now);
+                    if !workers.iter().flatten().any(|w| w.holding) {
+                        break;
+                    }
                 }
                 WM_HOTKEY if msg.hwnd.is_null() && closing.is_none() => {
                     if !recording()
                         && let Some(key) = keys.hotkey(msg.wParam)
                         && let Some(worker) = workers[key.rule].as_mut()
                     {
-                        worker.queue(key)
+                        let i = key.rule;
+                        worker.queue(key);
+                        if worker.tick(now) {
+                            let rule = &rules[i];
+                            cache_state(rule, "UNKNOWN");
+                            view.update(i, rule, "UNKNOWN", false, now);
+                        }
                     }
                 }
                 CHANGE if !demo => {
@@ -793,16 +863,12 @@ pub fn serve(c: Option<Config>, demo: bool) -> Answer {
                 }
                 DRAG => view.moved(msg.hwnd, &mut rules),
                 REFLOW => view.invalidate(),
-                WM_TIMER => {
+                WM_TIMER if msg.hwnd == h && msg.wParam == 1 => {
                     if demo && started.elapsed() > Duration::from_secs(5) {
                         break;
                     }
-                    if closing.is_none() {
-                        let suppress = recording();
+                    if sample && closing.is_none() {
                         keys.sample(|b| {
-                            if suppress {
-                                return;
-                            }
                             if let Some(worker) = workers[b.rule].as_mut() {
                                 worker.queue(b)
                             }
@@ -857,6 +923,25 @@ pub fn serve(c: Option<Config>, demo: bool) -> Answer {
                 _ => {
                     TranslateMessage(&msg);
                     DispatchMessageW(&msg);
+                    continue;
+                }
+            }
+            if timed {
+                let next = timer_ms(
+                    sample,
+                    demo || closing.is_some() || view.needs_frame(now),
+                    &workers,
+                    now,
+                )
+                .min(delay_ms(view.next_check(), now));
+                // Resetting an unchanged timer on every message could starve
+                // it under sustained input. Let the original deadline stand.
+                if cadence != next {
+                    if SetTimer(h, 1, next, None) == 0 {
+                        failure = Some("无法更新浮窗计时器".into());
+                        break;
+                    }
+                    cadence = next;
                 }
             }
         }

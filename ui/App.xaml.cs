@@ -96,6 +96,9 @@ sealed partial class SettingsWindow : Window
     readonly Dictionary<string,string> deviceInfo=new(StringComparer.OrdinalIgnoreCase);
     readonly Dictionary<string,Snapshot> projects=new(StringComparer.OrdinalIgnoreCase);
     readonly DispatcherTimer poll=new(){Interval=TimeSpan.FromSeconds(2)};
+    readonly StateReader stateReader=new();
+    bool pollReady;
+    [DllImport("user32.dll",EntryPoint="IsIconic")] static extern bool WindowMinimized(nint window);
     string[] screens=[],aliases=[],nearby=[],states=[];
     string? loadError;
     int selected,page,epoch;
@@ -227,7 +230,15 @@ sealed partial class SettingsWindow : Window
             e.Cancel=true;
             if(!confirming&&!busy) _=ConfirmClose();
         };
-        poll.Tick+=async (_,_)=>await RefreshStates();
+        poll.Tick+=async (_,_)=>{
+            if(!closing&&stateReader.PollDue&&Visible&&!WindowMinimized(WinRT.Interop.WindowNative.GetWindowHandle(this)))
+                await RefreshStates(false);
+        };
+        VisibilityChanged+=(sender,e)=>{
+            if(closing||!pollReady)return;
+            UpdatePolling();
+            if(e.Visible&&poll.IsEnabled)_=RefreshStates(false);
+        };
         var launch=EnsureListener();
         nav.Loaded+=async (_,_)=>{
             if(started)return;started=true;
@@ -236,9 +247,15 @@ sealed partial class SettingsWindow : Window
             if(closing)return;
             await RefreshStates();
             _=InspectLocal();
-            if(!closing)poll.Start();
+            pollReady=true;
+            UpdatePolling();
         };
-        Closed+=(_,_)=>{FlushAppearance();closing=true;poll.Stop();};
+        Closed+=(_,_)=>{FlushAppearance();closing=true;poll.Stop();stateReader.Dispose();};
+    }
+    void UpdatePolling(){
+        bool active=pollReady&&!closing&&Visible&&configVersion!=null&&!dirty&&loadError==null;
+        if(active&&!poll.IsEnabled)poll.Start();
+        else if(!active&&poll.IsEnabled)poll.Stop();
     }
     [DllImport("user32.dll",CharSet=CharSet.Unicode)]
     static extern bool SetPropW(nint h,string name,nint value);
@@ -329,6 +346,7 @@ sealed partial class SettingsWindow : Window
     }
     void RefreshBadges(){foreach(var update in refreshers)update();}
     void UpdateRuleActions(){
+        UpdatePolling();
         bool first=page==Desk&&configVersion==null&&!dirty&&loadError==null;
         save.Content=first?"设置音轨":dirty?"保存更改":"重新应用";
         save.IsEnabled=loadError==null&&(dirty||first||configVersion!=null);
@@ -455,7 +473,7 @@ sealed partial class SettingsWindow : Window
         }
     }
 
-    static async Task<JsonElement> Call(string cmd,Rule cfg,string? revision=null)
+    async Task<JsonElement> Call(string cmd,Rule cfg,string? revision=null)
     {
         var exe=Path.Combine(AppContext.BaseDirectory,"studiomute-core.exe");
         if(!File.Exists(exe))throw new FileNotFoundException("设置目录中找不到 studiomute-core.exe。");
@@ -487,6 +505,10 @@ sealed partial class SettingsWindow : Window
             using var doc=JsonDocument.Parse(stdout);
             var root=doc.RootElement;
             if(!root.GetProperty("ok").GetBoolean())throw new Exception(root.TryGetProperty("error",out var er)?er.ToString():root.GetProperty("result").ToString());
+            if(cmd is "ensure" or "states" or "save"){
+                try{stateReader.Observe(root);}
+                catch(Exception ex){App.TraceEvent("state reader",ex.GetType().Name);}
+            }
             if(cmd!="states")App.TraceEvent(cmd,$"ok elapsed_ms={elapsed.ElapsedMilliseconds}");
             return root.GetProperty("result").Clone();
         }catch(OperationCanceledException){
@@ -531,8 +553,11 @@ sealed partial class SettingsWindow : Window
     }
     Border Badge(int index){
         var tag=Tag("");
+        string? last=null;
         refreshers.Add(()=>{
             var status=!all[index].enabled?"DISABLED":dirty||index>=states.Length?"UNKNOWN":states[index];
+            if(status==last)return;
+            last=status;
             ((TextBlock)tag.Child).Text=status switch{"MUTED"=>"●  已静音","LIVE"=>"●  已开启","DISABLED"=>"已停用","MIXED"=>"◐  部分静音",_=>"○  未确认"};
             tag.Background=new SolidColorBrush(status switch{
                 "MUTED"=>Windows.UI.Color.FromArgb(63,234,65,88),
@@ -686,26 +711,33 @@ sealed partial class SettingsWindow : Window
         }catch(Exception ex){if(!closing)result.Text=ex.Message;}
         finally{End();}
     }
-    async Task RefreshStates(){
+    async Task<string[]> ResolveStates()=> (await Call("states",ActiveRule)).Deserialize<string[]>()??[];
+    async Task RefreshStates(bool explicitRequest=true){
         if(collecting||busy||closing||dirty||loadError!=null)return;
         if(configVersion==null)return;
         var rev=epoch;collecting=true;
+        var previous=states;
+        bool checkingConfig=false;
         try {
-            SyncPositions();
-            var currentStates=(await Call("states",ActiveRule)).Deserialize<string[]>()??[];
+            var currentStates=await stateReader.ReadAsync(ResolveStates,explicitRequest);
             if(closing||rev!=epoch)return;
+            checkingConfig=true;
             SyncPositions();
-            states=currentStates.Length==all.Count?currentStates:[];
-            resident.Text=states.Length==0?"后台待命":$"后台已连接   ·   {all.Count(r=>r.enabled)} 条启用";
+            checkingConfig=false;
+            var next=currentStates.Length==all.Count?currentStates:[];
+            if(!states.AsSpan().SequenceEqual(next))states=next;
+            var message=states.Length==0?"后台待命":$"后台已连接   ·   {all.Count(r=>r.enabled)} 条启用";
+            if(resident.Text!=message)resident.Text=message;
         }
         catch(Exception ex){if(!closing&&rev==epoch){
-            states=[];resident.Text="后台未连接";
-            if(page is Desk or Hotkeys or Overlay &&
+            if(states.Length!=0)states=[];
+            if(resident.Text!="后台未连接")resident.Text="后台未连接";
+            if(checkingConfig && page is Desk or Hotkeys or Overlay &&
                ex is IOException or JsonException or FormatException or UnauthorizedAccessException)
                 result.Text="配置发生变化，控制已暂停。请重新打开设置。"+ex.Message;
         }}
         finally{
-            if(!closing&&rev==epoch)RefreshBadges();
+            if(!closing&&rev==epoch&&previous!=states)RefreshBadges();
             collecting=false;
         }
     }
@@ -721,7 +753,7 @@ sealed partial class SettingsWindow : Window
                 if(loadError!=null||dirty||configVersion==null||!File.Exists(Config))throw new Exception("请先保存并启用，再控制通道。");
                 if(!r.enabled)throw new Exception("此规则已停用。");
                 SyncPositions();
-                var before=(await Call("states",r)).Deserialize<string[]>();
+                var before=await stateReader.ReadAsync(ResolveStates,true);
                 if(closing)return;
                 if(before==null||before.Length!=all.Count||before[all.IndexOf(r)]=="DISABLED")
                     throw new InvalidOperationException("后台规则与界面不一致，请重新保存并启用。");

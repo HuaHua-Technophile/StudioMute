@@ -95,6 +95,9 @@ impl Default for Config {
     }
 }
 impl Config {
+    fn bindings_ref(&self) -> impl Iterator<Item = &Self> {
+        std::iter::once(self).chain(&self.rules)
+    }
     fn bindings(&self) -> Vec<Self> {
         let mut first = self.clone();
         let rest = std::mem::take(&mut first.rules);
@@ -114,8 +117,8 @@ impl Config {
             return Err("最多 32 条规则，不能嵌套".into());
         }
         let mut ids = std::collections::HashSet::new();
-        for c in self.bindings() {
-            if !ids.insert(c.id.clone()) {
+        for c in self.bindings_ref() {
+            if !ids.insert(&c.id) {
                 return Err("重复的规则标识".into());
             }
             c.validate_target()?;
@@ -357,10 +360,12 @@ fn interactive_title() -> Result<String, String> {
     ipc::remote_title()
 }
 
-fn reply(r: Result<Value, String>) {
+fn reply(r: Result<Value, String>, report_resident: bool) {
     println!(
         "{}",
         match r {
+            Ok(v) if report_resident =>
+                json!({"ok":true,"result":v,"residentPid":desktop::resident_pid()}),
             Ok(v) => json!({"ok":true,"result":v}),
             Err(e) => json!({"ok":false,"result":e}),
         }
@@ -501,13 +506,13 @@ fn main() {
             Err(_) => 20,
         };
         diagnostic(&format!("provision {:?}", result));
-        reply(result.map(Value::String));
+        reply(result.map(Value::String), false);
         std::process::exit(code);
     }
     if cmd == "agent" {
         let mut input = io::stdin().lock();
         while let Ok(Some(line)) = frame(&mut input) {
-            reply(agent(&line))
+            reply(agent(&line), false)
         }
     } else if matches!(cmd.as_str(), "serve" | "idle" | "demo") {
         diagnostic(&format!("{cmd} start"));
@@ -523,7 +528,7 @@ fn main() {
     } else {
         let result = run(&cmd);
         let failed = result.is_err();
-        reply(result);
+        reply(result, matches!(cmd.as_str(), "ensure" | "save" | "states"));
         remote::disconnect();
         if failed && matches!(cmd.as_str(), "stop" | "ensure") {
             std::process::exit(1)

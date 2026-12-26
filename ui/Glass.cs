@@ -80,6 +80,16 @@ sealed partial class SettingsWindow
         if(!CanRender || rendering)return;
         rendering=true;
         try{
+            // WM_SIZE resumes the timer. Minimized windows must not recreate
+            // and immediately dispose a swap-chain wrapper every 250 ms.
+            if(attached && WindowMinimized(WinRT.Interop.WindowNative.GetWindowHandle(this))){
+                renderTimer.Stop();
+                bool showing=preciseVisible;
+                StopPrecision();
+                if(showing)ApplyMaterial();
+                return;
+            }
+            if(!renderTimer.IsEnabled)renderTimer.Start();
             desktopRenderer??=new DesktopFrost(precisePanel,WinRT.Interop.WindowNative.GetWindowHandle(this));
             var previous=preciseVisible;
             bool visible=desktopRenderer.Draw(personal.blur);
@@ -206,7 +216,11 @@ sealed partial class SettingsWindow
         root.Children.Add(precisePanel);
         Activated+=(_,args)=>{
             windowActive=args.WindowActivationState!=WindowActivationState.Deactivated;
-            if(windowActive){RecoverPrecision();RequestFrame();}
+            if(windowActive&&!glassClosed&&!closing){
+                if(wasHigh!=contrast.HighContrast||wasEffects!=windowsUi.AdvancedEffectsEnabled)
+                    ScheduleGlass(true);
+                RecoverPrecision();RequestFrame();
+            }
         };
         precisePanel.SizeChanged+=(_,_)=>RequestFrame();
         renderTimer.Tick+=(_,_)=>RenderDesktop();
@@ -225,9 +239,6 @@ sealed partial class SettingsWindow
                 if(dc!=0)try{ClearClient(hwnd,dc);}finally{ReleaseDC(hwnd,dc);}
             }
             ScheduleGlass(true);
-            poll.Tick+=(_,_)=>{
-                if(!closing&&(wasHigh!=contrast.HighContrast||wasEffects!=windowsUi.AdvancedEffectsEnabled))ScheduleGlass(true);
-            };
         };
         root.ActualThemeChanged+=(_,_)=>ScheduleGlass(true);
         Closed+=(_,_)=>{
@@ -493,6 +504,12 @@ sealed partial class SettingsWindow
         if(glassClosed || closing)return result;
         try{
             switch(message){
+                // AccessibilitySettings.HighContrastChanged requires CoreWindow.
+                // Desktop windows receive system changes through their HWND.
+                case 0x001A: // WM_SETTINGCHANGE
+                case 0x031A: // WM_THEMECHANGED
+                    ScheduleGlass(true);
+                    break;
                 case 0x0231: // WM_ENTERSIZEMOVE
                     if(precisionRequested && moveTimer==0)
                         moveTimer=SetTimer(window,0x534D4652,12,0);

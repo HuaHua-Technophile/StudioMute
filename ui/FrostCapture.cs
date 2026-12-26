@@ -2,6 +2,9 @@ using Vortice.Direct3D;
 using Vortice.Direct3D11;
 using Vortice.DXGI;
 using DxgiResult = Vortice.DXGI.ResultCode;
+using Rectangle = System.Drawing.Rectangle;
+using Vortice.Mathematics;
+using Vortice;
 
 namespace StudioMute;
 
@@ -17,8 +20,15 @@ internal sealed class FrostCapture : IDisposable
     internal string DisplayName { get; }
     readonly IDXGIOutputDuplication duplication;
     ID3D11Texture2D? cached;
+    uint cachedWidth, cachedHeight;
+    // Bound metadata handling on the UI thread. Large or incomplete lists
+    // revert to CopyResource, just like the first frame.
+    const int MaxRegions = 64;
+    readonly RawRect[] dirty = new RawRect[MaxRegions];
+    readonly OutduplMoveRect[] moved = new OutduplMoveRect[MaxRegions];
     // Borrowed on the window thread only, valid until the next frame or disposal.
     internal ID3D11Texture2D? CachedFrame => cached;
+    internal ID3D11ShaderResourceView? CachedInput { get; private set; }
     bool disposed;
 
     bool borrowedDevice;
@@ -93,6 +103,16 @@ internal sealed class FrostCapture : IDisposable
     // lost must propagate so the caller can dispose the entire session and retry.
     internal bool TryFrame(Action<ID3D11Texture2D> consume, bool redraw = false)
     {
+        redraw |= Poll(null);
+        if (!redraw || cached == null) return false;
+        consume(cached);
+        return true;
+    }
+
+    // Always update the entire cache, even outside this window: the next
+    // WM_MOVE may sample different pixels without another desktop present.
+    internal bool Poll(Rectangle? interest)
+    {
         ObjectDisposedException.ThrowIf(disposed, this);
         var result = duplication.AcquireNextFrame(0, out var info, out var resource);
         if (result != DxgiResult.WaitTimeout)
@@ -107,15 +127,21 @@ internal sealed class FrostCapture : IDisposable
                     var source = frame.Description;
                     if (cached == null)
                     {
+                        cachedWidth = source.Width;
+                        cachedHeight = source.Height;
                         cached = Device.CreateTexture2D(new Texture2DDescription(
-                            Format.B8G8R8A8_UNorm, source.Width, source.Height, 1, 1, BindFlags.None));
+                            Format.B8G8R8A8_UNorm, source.Width, source.Height, 1, 1, BindFlags.ShaderResource));
+                        CachedInput = Device.CreateShaderResourceView(cached);
                     }
-                    else if (cached.Description.Width != source.Width || cached.Description.Height != source.Height)
+                    else if (cachedWidth != source.Width || cachedHeight != source.Height)
                     {
                         throw new InvalidOperationException("Desktop dimensions changed.");
                     }
+                    else if (info.TotalMetadataBufferSize != 0 &&
+                             UpdateRegions(frame, info.TotalMetadataBufferSize, interest, out bool changed))
+                        return changed;
                     Context.CopyResource(cached, frame);
-                    redraw = true;
+                    return true;
                 }
             }
             finally
@@ -123,8 +149,44 @@ internal sealed class FrostCapture : IDisposable
                 duplication.ReleaseFrame().CheckError();
             }
         }
-        if (!redraw || cached == null) return false;
-        consume(cached);
+        return false;
+    }
+
+    unsafe bool UpdateRegions(ID3D11Texture2D frame, uint bytes, Rectangle? interest, out bool changed)
+    {
+        changed = false;
+        uint rectBytes = (uint)sizeof(RawRect), moveBytes = (uint)sizeof(OutduplMoveRect);
+        if (bytes > MaxRegions * moveBytes ||
+            duplication.GetFrameMoveRects(MaxRegions * moveBytes, moved, out uint m).Failure ||
+            duplication.GetFrameDirtyRects(MaxRegions * rectBytes, dirty, out uint d).Failure ||
+            m > MaxRegions * moveBytes || d > MaxRegions * rectBytes ||
+            m + d != bytes || m % moveBytes != 0 || d % rectBytes != 0)
+            return false;
+        int moveCount = (int)(m / moveBytes), count = moveCount + (int)(d / rectBytes);
+        if (count == 0 || count > MaxRegions) return false;
+        long pixels = 0;
+        for (int i = 0; i < count; i++)
+        {
+            var r = i < moveCount ? moved[i].DestinationRect : dirty[i - moveCount];
+            if (r.Left < 0 || r.Top < 0 || r.Right > cachedWidth || r.Bottom > cachedHeight ||
+                r.Right <= r.Left || r.Bottom <= r.Top) return false;
+            pixels += (long)(r.Right - r.Left) * (r.Bottom - r.Top);
+            changed |= interest == null || interest.Value.IntersectsWith(
+                Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom));
+        }
+        if (pixels * 2 >= (long)cachedWidth * cachedHeight)
+        {
+            Context.CopyResource(cached!, frame);
+            return true;
+        }
+        // The acquired texture is already the final desktop image, so a
+        // moved destination can be copied directly, without an overlap hazard.
+        for (int i = 0; i < count; i++)
+        {
+            var r = i < moveCount ? moved[i].DestinationRect : dirty[i - moveCount];
+            Context.CopySubresourceRegion(cached!, 0, (uint)r.Left, (uint)r.Top, 0,
+                frame, 0, new Box(r.Left, r.Top, 0, r.Right, r.Bottom, 1));
+        }
         return true;
     }
 
@@ -133,6 +195,7 @@ internal sealed class FrostCapture : IDisposable
         if (disposed) return;
         disposed = true;
         duplication.Dispose();
+        CachedInput?.Dispose();
         cached?.Dispose();
         if (borrowedDevice) return;
         Context.ClearState();

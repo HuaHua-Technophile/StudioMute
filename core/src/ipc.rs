@@ -25,6 +25,17 @@ pub(crate) fn peer(pid: u32) -> Result<bool, String> {
     same_user_image(pid, "studiomute-core.exe")
 }
 pub(crate) fn same_user_image(pid: u32, name_expected: &str) -> Result<bool, String> {
+    let exe = user_image(pid)?;
+    if !image_is(&exe, name_expected) {
+        return Err("未知通信端".into());
+    }
+    Ok(exe.parent() == std::env::current_exe().map_err(err)?.parent())
+}
+fn image_is(exe: &std::path::Path, name: &str) -> bool {
+    exe.file_name()
+        .is_some_and(|n| n.eq_ignore_ascii_case(name))
+}
+fn user_image(pid: u32) -> Result<PathBuf, String> {
     use windows_sys::Win32::{Security::*, System::Threading::*};
     struct Owned(HANDLE);
     impl Drop for Owned {
@@ -80,15 +91,47 @@ pub(crate) fn same_user_image(pid: u32, name_expected: &str) -> Result<bool, Str
         if QueryFullProcessImageNameW(h.0, 0, name.as_mut_ptr(), &mut size) == 0 {
             return Err("无法识别进程".into());
         }
-        let exe = PathBuf::from(String::from_utf16_lossy(&name[..size as usize]));
-        if !exe
-            .file_name()
-            .is_some_and(|n| n.eq_ignore_ascii_case(name_expected))
-        {
-            return Err("未知通信端".into());
-        }
-        Ok(exe.parent() == std::env::current_exe().map_err(err)?.parent())
+        Ok(PathBuf::from(String::from_utf16_lossy(
+            &name[..size as usize],
+        )))
     }
+}
+fn same_session(pid: u32) -> bool {
+    let (mut client, mut host) = (0, 0);
+    unsafe {
+        ProcessIdToSessionId(pid, &mut client) != 0
+            && ProcessIdToSessionId(std::process::id(), &mut host) != 0
+            && host == client
+    }
+}
+fn allowed_client(exe: &std::path::Path, host: &std::path::Path, op: &str, local: bool) -> bool {
+    exe.parent() == host.parent()
+        && (image_is(exe, "studiomute-core.exe")
+            || (local && op == "states" && image_is(exe, "StudioMute.Settings.exe")))
+}
+#[test]
+fn settings_can_only_poll_the_same_install_and_session() {
+    use std::path::Path;
+    let host = Path::new(r"C:\App\studiomute-core.exe");
+    let settings = Path::new(r"C:\App\StudioMute.Settings.exe");
+    assert!(allowed_client(settings, host, "states", true));
+    assert!(!allowed_client(settings, host, "states", false));
+    for op in ["title", "mute", "toggle", "live", "status", "unknown"] {
+        assert!(!allowed_client(settings, host, op, true));
+    }
+    assert!(allowed_client(host, host, "title", false));
+    assert!(!allowed_client(
+        Path::new(r"C:\Other\StudioMute.Settings.exe"),
+        host,
+        "states",
+        true
+    ));
+    assert!(!allowed_client(
+        Path::new(r"C:\App\Other.exe"),
+        host,
+        "states",
+        true
+    ));
 }
 // Peek before reading so a stalled client cannot hold the only listener forever.
 fn readable(f: &File, limit: Duration) -> Result<usize, String> {
@@ -248,19 +291,43 @@ pub fn remote_title() -> Answer {
     }
 }
 fn same_bindings(c: &Config, disk: &Config) -> bool {
-    let a = c.bindings();
-    let b = disk.bindings();
-    a.len() == b.len()
-        && a.iter()
-            .zip(&b)
-            .all(|(x, y)| x.enabled == y.enabled && target(x) == target(y))
+    c.rules.len() == disk.rules.len()
+        && c.bindings_ref()
+            .zip(disk.bindings_ref())
+            .all(|(x, y)| x.enabled == y.enabled && x.id == y.id && x.same_target(y))
+}
+#[test]
+fn state_polling_checks_disk_identity_without_cloning_bindings() {
+    let c = Config {
+        rules: vec![Config {
+            id: "two".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut disk = c.clone();
+    disk.x = 100;
+    disk.host = c.host.to_ascii_uppercase();
+    assert!(same_bindings(&c, &disk));
+    disk.id = "replacement".into();
+    assert!(!same_bindings(&c, &disk));
+    disk = c.clone();
+    disk.rules[0].enabled = !disk.rules[0].enabled;
+    assert!(!same_bindings(&c, &disk));
+    disk.rules.clear();
+    assert!(!same_bindings(&c, &disk));
 }
 fn serve_one(f: &mut File, c: Option<&Config>) -> Answer {
     let mut client = 0;
     if unsafe { GetNamedPipeClientProcessId(f.as_raw_handle(), &mut client) } == 0 {
         return Err("缺少客户端进程".into());
     }
-    let same_image = peer(client)?;
+    let image = user_image(client)?;
+    let host = std::env::current_exe().map_err(err)?;
+    let local = image_is(&image, "StudioMute.Settings.exe") && same_session(client);
+    if !allowed_client(&image, &host, "states", local) {
+        return Err("客户端与后台不是同一安装或会话".into());
+    }
     let n = readable(f, Duration::from_millis(500))?;
     if n > FRAME {
         return Err("无效请求".into());
@@ -269,8 +336,8 @@ fn serve_one(f: &mut File, c: Option<&Config>) -> Answer {
     f.read_exact(&mut buf).map_err(err)?;
     let v = packet(&buf)?;
     let op = v["op"].as_str().ok_or("无效请求")?;
-    if !same_image {
-        return Err("客户端与后台不是同一安装".into());
+    if !allowed_client(&image, &host, op, local) {
+        return Err("设置窗口仅可查询后台状态".into());
     }
     if op == "title" {
         return midi::studio().map(|s| s.1);
@@ -287,21 +354,19 @@ fn serve_one(f: &mut File, c: Option<&Config>) -> Answer {
     }
     match op {
         "states" => {
-            return Ok(
-                json!(c.bindings().iter().map(cached_state).collect::<Vec<_>>()).to_string(),
-            );
+            return serde_json::to_string(&c.bindings_ref().map(cached_state).collect::<Vec<_>>())
+                .map_err(err);
         }
         "status" | "toggle" | "mute" | "live" => {}
         _ => return Err("无效指令".into()),
     }
     let item = c
-        .bindings()
-        .into_iter()
+        .bindings_ref()
         .find(|r| r.enabled && matches_target(r, &v["target"]))
         .ok_or("目标已变化，请保存配置后再操作")?;
-    let r = action(&item, op);
+    let r = action(item, op);
     if op != "status" {
-        desktop::notify(&item, r.as_deref().unwrap_or("UNKNOWN"));
+        desktop::notify(item, r.as_deref().unwrap_or("UNKNOWN"));
     }
     r
 }

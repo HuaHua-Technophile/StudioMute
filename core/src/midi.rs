@@ -15,37 +15,60 @@ use windows_sys::Win32::Media::Audio::*;
 const A: &str = "StudioMute A";
 const B: &str = "StudioMute B";
 type Answer = Result<String, String>;
-fn scan(name: &str) -> Result<Option<(u32, u32)>, ()> {
-    let matches = |v: [u16; 32]| {
-        String::from_utf16_lossy(&v[..v.iter().position(|n| *n == 0).unwrap_or(32)]) == name
-    };
-    unsafe {
-        let mut ins = (0..midiInGetNumDevs()).filter(|i| {
-            let mut caps = MIDIINCAPSW::default();
-            midiInGetDevCapsW(*i as usize, &mut caps, size_of::<MIDIINCAPSW>() as _) == 0
-                && matches(caps.szPname)
-        });
-        let mut outs = (0..midiOutGetNumDevs()).filter(|i| {
-            let mut caps = MIDIOUTCAPSW::default();
-            midiOutGetDevCapsW(*i as usize, &mut caps, size_of::<MIDIOUTCAPSW>() as _) == 0
-                && matches(caps.szPname)
-        });
-        match (ins.next(), outs.next()) {
-            (None, None) => Ok(None),
-            (Some(i), Some(o)) if ins.next().is_none() && outs.next().is_none() => Ok(Some((i, o))),
+type Pair = ((u32, u32), (u32, u32));
+#[derive(Default)]
+struct Direction {
+    a: Option<u32>,
+    b: Option<u32>,
+}
+impl Direction {
+    fn add(&mut self, id: u32, name: [u16; 32]) -> Result<(), ()> {
+        let actual = &name[..name.iter().position(|&ch| ch == 0).unwrap_or(name.len())];
+        let slot = if actual.iter().copied().eq(A.encode_utf16()) {
+            &mut self.a
+        } else if actual.iter().copied().eq(B.encode_utf16()) {
+            &mut self.b
+        } else {
+            return Ok(());
+        };
+        if slot.replace(id).is_some() {
+            Err(())
+        } else {
+            Ok(())
+        }
+    }
+    fn pair(self, out: Self) -> Result<Option<Pair>, ()> {
+        match (self.a, out.a, self.b, out.b) {
+            (None, None, None, None) => Ok(None),
+            (Some(i), Some(o), Some(j), Some(p)) => Ok(Some(((i, o), (j, p)))),
             _ => Err(()),
         }
     }
 }
-fn ports(name: &str) -> Option<(u32, u32)> {
-    scan(name).ok().flatten()
+
+// Use one enumeration of each direction per check. Never retain device
+// indices across checks: a hot-plug may have changed their meaning.
+fn scan() -> Result<Option<Pair>, ()> {
+    let mut ins = Direction::default();
+    let mut outs = Direction::default();
+    unsafe {
+        for i in 0..midiInGetNumDevs() {
+            let mut caps = MIDIINCAPSW::default();
+            if midiInGetDevCapsW(i as usize, &mut caps, size_of::<MIDIINCAPSW>() as _) == 0 {
+                ins.add(i, caps.szPname)?;
+            }
+        }
+        for i in 0..midiOutGetNumDevs() {
+            let mut caps = MIDIOUTCAPSW::default();
+            if midiOutGetDevCapsW(i as usize, &mut caps, size_of::<MIDIOUTCAPSW>() as _) == 0 {
+                outs.add(i, caps.szPname)?;
+            }
+        }
+    }
+    ins.pair(outs)
 }
 fn ready() -> bool {
-    ports(A).is_some() && ports(B).is_some()
-}
-fn name_collision() -> bool {
-    let pair = (scan(A), scan(B));
-    !matches!(pair, (Ok(None), Ok(None)) | (Ok(Some(_)), Ok(Some(_))))
+    matches!(scan(), Ok(Some(_)))
 }
 pub fn setup() -> Answer {
     if ready() {
@@ -133,7 +156,7 @@ unsafe extern "system" fn on_midi(_: HMIDIIN, msg: u32, _: usize, data: usize, _
 }
 struct Input {
     handle: usize,
-    ports: ((u32, u32), (u32, u32)),
+    ports: Pair,
     owner: (u32, String),
 }
 impl Drop for Input {
@@ -173,6 +196,16 @@ fn needs_send(action: &str, old: u64) -> Result<bool, String> {
         _ => Err("无效 MIDI 操作".into()),
     }
 }
+// Process32NextW supplies a fixed, NUL-terminated UTF-16 file name.
+// Reject other executables without allocating a String per process.
+fn is_studio_exe(name: &[u16]) -> bool {
+    const EXE: &[u8] = b"Studio One.exe";
+    name.get(EXE.len()) == Some(&0)
+        && name
+            .iter()
+            .zip(EXE)
+            .all(|(&ch, expected)| ch <= 127 && (ch as u8).eq_ignore_ascii_case(expected))
+}
 // CLI agents over SSH run in a different Windows session. A process ID is
 // always required; the song title is additionally checked when accessible.
 pub(crate) fn studio() -> Result<(u32, String), String> {
@@ -208,14 +241,7 @@ pub(crate) fn studio() -> Result<(u32, String), String> {
         let mut valid = Process32FirstW(snap, &mut entry);
         let mut ids = Vec::new();
         while valid != 0 {
-            let len = entry
-                .szExeFile
-                .iter()
-                .position(|&n| n == 0)
-                .unwrap_or(entry.szExeFile.len());
-            if String::from_utf16_lossy(&entry.szExeFile[..len])
-                .eq_ignore_ascii_case("Studio One.exe")
-            {
+            if is_studio_exe(&entry.szExeFile) {
                 ids.push(entry.th32ProcessID)
             }
             valid = Process32NextW(snap, &mut entry);
@@ -253,7 +279,7 @@ pub fn control(track: u8, action: &str) -> Answer {
         *input = None;
         return Err("机架已切换，状态已清除，请重新确认通道".into());
     }
-    let Some(pair @ ((i, o), _)) = ports(A).zip(ports(B)) else {
+    let Ok(Some(pair @ ((i, o), _))) = scan() else {
         *input = None;
         return Err("StudioMute A/B 端口不完整，请重新建立原生 MIDI 端口".into());
     };
@@ -318,6 +344,47 @@ pub fn control(track: u8, action: &str) -> Answer {
 mod tests {
     use super::*;
     #[test]
+    fn exact_process_name_without_allocating() {
+        for (n, expected) in [
+            ("studio ONE.EXE\0after", true),
+            ("Studio One.exe2\0", false),
+            ("Studio One\0", false),
+            ("Studio One.exe", false),
+            ("œtudio One.exe\0", false),
+        ] {
+            assert_eq!(
+                is_studio_exe(&n.encode_utf16().collect::<Vec<_>>()),
+                expected
+            );
+        }
+    }
+    #[test]
+    fn single_pass_pair_requires_unique_complete_directions() {
+        fn name(text: &str) -> [u16; 32] {
+            let mut result = [0; 32];
+            for (slot, ch) in result.iter_mut().zip(text.encode_utf16()) {
+                *slot = ch;
+            }
+            result
+        }
+        let mut input = Direction::default();
+        input.add(0, name("StudioMute A (2)")).unwrap();
+        assert_eq!(input.pair(Direction::default()), Ok(None));
+        let mut input = Direction::default();
+        input.add(3, name(B)).unwrap();
+        assert_eq!(input.pair(Direction::default()), Err(()));
+        let mut output = Direction::default();
+        output.add(0, name(A)).unwrap();
+        assert_eq!(output.add(5, name(A)), Err(()));
+        let mut input = Direction::default();
+        let mut output = Direction::default();
+        input.add(5, name(B)).unwrap();
+        input.add(3, name(A)).unwrap();
+        output.add(9, name(A)).unwrap();
+        output.add(2, name(B)).unwrap();
+        assert_eq!(input.pair(output), Ok(Some(((3, 9), (5, 2)))));
+    }
+    #[test]
     fn match_feedback() {
         assert_eq!(decode(0x7f1190), Some((1, 1)));
         assert_eq!(decode(0x001790), Some((7, 0)));
@@ -351,7 +418,7 @@ mod integration {
     fn native_round_trip() {
         studio().expect("run only with Studio One closed");
         assert_eq!(setup().unwrap(), "READY");
-        let (i, o) = ports(B).unwrap();
+        let (_, (i, o)) = scan().unwrap().unwrap();
         unsafe {
             let mut h = null_mut();
             check(midiInOpen(

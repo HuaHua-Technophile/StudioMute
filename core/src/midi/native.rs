@@ -156,7 +156,7 @@ pub(super) fn provision() -> Result<()> {
         let already_saved = saved(&manager)?;
         let a_active = exists(&manager, 13, ID_A)?;
         let b_active = exists(&manager, 14, ID_B)?;
-        if a_active != b_active || a_active != super::ready() || super::name_collision() {
+        if a_active != b_active || super::scan().map(|pair| pair.is_some()) != Ok(a_active) {
             return Err(
                 "检测到 MIDI 端口名称冲突或单侧连接；未修改配置，请检查端口或重启后再试。".into(),
             );

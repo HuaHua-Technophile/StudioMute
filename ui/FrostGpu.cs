@@ -23,6 +23,7 @@ internal sealed class FrostGpu : IDisposable
             float4 bounds;  // inverse backing texture dimensions, last active pixel center
             float4 kernel;  // unit direction xy, number of pairs
             float4 taps[27];
+            float4 inputOrigin; // top-left of the active crop in the desktop cache
         };
 
         float4 Triangle(uint id : SV_VertexID) : SV_Position
@@ -34,7 +35,7 @@ internal sealed class FrostGpu : IDisposable
         float3 Fetch(float2 pos)
         {
             float2 xy = clamp(pos, float2(0.5, 0.5), bounds.zw);
-            return image.SampleLevel(linearClamp, xy * bounds.xy, 0).rgb;
+            return image.SampleLevel(linearClamp, (xy + inputOrigin.xy) * bounds.xy, 0).rgb;
         }
 
         float4 FilterPixel(float4 pixel : SV_Position) : SV_Target
@@ -55,8 +56,10 @@ internal sealed class FrostGpu : IDisposable
     private static readonly Lazy<byte[]> PixelCode = new(() => Compile("FilterPixel", "ps_4_0"));
     private readonly ID3D11Device device;
     private readonly ID3D11DeviceContext context;
-    private readonly Vector4[] parameters = new Vector4[30];
-    private readonly Layer?[] pyramid = new Layer?[3];
+    private readonly Vector4[] parameters = new Vector4[31];
+    private readonly Layer?[] pyramid = new Layer?[2];
+    private float previousSigma = float.NaN;
+    private (int pairs, float center) previousKernel;
     private Layer? scratch;
     private ID3D11VertexShader vertex = null!;
     private ID3D11PixelShader pixel = null!;
@@ -82,6 +85,9 @@ internal sealed class FrostGpu : IDisposable
         }
     }
 
+    private readonly record struct InputView(ID3D11ShaderResourceView Input, int Width, int Height,
+        int Left = 0, int Top = 0);
+
     private sealed class Layer : IDisposable
     {
         public readonly ID3D11Texture2D Texture;
@@ -89,6 +95,7 @@ internal sealed class FrostGpu : IDisposable
         public readonly ID3D11RenderTargetView Target;
         public readonly int Width;
         public readonly int Height;
+        public InputView View => new(Input, Width, Height);
 
         public Layer(ID3D11Device device, int width, int height)
         {
@@ -132,6 +139,9 @@ internal sealed class FrostGpu : IDisposable
 
     private (int pairs, float center) PrepareKernel(float sigma)
     {
+        // Only the first three constants and the final origin are changed by
+        // each pass; taps remain valid while dragging at the same setting.
+        if (previousSigma == sigma) return previousKernel;
         int radius = (int)Math.Ceiling(3 * sigma);
         int count = (radius + 1) / 2;
         double factor = -0.5 / (sigma * (double)sigma);
@@ -149,10 +159,11 @@ internal sealed class FrostGpu : IDisposable
         }
         for (int i = 0; i < count; i++)
             parameters[i + 3].Y /= (float)total;
-        return (count, (float)(1 / total));
+        previousSigma = sigma;
+        return previousKernel = (count, (float)(1 / total));
     }
 
-    private void Pass(Layer source, int width, int height, ID3D11RenderTargetView target,
+    private void Pass(InputView source, int width, int height, ID3D11RenderTargetView target,
         int targetWidth, int targetHeight, float step, float x = 0, float y = 0,
         float dx = 0, float dy = 0, int count = 0, float center = 1, int vx = 0, int vy = 0)
     {
@@ -160,6 +171,7 @@ internal sealed class FrostGpu : IDisposable
         parameters[0] = new Vector4(x - vx * step, y - vy * step, step, center);
         parameters[1] = new Vector4(1f / source.Width, 1f / source.Height, width - .5f, height - .5f);
         parameters[2] = new Vector4(dx, dy, count, 0);
+        parameters[30] = new Vector4(source.Left, source.Top, 0, 0);
         context.UpdateSubresource<Vector4>(parameters, constants);
         context.OMSetRenderTargets(target);
         context.RSSetViewport(vx, vy, targetWidth, targetHeight);
@@ -169,7 +181,7 @@ internal sealed class FrostGpu : IDisposable
     }
 
     public void Render(ID3D11Texture2D source, ID3D11Texture2D output, int x, int y, float sigma,
-        System.Drawing.Rectangle? region = null)
+        System.Drawing.Rectangle? region = null, ID3D11ShaderResourceView? cachedInput = null)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         if (!float.IsFinite(sigma) || sigma < 0 || sigma > 60)
@@ -201,8 +213,11 @@ internal sealed class FrostGpu : IDisposable
             return;
         }
         int width = right - left, height = bottom - top;
-        var current = Reserve(ref pyramid[0], width, height);
-        context.CopySubresourceRegion(current.Texture, 0, 0, 0, 0, source, 0, bounds);
+        // Clamp in crop coordinates, then address the cached desktop directly.
+        // The lab supplies only a texture; the production path reuses its SRV.
+        using var temporary = cachedInput == null ? device.CreateShaderResourceView(source) : null;
+        var current = new InputView(cachedInput ?? temporary!, sw, sh, left, top);
+        Layer? reduced = null;
         using var target = device.CreateRenderTargetView(output);
         context.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
         context.VSSetShader(vertex);
@@ -220,9 +235,9 @@ internal sealed class FrostGpu : IDisposable
             for (int level = 1; (1 << level) <= scale; level++)
             {
                 int reducedWidth = (width + 1) / 2, reducedHeight = (height + 1) / 2;
-                var reduced = Reserve(ref pyramid[level], reducedWidth, reducedHeight);
+                reduced = Reserve(ref pyramid[level - 1], reducedWidth, reducedHeight);
                 Pass(current, width, height, reduced.Target, reducedWidth, reducedHeight, 2);
-                current = reduced;
+                current = reduced.View;
                 width = reducedWidth;
                 height = reducedHeight;
             }
@@ -233,10 +248,10 @@ internal sealed class FrostGpu : IDisposable
             var horizontal = Reserve(ref scratch, width, height);
             Pass(current, width, height, horizontal.Target, width, height, 1, 0, 0, 1, 0, count, center);
             if (scale == 1)
-                Pass(horizontal, width, height, target, ow, oh, 1, x - left, y - top, 0, 1, count, center, area.X, area.Y);
+                Pass(horizontal.View, width, height, target, ow, oh, 1, x - left, y - top, 0, 1, count, center, area.X, area.Y);
             else
             {
-                Pass(horizontal, width, height, current.Target, width, height, 1, 0, 0, 0, 1, count, center);
+                Pass(horizontal.View, width, height, reduced!.Target, width, height, 1, 0, 0, 0, 1, count, center);
                 Pass(current, width, height, target, ow, oh, 1f / scale, (x - left) / (float)scale, (y - top) / (float)scale,
                     vx: area.X, vy: area.Y);
             }

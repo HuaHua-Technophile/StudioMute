@@ -256,13 +256,21 @@ internal sealed class DesktopFrost : IDisposable
     void RefreshFrame(int x, int y, float sigma, bool redraw)
     {
         lastDesktopPoll = Environment.TickCount64;
+        // Include the blur kernel, prefilter and alignment of the sample grid.
+        // Move and resize still force a render from the latest full-size cache.
+        int halo = (int)Math.Ceiling(3 * sigma) + 12;
+        var interest = new Rectangle(x, y, dimensions.width, dimensions.height);
+        interest.Inflate(halo, halo);
         foreach (var n in neighbors.Values)
         {
             if (n.Capture == null) continue;
-            try { redraw |= n.Capture.TryFrame(static _ => { }); }
+            var adjacent = interest;
+            adjacent.Offset(desktop.Left - n.Bounds.Left, desktop.Top - n.Bounds.Top);
+            try { redraw |= n.Capture.Poll(adjacent); }
             catch (Exception ex) { Defer(n, ex); redraw = true; }
         }
-        capture!.TryFrame(source => PresentFrame(source, x, y, sigma), redraw);
+        redraw |= capture!.Poll(interest);
+        if (redraw && capture.CachedFrame is { } source) PresentFrame(source, x, y, sigma);
         if ((last == null || retryPresent) && Environment.TickCount64 > frameDeadline)
             throw new TimeoutException("桌面采样超时。");
     }
@@ -270,7 +278,7 @@ internal sealed class DesktopFrost : IDisposable
     void PresentFrame(ID3D11Texture2D source, int x, int y, float sigma)
     {
         using var output = chain!.GetBuffer<ID3D11Texture2D>(0);
-        renderer!.Render(source, output, x, y, sigma);
+        renderer!.Render(source, output, x, y, sigma, cachedInput: capture!.CachedInput);
         // The base pass clamps off-screen pixels. Replace visible slices on
         // adjacent outputs without reading back desktop pixels to the CPU.
         var window = new Rectangle(desktop.Left + x, desktop.Top + y, dimensions.width, dimensions.height);
@@ -281,7 +289,7 @@ internal sealed class DesktopFrost : IDisposable
             if (area.Width <= 0 || area.Height <= 0) continue;
             int u = area.X - n.Bounds.X, v = area.Y - n.Bounds.Y;
             area.Offset(-window.X, -window.Y);
-            renderer.Render(frame, output, u, v, sigma, area);
+            renderer.Render(frame, output, u, v, sigma, area, n.Capture.CachedInput);
         }
         var result = chain.Present(0, PresentFlags.DoNotWait);
         if (result == Vortice.DXGI.ResultCode.WasStillDrawing)

@@ -633,6 +633,21 @@ impl Overlays {
     pub(super) fn invalidate(&mut self) {
         self.dirty = true
     }
+    pub(super) fn needs_frame(&self, now: Instant) -> bool {
+        // Enter fast cadence before the final 140 ms fade, even if a slow
+        // maintenance tick would otherwise sleep past the end of a cue.
+        self.dirty
+            || self.windows.iter().any(|w| w.since.is_some())
+            || self.status.iter().any(|s| {
+                s.until.is_some_and(|end| {
+                    end.saturating_duration_since(now)
+                        <= Duration::from_millis(u64::from(MAINTENANCE_MS) + 160)
+                })
+            })
+    }
+    pub(super) fn next_check(&self) -> Instant {
+        self.dynamic
+    }
     pub(super) fn update(&mut self, i: usize, c: &Config, next: &str, manual: bool, now: Instant) {
         let s = &mut self.status[i];
         if !manual && s.value == next {
@@ -651,13 +666,15 @@ impl Overlays {
                 }
             ))
         }
-        s.value = next.to_string();
+        let was_visible = visible(c, &s.value, s.until, self.demo);
+        s.value.clear();
+        s.value.push_str(next);
         s.until = if c.mode == "brief" {
             Some(now + Duration::from_millis(c.duration.clamp(300, 60000) as u64))
         } else {
             None
         };
-        self.dirty = true;
+        self.dirty |= was_visible || visible(c, &s.value, s.until, self.demo);
     }
     pub(super) fn tick(&mut self, rules: &[Config], now: Instant) -> Result<(), String> {
         for s in &mut self.status {
@@ -667,13 +684,14 @@ impl Overlays {
             }
         }
         if now >= self.dynamic {
-            self.dynamic = now + Duration::from_millis(250);
+            self.dynamic = now + Duration::from_millis(u64::from(MAINTENANCE_MS));
             // An IPC action against a different rule can invalidate this
             // rule's aggregate before its next worker poll. The same applies
             // to expired feedback after a long modal move or suspend.
             if !self.demo {
                 for (i, c) in rules.iter().enumerate() {
-                    if matches!(self.status[i].value.as_str(), "LIVE" | "MUTED" | "MIXED")
+                    if c.mode != "off"
+                        && matches!(self.status[i].value.as_str(), "LIVE" | "MUTED" | "MIXED")
                         && cached_state(c) == "UNKNOWN"
                     {
                         self.update(i, c, "UNKNOWN", false, now);
@@ -711,6 +729,16 @@ impl Overlays {
     }
     pub(super) fn paint_all(&mut self, rules: &[Config]) -> Result<(), String> {
         self.dirty = false;
+        if !rules
+            .iter()
+            .zip(&self.status)
+            .any(|(c, s)| visible(c, &s.value, s.until, self.demo))
+        {
+            for window in &mut self.windows {
+                window.hide();
+            }
+            return Ok(());
+        }
         let mut used = 0;
         let screens = displays();
         for (screen_idx, (name, area)) in screens.iter().enumerate() {

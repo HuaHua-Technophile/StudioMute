@@ -257,18 +257,56 @@ fn decode_file(url: &str) -> Option<PathBuf> {
 #[derive(Default)]
 struct Recent {
     sources: Vec<(Option<SystemTime>, PathBuf)>,
-    paths: Vec<PathBuf>,
+    index: Option<Arc<ProjectIndex>>,
     checked: Option<Instant>,
 }
-fn recent(force: bool) -> R<Vec<PathBuf>> {
+// Build once per recent-file change. None marks an ambiguous title, even
+// if the colliding files differ only in the ASCII case of the song name.
+struct ProjectIndex {
+    first: PathBuf,
+    by_title: HashMap<String, Option<PathBuf>>,
+}
+impl ProjectIndex {
+    fn new(paths: Vec<PathBuf>) -> R<Self> {
+        let first = paths
+            .first()
+            .ok_or("请先在 Studio One 打开并保存一个本地 .song 工程")?
+            .clone();
+        let mut by_title = HashMap::with_capacity(paths.len());
+        for path in paths {
+            by_title
+                .entry(song_name(&path).to_ascii_lowercase())
+                .and_modify(|entry| *entry = None)
+                .or_insert(Some(path));
+        }
+        Ok(Self { first, by_title })
+    }
+
+    fn choose(&self, title: Option<&str>) -> R<(&Path, bool)> {
+        let Some(song) = title
+            .and_then(|t| t.strip_prefix(TITLE_PREFIX))
+            .map(|s| s.trim_end_matches(['*', ' ']))
+            .filter(|s| !s.is_empty())
+        else {
+            return Ok((&self.first, false));
+        };
+        match self.by_title.get(&song.to_ascii_lowercase()) {
+            Some(Some(path)) => Ok((path, true)),
+            Some(None) => Err("最近列表中有多个同名工程，无法安全定位".into()),
+            None => Err("当前工程未在最近列表中，保存工程后重新打开".into()),
+        }
+    }
+}
+fn recent(force: bool) -> R<Arc<ProjectIndex>> {
     static RECENT: std::sync::LazyLock<Mutex<Recent>> = std::sync::LazyLock::new(Default::default);
     let mut recent = RECENT.lock().map_err(|_| "最近工程缓存不可用")?;
     if !force
         && recent
             .checked
             .is_some_and(|t| t.elapsed() < Duration::from_secs(1))
+        && let Some(index) = &recent.index
     {
-        return Ok(recent.paths.clone());
+        return Ok(Arc::clone(index));
     }
     recent.checked = None;
     let base =
@@ -289,15 +327,16 @@ fn recent(force: bool) -> R<Vec<PathBuf>> {
         }
     }
     files.sort_by_key(|entry| std::cmp::Reverse(entry.0));
-    if files == recent.sources && !recent.paths.is_empty() {
+    if files == recent.sources
+        && let Some(index) = recent.index.clone()
+    {
         recent.checked = Some(Instant::now());
-        return Ok(recent.paths.clone());
+        return Ok(index);
     }
-    recent.sources = files.clone();
-    recent.paths.clear();
+    recent.index = None;
     let mut paths = Vec::new();
     let mut seen = HashSet::new();
-    'files: for (_, path) in files {
+    'files: for (_, path) in &files {
         let Ok(src) = fs::read_to_string(path) else {
             continue;
         };
@@ -313,37 +352,14 @@ fn recent(force: bool) -> R<Vec<PathBuf>> {
             }
         }
     }
-    if paths.is_empty() {
-        return Err("请先在 Studio One 打开并保存一个本地 .song 工程".into());
-    }
-    recent.paths = paths.clone();
+    let index = Arc::new(ProjectIndex::new(paths)?);
+    recent.sources = files;
+    recent.index = Some(Arc::clone(&index));
     recent.checked = Some(Instant::now());
-    Ok(paths)
+    Ok(index)
 }
-fn song_name(path: &Path) -> String {
-    path.file_stem()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned()
-}
-fn choose(paths: &[PathBuf], title: Option<&str>) -> R<(PathBuf, bool)> {
-    let Some(song) = title
-        .and_then(|t| t.strip_prefix(TITLE_PREFIX))
-        .map(|s| s.trim_end_matches(['*', ' ']))
-        .filter(|s| !s.is_empty())
-    else {
-        return Ok((paths.first().ok_or("没有最近工程")?.clone(), false));
-    };
-    let mut matches = paths
-        .iter()
-        .filter(|p| song_name(p).eq_ignore_ascii_case(song));
-    let path = matches
-        .next()
-        .ok_or("当前工程未在最近列表中，保存工程后重新打开")?;
-    if matches.next().is_some() {
-        return Err("最近列表中有多个同名工程，无法安全定位".into());
-    }
-    Ok((path.clone(), true))
+fn song_name(path: &Path) -> std::borrow::Cow<'_, str> {
+    path.file_stem().unwrap_or_default().to_string_lossy()
 }
 // In an SSH process the DAW PID may stay identical when the user changes songs.
 // Hold on to the last confirmed title across temporary IPC failures.
@@ -371,8 +387,9 @@ pub(super) fn observe(status: bool) {
 }
 pub(super) fn snapshot() -> R<Value> {
     let title = title().ok();
-    let (p, verified) = choose(&recent(true)?, title.as_deref())?;
-    let saved = cached(&p)?;
+    let index = recent(true)?;
+    let (p, verified) = index.choose(title.as_deref())?;
+    let saved = cached(p)?;
     let mut note = if verified {
         "已核对窗口标题。"
     } else {
@@ -384,7 +401,7 @@ pub(super) fn snapshot() -> R<Value> {
         note.push_str("超过八路，无法确认当前控制器分组，暂停按标识控制。")
     }
     Ok(
-        json!({"song":song_name(&p),"tracks":saved.tracks,"verified":verified,"bankSize":saved.bank_size,"note":note}),
+        json!({"song":song_name(p),"tracks":saved.tracks,"verified":verified,"bankSize":saved.bank_size,"note":note}),
     )
 }
 fn target(saved: &Snapshot, track_id: &str, track: u8) -> R<u8> {
@@ -413,11 +430,12 @@ pub(super) fn resolve(song: &str, track_id: &str, track: u8) -> R<u8> {
         };
     }
     let title = title()?;
-    let (p, verified) = choose(&recent(false)?, Some(&title))?;
-    if !verified || song_name(&p) != song {
+    let index = recent(false)?;
+    let (p, verified) = index.choose(Some(&title))?;
+    if !verified || song_name(p) != song {
         return Err("当前工程与绑定不一致，已取消控制".into());
     }
-    target(cached(&p)?.as_ref(), track_id, track)
+    target(cached(p)?.as_ref(), track_id, track)
 }
 
 #[cfg(test)]
@@ -503,13 +521,16 @@ mod tests {
         ] {
             assert!(decode_file(path).is_none());
         }
-        assert!(!choose(std::slice::from_ref(&p), None).unwrap().1);
-        assert!(
-            choose(std::slice::from_ref(&p), Some("Studio One - 音 A*"))
-                .unwrap()
-                .1
+        assert!(ProjectIndex::new(vec![]).is_err());
+        let index = ProjectIndex::new(vec![p.clone(), "D:/Other.song".into()]).unwrap();
+        assert_eq!(index.choose(None).unwrap(), (p.as_path(), false));
+        assert_eq!(
+            index.choose(Some("Studio One - 音 a*")).unwrap(),
+            (p.as_path(), true)
         );
-        assert!(choose(std::slice::from_ref(&p), Some("Studio One - Another")).is_err());
-        assert!(choose(&[p, "D:/音 A.song".into()], Some("Studio One - 音 A")).is_err());
+        assert!(index.choose(Some("Studio One - Another")).is_err());
+        let index =
+            ProjectIndex::new(vec![p, "D:/音 a.song".into(), "E:/音 A.song".into()]).unwrap();
+        assert!(index.choose(Some("Studio One - 音 A")).is_err());
     }
 }
