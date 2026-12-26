@@ -59,6 +59,26 @@ try
     var tail = FeedbackReport.ReadTail(path);
     Require(tail.Lines.Length == 50 && tail.Lines[0] == "line-51" && tail.Lines[^1] == "line-100", "tail");
     string secret = @"C:\Users\Private\demo.song 192.0.2.1 ssh.example.test F8 private_token";
+    var offline=StatusGuidance.FromError("Studio One 未运行，未发送控制指令",false);
+    Require(offline==StatusGuidance.NoHost, "DAW offline");
+    Require(StatusGuidance.FromError("未找到相符的后台规则",true)==StatusGuidance.Listener, "resident mismatch");
+    foreach(var message in new[]{"后台未启动","后台未响应或正在处理请求","后台身份已改变","后台进程已退出或权限不符"})
+        Require(StatusGuidance.FromError(message,true)==StatusGuidance.Disconnected, "disconnected resident");
+    Require(StatusGuidance.FromError("通道 04 尚无实时反馈，SSH 连接失败",true)==StatusGuidance.Ssh, "do not probe again after transport error");
+    Require(StatusGuidance.FromError("通道 04 尚无实时反馈。",false)==StatusGuidance.Feedback, "group incomplete");
+    Require(StatusGuidance.FromError("当前工程与绑定不一致",true)==StatusGuidance.Binding, "track mismatch");
+    Require(StatusGuidance.FromError("StudioMute A/B 端口不完整",false)==StatusGuidance.Port, "MIDI unavailable");
+    Require(StatusGuidance.FromError("SSH 连接失败",true)==StatusGuidance.Ssh, "remote transport error");
+    Require(StatusGuidance.FromError("连接超时",false)!=StatusGuidance.Ssh, "local timeout");
+    const string probe="PC · Studio One 6 运行中 未运行 · 未确认 MIDI 绑定 · 已安装控制核心 · MIDI 服务 Running / Automatic · ";
+    Require(StatusGuidance.FromProbe(probe+"已配置 StudioMute B 收发 · Cue 跟随开启")==StatusGuidance.Feedback, "title cannot spoof mapping or host");
+    Require(StatusGuidance.FromProbe(probe+"未确认 MIDI 绑定 · Cue 跟随未确认")==StatusGuidance.Mapping, "MIDI mapping");
+    Require(StatusGuidance.FromProbe("PC · 未发现 Studio One · 未检测到安装版核心 · 未检测到 MIDI 服务")==StatusGuidance.NoHost, "probe host missing");
+    Require(StatusGuidance.FromProbe(secret)==StatusGuidance.Feedback, "unrecognized probe");
+    foreach(var hint in new[]{offline,StatusGuidance.FromError(secret,true),StatusGuidance.FromError("SSH "+secret,true)}){
+        Require(hint.Draft("原有草稿")=="原有草稿", "keep pending feedback");
+        foreach(var token in secret.Split(' '))Require(!hint.Draft("").Contains(token),"exclude raw diagnostics");
+    }
     string core = "utc_ms=1700000000000 pid=991122 ";
     string ui = "2026-01-01T00:00:00.0+08:00 pid=991122 ";
     FeedbackReport.LogTail backend = new([

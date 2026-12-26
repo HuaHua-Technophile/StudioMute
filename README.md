@@ -3,7 +3,7 @@
 <a name="studiomute-062"></a>
 <div align="center">
 
-# StudioMute 0.8.5
+# StudioMute 0.8.6
 
 </div>
 
@@ -30,13 +30,20 @@ Run Setup for a per-user installation with Start menu entry, desktop shortcut an
 
 Use a Windows system with .NET 10 x64 and Windows App Runtime 1.8 x64 for the settings application. The machine running Studio One needs Windows MIDI Services with loopback and WinMM support. The app ships the pinned x64 Windows MIDI Services SDK DLL, which does not install the OS service.
 
-1. Open `dist/StudioMute.Settings.exe`. Choose **本机** or your SSH host alias in **控制面板**. Refresh loads concrete Host entries in the current user's .ssh/config. Local detection runs on startup. The control panel can also browse opt-in mDNS advertisements. SSH probing is explicit. Wildcard Host entries and Include files are not enumerated.
+1. Open StudioMute from the Start menu or run the portable `StudioMute.Settings.exe`. In **控制面板**, select **本机** or a configured SSH host under **Studio One 所在电脑**. Selecting a host does not open an SSH connection. Choose **读取工程音轨** when ready, or use **手动绑定** for a known channel number. Local detection runs on startup. Refresh reads explicit Host entries in your .ssh/config. Wildcard entries and Include files are not enumerated.
 2. Select **Studio One host** during installation on the DAW machine (or use **配置持久端口** in the local UI). Existing bindings in the current account under PreSonus/Studio One*/MusicDevices.settings trigger the migration step. This requires administrator approval. Verify the persistent ports before binding any controller.
 3. In Studio One, add **KORG nanoKONTROL 2** under External Devices. Select **StudioMute B** for both Receive From and Send To. The controller owns A. If another control surface already drives this bank, check its placement before making changes. Never change a working performance setup mid-show.
 4. Choose channel 01–08 in the active remote bank. Verify the actual M button in a test song. Display labels have no effect on routing. Recheck after reordering, hiding tracks, changing banks or songs. For a saved song use **读取工程音轨** to inspect the saved routing and bind one channel by its UID.
 5. For a separate cue output, check **Cue mix mute follows channel** in Studio One. This setting affects other cue mixes as well. Independent routing, hardware monitoring and other inputs may still carry sound. Confirm each destination separately.
 6. Set toggle, mute and restore keys in **全局快捷键**. Default toggle is Ctrl+Alt+F8. F12 is reserved. Shortcut dispatch is suppressed while a recording field has focus. Configure monitor, position, margin, opacity, size, background and visibility in **状态浮窗**. Preview does not send MIDI.
 7. Enable the desired rules and choose **保存更改** or press Ctrl+S. Use **撤销更改** to reload saved rules. Appearance and startup preferences are independent. Close the settings window while keeping the tray process running. Double-click the tray icon for settings or right-click to quit. Settings persist in %APPDATA%/StudioMute/config.json. Opening Settings starts the saved listener or reuses the existing one. With no valid configuration the tray stays idle. Closing Settings leaves the listener running. Use the tray exit command to close both. No startup entry is added automatically.
+
+## Editing and troubleshooting
+
+- **采用建议** fills a shortcut that is unused in your rules. Saving checks Windows registration. If registration fails, Settings takes you to the conflicting field. **选取应用** lists applications with windows in your session.
+- **状态浮窗** offers presets for muted, brief and edge indicators. **撤销预设** restores the previous combination. The display and position are independent. Appearance preferences save automatically.
+- If another settings window changed the rules, use **重新读取规则** to reload them. Unsaved edits require explicit discard. Returning all rule values to their original settings removes the save prompt.
+- Use **检查状态** on a saved, enabled rule for a read-only check. The suggested step depends on the host, project and MIDI feedback. **反馈此问题** opens a local draft for review. It preserves existing text and does not send an issue.
 
 ## Feedback and diagnostics
 

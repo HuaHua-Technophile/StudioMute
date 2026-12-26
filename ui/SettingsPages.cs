@@ -52,6 +52,7 @@ sealed partial class SettingsWindow
     string? focusDevice;
     string draftHost="";
     bool? showDeviceManagement;
+    bool focusManagement;
     Border RuleCard(Rule r){
         int idx=all.IndexOf(r);
         bool exclusive=r.group=="exclusive";
@@ -61,7 +62,7 @@ sealed partial class SettingsWindow
         var target=Note($"{Channels(r)}{link}   ·   {binding}");
         var keys=ShortcutSummary(r);
         var editKeys=Btn(keys.Length==0?"设置快捷键":"快捷键",()=>EditRule(r,Hotkeys));
-        var inspect=Btn("检查状态",()=>_=Run("status",r));
+        var inspect=Btn("检查状态",()=>_=CheckRuleAsync(r));
         var toggle=Btn(exclusive?"轮换音轨":"切换静音",()=>_=Run("toggle",r),true);
         var mute=Btn(r.tracks.Length==0?"静音":"全部静音",()=>_=Run("mute",r));
         var live=Btn(exclusive?"开启主通道":r.tracks.Length==0?"恢复声音":"全部恢复",()=>_=Run("live",r));
@@ -92,7 +93,7 @@ sealed partial class SettingsWindow
             hint.Visibility=hint.Text.Length==0?Visibility.Collapsed:Visibility.Visible;
         });
         return Card("","",Split(Col(label,target),Badge(idx)),
-            Split(Row(toggle,mute,live),inspect),hint,
+            Split(Row(toggle,mute,live),inspect),hint,GuidancePanel(r),
             Split(Note(keys.Length==0?"尚未设置快捷键":keys),Row(editKeys,popup,edit)));
     }
 
@@ -104,6 +105,17 @@ sealed partial class SettingsWindow
     // Do not create a second rule just because the discovery checkbox changed.
     bool IsStarter=>configVersion==null&&loadError==null&&all.Count==1&&ActiveRule.id.Length==0&&
         !ActiveRule.enabled&&editingRule==null&&!confirmedTargets.Contains(ActiveRule);
+    ComboBox? setupDevice;
+    void FocusSetup(){
+        if(!IsStarter||setupDevice==null){GoBinding();return;}
+        var chooser=setupDevice;
+        chooser.DispatcherQueue.TryEnqueue(()=>{
+            if(closing||page!=Desk||chooser!=setupDevice||!chooser.IsLoaded)return;
+            chooser.StartBringIntoView();
+            chooser.Focus(FocusState.Programmatic);
+            chooser.IsDropDownOpen=true;
+        });
+    }
     void GoBinding(){
         editingRule=ActiveRule;
         focusBinding=ActiveRule;
@@ -129,6 +141,15 @@ sealed partial class SettingsWindow
         r.enabled=false;
         Mark();
     }
+    string TrackLabel(Track track,Snapshot project){
+        var name=track.name?.Trim();
+        if(string.IsNullOrEmpty(name))return $"通道 {track.index:00}";
+        var label=TruncateLabel(name,64);
+        if(project.tracks.Any(t=>t.id!=track.id&&TruncateLabel(t.name?.Trim()??"",64).Equals(label,StringComparison.OrdinalIgnoreCase))||
+           all.Any(rule=>rule.label.Equals(label,StringComparison.OrdinalIgnoreCase)&&rule.track!=track.index))
+            return $"{track.index:00} · {TruncateLabel(name,59)}";
+        return label;
+    }
     void CreateDeviceRule(string host,Track? track=null,Snapshot? project=null){
         // Reuse the initial unsaved, disabled rule when selecting the first target.
         Rule r;
@@ -144,7 +165,7 @@ sealed partial class SettingsWindow
             all.Add(r);
         }
         if(track!=null&&project!=null){
-            r.label=string.IsNullOrWhiteSpace(track.name)?r.label:TruncateLabel(track.name,64);
+            r.label=TrackLabel(track,project);
             r.track=track.index;r.trackId=track.id;r.song=project.song;
             ConfirmTarget(r);
         }
@@ -166,7 +187,31 @@ sealed partial class SettingsWindow
         };
         return Col(Split(Text(title,15,true),button),content);
     }
+    Border FirstBinding(string[] hosts){
+        // Browsing a device must not trigger SSH. Only an explicit action
+        // reads a snapshot, and never enables a rule or sends MIDI.
+        var chooser=Choice("Studio One 所在电脑",hosts.Select(HostName).ToArray(),
+            Array.FindIndex(hosts,h=>h.Equals(device,StringComparison.OrdinalIgnoreCase)),i=>{
+                if(device.Equals(hosts[i],StringComparison.OrdinalIgnoreCase))return;
+                device=hosts[i];
+                deviceExpanded[device]=true;
+                focusDevice=device;
+                Render();
+            });
+        setupDevice=chooser;
+        var read=Btn("读取工程音轨",()=>_=Run("tracks",new Rule{host=device}),true);
+        var manual=Btn("手动绑定",()=>CreateDeviceRule(device));
+        AutomationProperties.SetName(chooser,"Studio One 所在电脑");
+        ToolTipService.SetToolTip(read,"读取所选电脑最近保存的工程，无需先探测。");
+        ToolTipService.SetToolTip(manual,"按控制器通道编号绑定，需要手动核对。");
+        if(focusDevice!=null){focusDevice=null;FocusOnRender(read);}
+        var panel=Col(Text("设置第一条静音规则",17,true),Split(chooser,Row(read,manual)));
+        if(projects.TryGetValue(device,out var project))panel.Children.Add(TrackList(device,project));
+        else panel.Children.Add(Note("选择目标音轨后，勾选「启用规则」并保存。也可以先设置快捷键。"));
+        return PageBar(panel);
+    }
     void Dashboard(){
+        setupDevice=null;
         confirmedTargets.RemoveWhere(r=>!all.Contains(r));
         if(editingRule!=null&&!all.Contains(editingRule))editingRule=null;
         var input=new TextBox{PlaceholderText="SSH 别名、主机名或 IP",MaxLength=255,Text=draftHost};
@@ -184,16 +229,14 @@ sealed partial class SettingsWindow
                 if(!StoreUi()){personal.hosts=previous;return;}
             }
             draftHost="";device=h;deviceExpanded[h]=true;focusDevice=h;Render();
-            result.Text=$"已定位到 {HostName(h)}。点击「探测设备」检查 Studio One 和 MIDI。";
+            result.Text=$"已选中 {HostName(h)}。可直接读取工程音轨，或先探测设备。";
         }
         input.KeyDown+=(_,e)=>{if(e.Key==VirtualKey.Enter){e.Handled=true;Add();}};
         var refresh=Btn("刷新状态",()=>_=RefreshStates());
         refreshers.Add(()=>refresh.IsEnabled=!dirty&&loadError==null&&configVersion!=null);
         var hosts=DevicesList();
         bool first=IsStarter;
-        if(first)
-            area.Children.Add(PageBar(Text("设置第一条静音规则",17,true),
-                Note("在运行 Studio One 的电脑下读取工程音轨，选择目标后启用规则。设置快捷键并保存即可使用。")));
+        if(first)area.Children.Add(FirstBinding(hosts));
         var advertiseToggle=Check("允许局域网内的 StudioMute 发现本机",advertise,v=>{advertise=v;Mark();});
         ToolTipService.SetToolTip(advertiseToggle,"保存后生效。远程控制仍需要 SSH 授权。");
         var management=Col(
@@ -209,24 +252,29 @@ sealed partial class SettingsWindow
         manage.Click+=(_,_)=>{
             var open=management.Visibility!=Visibility.Visible;
             showDeviceManagement=open;
-            SetManagement(open);
+            if(first)SetManagement(open);
+            else{focusManagement=true;Render();}
         };
+        if(focusManagement){focusManagement=false;FocusOnRender(manage);}
         area.Children.Add(PageBar(Split(advertiseToggle,manage),management));
         foreach(var host in hosts.OrderByDescending(h=>all.Any(r=>r.enabled&&r.host.Equals(h,StringComparison.OrdinalIgnoreCase)))
             .ThenByDescending(h=>all.Any(r=>r.host.Equals(h,StringComparison.OrdinalIgnoreCase)))){
+            if(first&&!device.Equals(host,StringComparison.OrdinalIgnoreCase))continue;
             var rules=all.Where(r=>r.host.Equals(host,StringComparison.OrdinalIgnoreCase)).ToArray();
+            if(!first&&rules.Length==0&&management.Visibility==Visibility.Collapsed)continue;
             var body=Col();
-            var read=Btn("读取工程音轨",()=>_=Run("tracks",new Rule{host=host}),first);
-            var add=Btn(first?"手动绑定":"新增规则",()=>CreateDeviceRule(host));add.IsEnabled=all.Count<32&&loadError==null;
-            AutomationProperties.SetName(read,$"读取工程音轨 {HostName(host)}");
-            AutomationProperties.SetName(add,$"{add.Content} {HostName(host)}");
-            body.Children.Add(Split(Note(first?"选择目标音轨":"工程与控制规则"),Row(read,add)));
-            if(projects.TryGetValue(host,out var project))body.Children.Add(TrackList(host,project));
-            foreach(var r in rules){
-                if(ReferenceEquals(r,editingRule))body.Children.Add(BindingEditor(r));
-                else if(!first)body.Children.Add(RuleCard(r));
+            if(!first){
+                var read=Btn("读取工程音轨",()=>_=Run("tracks",new Rule{host=host}));
+                var add=Btn("新增规则",()=>CreateDeviceRule(host));add.IsEnabled=all.Count<32&&loadError==null;
+                AutomationProperties.SetName(read,$"读取工程音轨 {HostName(host)}");
+                AutomationProperties.SetName(add,$"{add.Content} {HostName(host)}");
+                body.Children.Add(Split(Note("工程与控制规则"),Row(read,add)));
+                if(projects.TryGetValue(host,out var project))body.Children.Add(TrackList(host,project));
+                foreach(var r in rules){
+                    if(ReferenceEquals(r,editingRule))body.Children.Add(BindingEditor(r));
+                    else body.Children.Add(RuleCard(r));
+                }
             }
-            if(rules.Length==0)body.Children.Add(Note("当前电脑尚未添加控制规则。"));
             var tools=Col();
             var probe=Btn("探测设备",()=>_=Run("probe",new Rule{host=host}));
             if(host.Equals(focusDevice,StringComparison.OrdinalIgnoreCase)){focusDevice=null;FocusOnRender(probe);}
@@ -236,7 +284,8 @@ sealed partial class SettingsWindow
                     var previous=personal.hosts;
                     personal.hosts=personal.hosts.Where(v=>!v.Equals(host,StringComparison.OrdinalIgnoreCase)).ToArray();
                     if(!StoreUi()){personal.hosts=previous;return;}
-                    if(device==host)device=LocalKey;Render();
+                    if(device.Equals(host,StringComparison.OrdinalIgnoreCase))device=LocalKey;
+                    projects.Remove(host);deviceInfo.Remove(host);Render();
                     result.Text="已从手动添加列表移除，SSH 配置和现有规则仍然保留。";
                 }));
             }
@@ -244,12 +293,12 @@ sealed partial class SettingsWindow
                 Note("本机 MIDI 端口配置需要管理员权限。退出或卸载仍保留端口。"),
                 Row(Btn("检查端口",()=>_=Run("setup")),Btn("配置持久端口",()=>_=Run("provision"),true)),
                 Note("端口就绪后，在 Studio One 添加 KORG nanoKONTROL 2，接收和发送均选 StudioMute B。需要同步控制监听时检查提示混音静音跟随。")));
-            body.Children.Add(Foldout("设备设置",tools,deviceToolsExpanded.GetValueOrDefault(host),v=>deviceToolsExpanded[host]=v,$"设备设置 {HostName(host)}"));
-            bool expanded=deviceExpanded.GetValueOrDefault(host,rules.Length>0);
-            var group=Foldout(HostName(host),body,expanded,v=>deviceExpanded[host]=v);
+            if(tools.Children.Count>0)
+                body.Children.Add(Foldout("设备设置",tools,deviceToolsExpanded.GetValueOrDefault(host),v=>deviceToolsExpanded[host]=v,$"设备设置 {HostName(host)}"));
+            var group=first?body:Foldout(HostName(host),body,deviceExpanded.GetValueOrDefault(host,rules.Length>0),v=>deviceExpanded[host]=v);
             var info=deviceInfo.TryGetValue(host,out var last)?last:"尚未探测";
-            var metadata=Col(Note($"{DeviceType(host,nearby,aliases)} · {(first?0:rules.Length)} 条规则"),Note(info));
-            group.Children.Insert(1,Split(metadata,probe));
+            var metadata=Col(Note(first?HostName(host):$"{DeviceType(host,nearby,aliases)} · {rules.Length} 条规则"),Note(info));
+            group.Children.Insert(first?0:1,Split(metadata,probe));
             AutomationProperties.SetName(group,$"设备 {HostName(host)}");
             area.Children.Add(PageBar(group));
         }
@@ -345,13 +394,16 @@ sealed partial class SettingsWindow
         if(!project.verified)rows.Children.Add(Note("未确认当前工程；远程校验需在机架电脑的桌面会话中启动 StudioMute 后台。"));
         else if(project.bankSize>8)rows.Children.Add(Note("当前分组超过 8 个通道，无法自动校验。请在 Studio One 中调整分组后重新读取。"));
         else if(project.tracks.Length==0)rows.Children.Add(Note("没有可选音轨。请保存工程后重新读取。"));
+        else if(!project.tracks.Any(t=>t.index is >=1 and <=8))rows.Children.Add(Note("当前分组没有可绑定的通道。请在 Studio One 中检查隐藏设置。"));
         var target=editingRule!=null&&editingRule.host.Equals(host,StringComparison.OrdinalIgnoreCase)?editingRule:null;
         if(target!=null)rows.Children.Add(Note($"正在编辑「{target.label}」。选择其他音轨会替换原绑定，清除附加通道并停用此规则。"));
-        foreach(var tr in project.tracks){
+        // Do not construct hundreds of disabled WinUI button rows for hidden
+        // tracks. Keep routing details available separately for inspection.
+        foreach(var tr in project.tracks.Where(t=>t.index is >=1 and <=8).OrderBy(t=>t.index)){
             var chosen=all.Where(r=>r.host.Equals(host,StringComparison.OrdinalIgnoreCase)&&r.song==project.song&&r.trackId==tr.id&&r.track==tr.index).ToArray();
             bool same=target!=null&&chosen.Contains(target);
-            var num=tr.index>0?tr.index.ToString("00"):"隐藏";
-            var action=same?"已绑定":tr.index==0?"已隐藏":tr.index>8?"超出分组":target!=null?"绑定到编辑规则":"新增绑定";
+            var num=tr.index.ToString("00");
+            var action=same?"已绑定":target!=null?"绑定到编辑规则":IsStarter?"选择音轨":"新增绑定";
             var bind=Btn(action,()=>{
                 projects.Remove(host);
                 if(target==null){CreateDeviceRule(host,tr,project);return;}
@@ -367,6 +419,17 @@ sealed partial class SettingsWindow
             var labels=Col(Text($"{num}   {tr.name}",15,true),Note($"{source} → {output}"));
             if(chosen.Length>0)labels.Children.Add(Note($"已绑定 {string.Join("、",chosen.Select(r=>r.label))}"));
             rows.Children.Add(Split(labels,Row(chosen.Length==1?Badge(all.IndexOf(chosen[0])):Tag(tr.muted?"保存时静音":"保存时开启"),bind)));
+        }
+        var unavailable=project.tracks.Where(t=>t.index is <1 or >8).ToArray();
+        if(unavailable.Length>0){
+            var lines=unavailable.Select(t=>$"{(t.index==0?"隐藏":t.index.ToString("00"))}   {t.name}   ·   {t.input} → {t.output}");
+            var details=Note(string.Join(Environment.NewLine,lines));details.IsTextSelectionEnabled=true;
+            rows.Children.Add(new Expander{
+                Header=$"隐藏或超出分组的音轨 · {unavailable.Length}",
+                HorizontalAlignment=HorizontalAlignment.Stretch,
+                HorizontalContentAlignment=HorizontalAlignment.Stretch,
+                Content=new ScrollViewer{MaxHeight=210,Content=details}
+            });
         }
         return PageBar(rows);
     }
@@ -384,10 +447,84 @@ sealed partial class SettingsWindow
         .Select(s=>s.EndsWith(".exe",StringComparison.OrdinalIgnoreCase)?s:s+".exe")
         .ToHashSet(StringComparer.OrdinalIgnoreCase);
     static string ActionTitle(Rule r,int i)=>r.group=="exclusive"&&i==0?"轮换音轨":KeyTitles[i];
+    (Rule rule,int index,string key,bool external)? focusedConflict;
+    bool FocusShortcutConflict(string error){
+        // Rust reports either a Windows registration conflict or two overlapping rules.
+        var match=System.Text.RegularExpressions.Regex.Match(error,
+            @"快捷键冲突 ([^（：\r\n]{1,128})(?:（规则 (\d+)）|：规则 \d+ 和 (\d+))");
+        if(!match.Success)return false;
+        bool external=match.Groups[2].Success;
+        if(!int.TryParse(match.Groups[external?2:3].Value,out var number)||number<1||number>all.Count)return false;
+        var rule=all[number-1];
+        string key=KeyIdentity(match.Groups[1].Value);
+        int index=Array.FindLastIndex(rule.Keys().ToArray(),value=>KeyIdentity(value)==key);
+        if(index<0)return false;
+        selected=number-1;
+        focusedConflict=(rule,index,key,external);
+        Go(Hotkeys);
+        return true;
+    }
+    string? SuggestKey(){
+        // Never temporarily register a live shortcut just to probe availability.
+        var taken=all.SelectMany(rule=>rule.Keys()).Select(KeyIdentity).ToHashSet(StringComparer.Ordinal);
+        foreach(var modifiers in new[]{"Ctrl+Alt+","Ctrl+Shift+","Ctrl+Alt+Shift+"})
+            foreach(int fn in new[]{8,9,10,11,7,6,5,4,3,2,1}){
+                string key=modifiers+"F"+fn;
+                if(!taken.Contains(KeyIdentity(key)))return key;
+            }
+        return null;
+    }
+    static string[] OpenApplicationNames(){
+        using var self=Process.GetCurrentProcess();
+        int session=self.SessionId;
+        var names=new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach(var process in Process.GetProcesses()){
+            using(process){
+                try{
+                    if(process.Id==self.Id||process.SessionId!=session||process.MainWindowHandle==0)continue;
+                    var name=process.ProcessName+".exe";
+                    if(name.Length<=255&&name.IndexOfAny([',','，',';','；'])<0&&!name.Any(char.IsControl))names.Add(name);
+                }catch(Exception ex)when(ex is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException){
+                    // A process may close or deny access during enumeration.
+                }
+            }
+        }
+        return names.ToArray();
+    }
+    Button ApplicationPicker(TextBox apps){
+        var choose=new Button{Content="选取应用",VerticalAlignment=VerticalAlignment.Bottom,CornerRadius=new CornerRadius(6)};
+        choose.Click+=async (sender,args)=>{
+            if(!choose.IsEnabled||closing)return;
+            choose.IsEnabled=false;
+            try{
+                var names=await Task.Run(OpenApplicationNames);
+                if(closing||!choose.IsLoaded)return;
+                var menu=new MenuFlyout();
+                var current=AppScope(apps.Text);
+                foreach(var name in names){
+                    var item=new MenuFlyoutItem{Text=name,IsEnabled=!current.Contains(name)};
+                    item.Click+=(_,_)=>{
+                        if(closing||!apps.IsLoaded||AppScope(apps.Text).Contains(name))return;
+                        var value=string.IsNullOrWhiteSpace(apps.Text)?name:apps.Text.TrimEnd()+", "+name;
+                        if(value.Length>apps.MaxLength){result.Text="应用列表已达到长度限制，请先移除部分程序。";return;}
+                        apps.Text=value;
+                    };
+                    menu.Items.Add(item);
+                }
+                if(names.Length==0)menu.Items.Add(new MenuFlyoutItem{Text="没有其他可选窗口，可手动填写",IsEnabled=false});
+                choose.IsEnabled=true;
+                menu.ShowAt(choose);
+            }catch(Exception){
+                if(!closing&&choose.IsLoaded)result.Text="暂时无法列出窗口，请手动输入程序名。";
+            }finally{if(!closing&&choose.IsLoaded)choose.IsEnabled=true;}
+        };
+        ToolTipService.SetToolTip(choose,"从本机已打开的窗口添加程序名");
+        return choose;
+    }
     void ShortcutPage(){
         var r=ActiveRule;
         var list=Col();
-        if(!r.enabled)list.Children.Add(Split(Note("此规则已停用。可先设置按键，再到音轨绑定中启用。"),Btn("编辑绑定",GoBinding)));
+        if(!r.enabled)list.Children.Add(Note("此规则已停用。可先设置按键，再到顶部的绑定设置中启用。"));
         var guide=Note("");
         const string idle="选中输入框后直接按键。Backspace 清空，Esc 结束录入，Tab 切换下一项。";
         guide.Text=idle;
@@ -396,6 +533,18 @@ sealed partial class SettingsWindow
         var warning=Text("",13,true);
         AutomationProperties.SetLiveSetting(warning,Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
         var fields=new List<TextBox>();
+        var setters=new List<Action<string>>();
+        var conflict=focusedConflict;
+        focusedConflict=null;
+        int problem=conflict is {} issue&&issue.rule==r&&issue.external?issue.index:-1;
+        int suggestedIndex=-1;
+        string? suggested=null;
+        var suggestion=Note("");
+        var apply=Btn("采用建议",()=>{
+            if(suggestedIndex<0||suggested==null)return;
+            setters[suggestedIndex](suggested);
+        });
+        var suggestionRow=Split(suggestion,apply);
         void CheckBindings(){
             var scope=AppScope(r.apps);
             var errors=new string?[values.Length];
@@ -414,6 +563,8 @@ sealed partial class SettingsWindow
                     }
                 }
             }
+            if(problem>=0&&conflict is {} failed&&identities[problem]==failed.key&&scope.Count==0)
+                errors[problem]??=$"「{ActionTitle(r,problem)}」的 {values[problem]} 无法注册，请更换按键。";
             for(int i=0;i<fields.Count;i++){
                 var field=fields[i];
                 AutomationProperties.SetHelpText(field,errors[i]??idle);
@@ -422,8 +573,17 @@ sealed partial class SettingsWindow
             }
             warning.Text=errors.FirstOrDefault(s=>s!=null)??"";
             warning.Visibility=warning.Text.Length>0?Visibility.Visible:Visibility.Collapsed;
+            suggestedIndex=Array.FindIndex(errors,error=>error!=null);
+            if(suggestedIndex<0&&values[0].Length==0)suggestedIndex=0;
+            suggested=suggestedIndex>=0?SuggestKey():null;
+            suggestionRow.Visibility=suggested==null?Visibility.Collapsed:Visibility.Visible;
+            if(suggested!=null){
+                suggestion.Text=$"建议将「{ActionTitle(r,suggestedIndex)}」设为 {suggested}。保存时检查系统占用。";
+                AutomationProperties.SetHelpText(apply,suggestion.Text);
+            }
         }
         list.Children.Add(warning);
+        list.Children.Add(suggestionRow);
         Action<string>[] assign=[v=>r.toggleKey=v,v=>r.muteKey=v,v=>r.liveKey=v,v=>r.holdMuteKey=v,v=>r.holdLiveKey=v];
         for(int i=0;i<values.Length;i++){
             var n=i;
@@ -443,6 +603,15 @@ sealed partial class SettingsWindow
                 }
                 if(field.FocusState!=FocusState.Unfocused)
                     guide.Text=$"正在录入「{titleText}」 · "+(v.Length==0?"已清空":v)+"，按 Esc 结束。";
+            }
+            setters.Add(Set);
+            if(conflict is {} target&&target.rule==r&&target.index==n){
+                field.Loaded+=(_,_)=>field.DispatcherQueue.TryEnqueue(()=>{
+                    if(!closing&&field.IsLoaded&&page==Hotkeys&&r==ActiveRule){
+                        field.StartBringIntoView();
+                        field.Focus(FocusState.Programmatic);
+                    }
+                });
             }
             var hwnd=WinRT.Interop.WindowNative.GetWindowHandle(this);
             field.GotFocus+=(_,_)=>{
@@ -495,8 +664,8 @@ sealed partial class SettingsWindow
         area.Children.Add(Card("按键录入","\uE765",list,Note("按住操作依赖机架实时反馈。断线或退出后，请检查音轨状态。单个字母或数字可能影响打字。")));
         var apps=Input("前台应用",r.apps,230,v=>{r.apps=v;Mark();CheckBindings();},500);
         apps.PlaceholderText="例如 game.exe, obs64.exe";
-        area.Children.Add(Card("生效范围","\uE8A7",apps,
-            Note("留空时全局生效，多个应用用逗号分隔。鼠标侧键和限定应用的按键仍会传给前台应用。")));
+        area.Children.Add(Card("生效范围","\uE8A7",Split(apps,ApplicationPicker(apps)),
+            Note("留空时全局生效。可选取已打开的应用，或用逗号分隔程序名。限定应用的按键和鼠标侧键仍会传给前台应用。")));
     }
     NumberBox Num(string title,int value,int min,int max,Action<int> setter){
         var field=new NumberBox{Header=title,Minimum=min,Maximum=max,Value=Math.Clamp(value,min,max),SpinButtonPlacementMode=NumberBoxSpinButtonPlacementMode.Inline,MinWidth=125,SmallChange=1};
@@ -515,6 +684,8 @@ sealed partial class SettingsWindow
         var input=Input(title,value,105,v=>{apply(v);Paint(v);Mark();},7);input.Width=105;
         return Row(dot,input);
     }
+    bool overlayDetailsOpen;
+    (Rule owner,string beforeMode,string beforeStyle,string mode,string style)? previousOverlay;
     void OverlayPage(){
         var r=ActiveRule;
         var ids=SpecialScreens.Concat(screens).Append(r.screen).Distinct().ToArray();
@@ -527,8 +698,17 @@ sealed partial class SettingsWindow
         var names=Placement.Concat(ids.Skip(SpecialScreens.Length).Select(DisplayName)).ToArray();
         var hint=Note("");
         var duration=Num("短暂显示 · 毫秒",r.duration,300,60000,v=>r.duration=v);
-        var drag=Check("允许拖动",r.draggable,v=>{r.draggable=v;Mark();});
-        var pass=Check("鼠标穿透",r.through,v=>{r.through=v;drag.IsEnabled=!v;if(v){drag.IsChecked=false;r.draggable=false;}Mark();});
+        CheckBox drag=null!,pass=null!;
+        drag=Check("允许拖动",r.draggable,v=>{
+            r.draggable=v;
+            if(v){pass.IsChecked=false;r.through=false;}
+            Mark();
+        });
+        pass=Check("鼠标穿透",r.through,v=>{
+            r.through=v;
+            if(v){drag.IsChecked=false;r.draggable=false;}
+            Mark();
+        });
         var anchor=Note("");
         NumberBox[] boxes=[Num("水平偏移 · px",r.x,0,8192,v=>r.x=v),Num("垂直偏移 · px",r.y,0,8192,v=>r.y=v),
             Num("字号 · px",r.size,12,64,v=>r.size=v),Num("圆角 · px",r.radius,0,128,v=>r.radius=v)];
@@ -546,7 +726,7 @@ sealed partial class SettingsWindow
         void Describe(){
             bool edge=r.style=="edge";
             duration.Visibility=r.mode=="brief"?Visibility.Visible:Visibility.Collapsed;
-            drag.IsEnabled=!edge&&!r.through;
+            drag.IsEnabled=!edge;
             pass.IsEnabled=!edge;
             pass.IsChecked=edge||r.through;
             drag.IsChecked=!edge&&r.draggable&&!r.through;
@@ -570,23 +750,53 @@ sealed partial class SettingsWindow
             });
         }
         var displays=Choice("显示器",names,Array.IndexOf(ids,r.screen),i=>{r.screen=ids[i];Mark();Describe();},140);
-        var mode=Choice("显示时机",["静音时常驻","开启时常驻","始终显示","操作后短暂显示","仅异常时显示","不显示"],Array.IndexOf(Modes,r.mode),i=>{r.mode=Modes[i];Mark();Describe();});
-        var style=Choice("样式",["简洁胶囊","极简图标","详细卡片","多轨列表","屏幕边缘"],Array.IndexOf(Styles,r.style),i=>{r.style=Styles[i];Mark();Describe();},108);
+        bool applying=false;
+        Button undo=null!;
+        void ChangeSelection(string nextMode,string nextStyle){
+            if(applying||r.mode==nextMode&&r.style==nextStyle)return;
+            (r.mode,r.style)=(nextMode,nextStyle);
+            previousOverlay=null;
+            undo.IsEnabled=false;
+            Mark();Describe();
+        }
+        var mode=Choice("显示时机",["静音时常驻","开启时常驻","始终显示","操作后短暂显示","仅异常时显示","不显示"],Array.IndexOf(Modes,r.mode),i=>ChangeSelection(Modes[i],r.style));
+        var style=Choice("样式",["简洁胶囊","极简图标","详细卡片","多轨列表","屏幕边缘"],Array.IndexOf(Styles,r.style),i=>ChangeSelection(r.mode,Styles[i]),108);
+        bool CanUndo()=>previousOverlay is {} p && p.owner==r && p.mode==r.mode && p.style==r.style;
+        void SetPreset(string nextMode,string nextStyle,bool restore=false){
+            if(r.mode==nextMode&&r.style==nextStyle)return;
+            previousOverlay=restore?null:(r,r.mode,r.style,nextMode,nextStyle);
+            (r.mode,r.style)=(nextMode,nextStyle);
+            applying=true;
+            try{
+                mode.SelectedIndex=Array.IndexOf(Modes,r.mode);
+                style.SelectedIndex=Array.IndexOf(Styles,r.style);
+            }finally{applying=false;}
+            undo.IsEnabled=CanUndo();
+            Mark();Describe();
+        }
+        undo=Btn("撤销预设",()=>{
+            if(CanUndo()&&previousOverlay is {} p)SetPreset(p.beforeMode,p.beforeStyle,true);
+        });
+        undo.IsEnabled=CanUndo();
+        var presets=Row(Btn("静音常驻",()=>SetPreset("muted","pill")),
+            Btn("操作后提示",()=>SetPreset("brief","pill")),Btn("边缘提醒",()=>SetPreset("muted","edge")),undo);
         boxes[2].ValueChanged+=(_,_)=>{if(r.style=="edge")anchor.Text=$"四周边框 · {r.size/4} px";};
         Describe();
-        area.Children.Add(Card("浮窗预览","\uE8B9",Split(displays,Row(mode,style)),
+        area.Children.Add(Card("浮窗预览","\uE8B9",presets,Split(displays,Row(mode,style)),duration,
             Split(hint,Row(Btn("刷新显示器",()=>_=Discover()),Btn("预览浮窗",()=>_=Run("preview"),true)))));
         var metrics=new Grid{ColumnSpacing=12,RowSpacing=8};
         for(int i=0;i<2;i++){metrics.ColumnDefinitions.Add(new());metrics.RowDefinitions.Add(new(){Height=GridLength.Auto});}
         for(int i=0;i<boxes.Length;i++){Grid.SetColumn(boxes[i],i%2);Grid.SetRow(boxes[i],i/2);metrics.Children.Add(boxes[i]);}
         area.Children.Add(Card("位置与大小","\uE740",Split(metrics,Col(anchor,board))));
-        area.Children.Add(Card("颜色与停留时间","\uE790",
+        area.Children.Add(PageBar(Split(Note("拖动与鼠标穿透只能选一项，切换时自动调整。"),Row(drag,pass))));
+        var details=Col(
             Row(Tint("静音",r.color,v=>r.color=v),Tint("开启",r.liveColor,v=>r.liveColor=v),Tint("异常",r.warnColor,v=>r.warnColor=v)),
-            Row(Num("不透明度 · %",r.opacity,20,100,v=>r.opacity=v),duration),Note("颜色格式为 #RRGGBB，例如 #DC2626。")));
-        area.Children.Add(Card("交互与录屏","\uE7F4",
-            Row(Check("始终置顶",r.topmost,v=>{r.topmost=v;Mark();}),pass,drag,Check("渐显动画",r.animate,v=>{r.animate=v;Mark();})),
+            Note("颜色格式为 #RRGGBB，例如 #DC2626。"),
+            Row(Num("不透明度 · %",r.opacity,20,100,v=>r.opacity=v),
+                Check("始终置顶",r.topmost,v=>{r.topmost=v;Mark();}),Check("渐显动画",r.animate,v=>{r.animate=v;Mark();})),
             Check("尝试从录屏和直播中隐藏",r.excludeCapture,v=>{r.excludeCapture=v;Mark();}),
-            Note("拖动需关闭鼠标穿透。录屏隐藏取决于捕获方式，直播前请检查实际画面。")));
+            Note("录屏隐藏取决于捕获方式，直播前请检查实际画面。"));
+        area.Children.Add(PageBar(Foldout("颜色、透明度与录屏",details,overlayDetailsOpen,v=>overlayDetailsOpen=v)));
     }
     FrameworkElement? startupCard;
     ContentControl? startupActions;
