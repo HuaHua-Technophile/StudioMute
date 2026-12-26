@@ -1,4 +1,4 @@
-# StudioMute 0.7.1
+# StudioMute 0.8.0
 
 Windows x64 utility for muting Studio One mixer channels from a local or remote keyboard. The WinUI 3 settings application uses a Rust background process for hotkeys, MIDI, SSH and the click-through desktop indicator. It sends control messages only. No microphone samples pass through StudioMute.
 
@@ -28,9 +28,9 @@ Appearance saves automatically, independently of rule edits. Use **状态浮窗*
 
 ### Precise desktop frost
 
-Desktop frost uses the GPU automatically. At nonzero frost with a visible desktop it uses Windows Graphics Capture, a dedicated D3D11 device and a separable HLSL filter. On the desktop path one step corresponds to one physical pixel of Gaussian standard deviation. The app uses a single frame for both passes. Large radii use prefiltered downsampling. Select **纯色**, 100% transparency and compare levels 1–10 over text.
+Desktop frost uses the GPU automatically. At nonzero frost with a visible desktop it uses DXGI Desktop Duplication on the selected display adapter, a dedicated D3D11 device and a separable HLSL filter. On the desktop path one step corresponds to one physical pixel of Gaussian standard deviation. The app uses a single frame for both passes. Large radii use prefiltered downsampling. Select **纯色**, 100% transparency and compare levels 1–10 over text.
 
-Windows may outline the sampled monitor. The settings window is excluded from capture to avoid visual feedback, which can hide it in screen sharing or remote sessions. Frames stay on the local GPU, with no recording. The capture filter targets SDR. Set frost to zero before sharing Settings. Capture pauses while the window spans monitors and resumes when it fits on one display. Minimizing, closing Settings or moving the slider to zero releases capture. The tray controller runs independently.
+The settings window is excluded from capture to avoid visual feedback, which can hide it in screen sharing or remote sessions. Frames stay on the local GPU, with no recording. If capture fails after three retries, move frost to zero and back to retry. The capture filter targets SDR. Set frost to zero before sharing Settings. Capture pauses while the window spans monitors and resumes when it fits on one display. Minimizing, closing Settings or moving the slider to zero releases capture. The tray controller runs independently.
 
 The separate regression harness in tests/FrostLab shares the production capture and shader sources. Build lab.csproj on Windows x64 and run verify.ps1 -Exe <path-to-lab.exe> in PowerShell 7 on a dual-monitor system. Repeat with -HighRange. Only the test harness reads a calibration row for comparison with a CPU reference. Numeric results go to %TEMP%/StudioFrostLab.
 

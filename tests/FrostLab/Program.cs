@@ -1,10 +1,8 @@
 using StudioMute;
 using System.Runtime.InteropServices;
 using System.Text.Json;
-using Vortice.Direct3D;
 using Vortice.Direct3D11;
 using Vortice.DXGI;
-using static Vortice.Direct3D11.D3D11;
 
 internal static class Program
 {
@@ -24,12 +22,11 @@ internal static class Program
         var monitor=MonitorFromRect(ref area,0);
         var info=new MonitorInfo{size=Marshal.SizeOf<MonitorInfo>()};
         if(!GetMonitorInfoW(monitor,ref info))throw new Exception("monitor");
-        D3D11CreateDevice(null,DriverType.Hardware,DeviceCreationFlags.BgraSupport,
-            new[]{FeatureLevel.Level_11_0},out ID3D11Device device,out ID3D11DeviceContext context).CheckError();
-        using var dev=device;
-        using var ctx=context;
+        using var capture=new FrostCapture(monitor);
+        var device=capture.Device;
+        var context=capture.Context;
+        Console.Error.WriteLine($"DXGI output={capture.DisplayName} adapter={capture.AdapterName}");
         using var renderer=new FrostGpu(device,context);
-        using var capture=new FrostCapture(device,monitor);
         var desc=new Texture2DDescription(Format.B8G8R8A8_UNorm,(uint)w,(uint)h,1,1,BindFlags.RenderTarget);
         using var output=device.CreateTexture2D(desc);
         desc.Usage=ResourceUsage.Staging;
@@ -63,6 +60,6 @@ internal static class Program
             }))return;
             Thread.Sleep(15);
         }
-        throw new TimeoutException("No WGC frame");
+        throw new TimeoutException("No DXGI frame");
     }
 }

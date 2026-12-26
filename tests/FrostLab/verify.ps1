@@ -2,6 +2,8 @@
 param(
  [Parameter(Mandatory,ParameterSetName='Live')][string]$Exe,
  [Parameter(Mandatory,ParameterSetName='Self')][switch]$SelfTest,
+ [Parameter(ParameterSetName='Live')][ValidateRange(-1,255)][int]$ScreenIndex=-1,
+ [Parameter(ParameterSetName='Live')][switch]$Cover,
  [switch]$HighRange
 )
 $ErrorActionPreference='Stop'
@@ -22,6 +24,26 @@ public static class StudioFrostTest {
     [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(long point);
     [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
     [DllImport("dwmapi.dll")] public static extern int DwmFlush();
+    [DllImport("user32.dll")] public static extern bool SetWindowDisplayAffinity(IntPtr hwnd,uint affinity);
+    [DllImport("user32.dll")] public static extern bool GetWindowDisplayAffinity(IntPtr hwnd,out uint affinity);
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hwnd,uint direction);
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr hwnd,uint attr,out int value,int size);
+    // Hit-testing alone can miss click-through overlays and windows below
+    // the excluded cover. Reject other visible windows over the test card.
+    public static bool IsUnobstructed(IntPtr target, IntPtr cover, int[] bounds) {
+        var rect = new int[4];
+        var current = target;
+        for(int i=0;i<4096;i++) {
+            current = GetWindow(current,3); // GW_HWNDPREV
+            if(current==IntPtr.Zero) return true;
+            if(current==cover || !IsWindowVisible(current)) continue;
+            if(!GetWindowRect(current,rect)) return false;
+            if(rect[2]<=bounds[0] || rect[3]<=bounds[1] || rect[0]>=bounds[2] || rect[1]>=bounds[3]) continue;
+            if(DwmGetWindowAttribute(current,14,out int cloaked,4)==0 && cloaked!=0) continue;
+            return false;
+        }
+        return false;
+    }
     public static bool IsOurs(IntPtr hwnd, int x, int y) {
         return GetAncestor(WindowFromPoint(((long)y<<32)|(uint)x),2)==hwnd;
     }
@@ -56,9 +78,19 @@ function Assert-TargetVisible {
        ![StudioFrostTest]::GetWindowRect($form.Handle,$rect) -or
        ($rect[0]+200) -ne $left -or $rect[1] -ne $top -or
        ($rect[2]-$left) -ne 1100 -or $rect[3]-$top -ne 600) {throw 'Target geometry mismatch'}
+    $coverHandle=[intptr]::Zero
+    if($shield){
+        $coverHandle=$shield.Handle
+        [uint32]$affinity=0
+        if(![StudioFrostTest]::GetWindowDisplayAffinity($coverHandle,[ref]$affinity) -or $affinity -ne 17){
+            throw 'Window capture exclusion lost'
+        }
+    }
+    if(![StudioFrostTest]::IsUnobstructed($form.Handle,$coverHandle,$rect)){throw 'Calibration target covered by another window'}
     foreach($y in 8,300,591){
         for($x=-192;$x -lt 1100;$x+=32){
-            if(![StudioFrostTest]::IsOurs($form.Handle,$left+$x,$top+$y)){throw "Target occluded at $x,$y"}
+            $expected=if($shield -and $x -ge 0 -and $x -lt 900){$coverHandle}else{$form.Handle}
+            if(![StudioFrostTest]::IsOurs($expected,$left+$x,$top+$y)){throw "Target occluded at $x,$y"}
         }
     }
 }
@@ -68,14 +100,16 @@ function Get-GpuSamples {
     $previous=[StudioFrostTest]::SetThreadDpiAwarenessContext([intptr](-4))
     if(!$previous.ToInt64()){throw 'Cannot set physical pixel mode'}
     $form=$null
+    $shield=$null
     $bitmap=$null
     $proc=$null
     try{
-        $screen=[Windows.Forms.Screen]::AllScreens|Where-Object {!$_.Primary -and $_.WorkingArea.Width -ge 1300 -and $_.WorkingArea.Height -ge 600}|Select-Object -First 1
-        if(!$screen){throw 'No secondary screen fits the 900x600 test card plus its filter halo'}
+        $screen=$screens[$ScreenIndex]
+        if($screen.WorkingArea.Width -lt 1300 -or $screen.WorkingArea.Height -lt 600){throw "Screen $ScreenIndex cannot fit the calibration target"}
         $left=$screen.WorkingArea.X+[int](($screen.WorkingArea.Width-900)/2)
         $top=$screen.WorkingArea.Y+[int](($screen.WorkingArea.Height-600)/2)
         $form=[Windows.Forms.Form]::new()
+        $form.TopMost=$true
         $form.AutoScaleMode='None'
         $form.FormBorderStyle='None'
         $form.ShowInTaskbar=$false
@@ -96,8 +130,28 @@ function Get-GpuSamples {
         if(![StudioFrostTest]::SetWindowPos($form.Handle,[intptr](-1),($left-200),$top,1300,600,80)){throw 'Cannot place test card'}
         $form.Refresh()
         for($i=0;$i -lt 10;$i++){[Windows.Forms.Application]::DoEvents();Start-Sleep -Milliseconds 40}
+        # First show can recreate the form when crossing a DPI boundary.
+        if(![StudioFrostTest]::SetWindowPos($form.Handle,[intptr](-1),($left-200),$top,1300,600,80)){throw 'Cannot settle test card'}
+        [Windows.Forms.Application]::DoEvents()
         [void][StudioFrostTest]::DwmFlush()
         Assert-TargetVisible
+        if($Cover){
+            # The opaque foreground window must be absent from the duplicated texture.
+            $shield=[Windows.Forms.Form]::new()
+            $shield.FormBorderStyle='None'
+            $shield.AutoScaleMode='None'
+            $shield.ShowInTaskbar=$false
+            $shield.StartPosition='Manual'
+            $shield.TopMost=$true
+            $shield.BackColor=[Drawing.Color]::Magenta
+            $shield.Bounds=[Drawing.Rectangle]::new($left,$top,900,600)
+            if(![StudioFrostTest]::SetWindowDisplayAffinity($shield.Handle,17)){throw 'Cannot exclude test cover'}
+            if(![StudioFrostTest]::SetWindowPos($shield.Handle,[intptr](-1),$left,$top,900,600,80)){throw 'Cannot place test cover'}
+            $shield.Refresh()
+            [Windows.Forms.Application]::DoEvents()
+            [void][StudioFrostTest]::DwmFlush()
+            Assert-TargetVisible
+        }
         $si=[Diagnostics.ProcessStartInfo]::new()
         $si.FileName=(Resolve-Path -LiteralPath $Exe).Path
         $si.WorkingDirectory=Split-Path $si.FileName
@@ -117,18 +171,33 @@ function Get-GpuSamples {
         }
         if($proc.ExitCode -ne 0){throw "Lab exit $($proc.ExitCode): $($stderr.Result)"}
         Assert-TargetVisible
+        $identity=$stderr.Result.Trim()
+        if(!$identity.StartsWith("DXGI output=$($screen.DeviceName) adapter=")){throw "Unexpected output: $identity"}
+        Write-Host "$identity cover=$Cover"
         foreach($line in ($stdout.Result -split '\r?\n')){
             if(!$line.Trim()){continue}
             $line | ConvertFrom-Json
         }
     }finally{
         if($proc){if(!$proc.HasExited){$proc.Kill()};$proc.Dispose()}
+        if($shield){$shield.Dispose()}
         if($form){$form.Dispose()}
         if($bitmap){$bitmap.Dispose()}
         [void][StudioFrostTest]::SetThreadDpiAwarenessContext($previous)
     }
 }
 
+if(!$SelfTest){
+    Add-Type -AssemblyName System.Windows.Forms
+    $screens=@([Windows.Forms.Screen]::AllScreens|Sort-Object DeviceName)
+    if(!$screens.Count -or $ScreenIndex -ge $screens.Count){throw "Invalid screen index $ScreenIndex"}
+    if($ScreenIndex -eq -1){
+        for($index=0;$index -lt $screens.Count;$index++){
+            & $PSCommandPath -Exe $Exe -ScreenIndex $index -Cover:$Cover -HighRange:$HighRange
+        }
+        return
+    }
+}
 $samples=if($SelfTest){
     foreach($v in $values){[pscustomobject]@{sigma=$v;row=[StudioFrostTest]::Reference($v,[bool]$HighRange)}}
 }else{Get-GpuSamples}
@@ -178,7 +247,9 @@ $summary=for($i=0;$i -lt $values.Count;$i++){
 if(!$SelfTest){
     $resultsDir=Join-Path $env:TEMP StudioFrostLab
     New-Item $resultsDir -ItemType Directory -Force|Out-Null
-    $prefix=if($HighRange){"high-"}else{""}
+    $prefix="screen-$ScreenIndex-"
+    if($Cover){$prefix+="covered-"}
+    if($HighRange){$prefix+="high-"}
     $summary|Export-Csv (Join-Path $resultsDir ($prefix+"measurements.csv")) -NoTypeInformation
     $samples|ConvertTo-Json -Depth 5 -Compress|Set-Content (Join-Path $resultsDir ($prefix+"profiles.json")) -Encoding utf8
 }

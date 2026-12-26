@@ -22,6 +22,7 @@ sealed partial class SettingsWindow
     DesktopFrost? desktopRenderer;
     bool precisionRequested,precisionFailed,preciseVisible;
     bool windowActive;
+    int recoveryAttempts;
     void SetCadence(bool suspended){
         var interval=TimeSpan.FromMilliseconds(suspended?250:windowActive?50:125);
         if(renderTimer.Interval!=interval)renderTimer.Interval=interval;
@@ -45,12 +46,18 @@ sealed partial class SettingsWindow
             SetCadence(desktopRenderer.Suspended);
             if(!visible&&desktopRenderer.Suspended)StopPrecision();
             preciseVisible=visible;
+            if(visible)recoveryAttempts=0;
             if(visible!=previous)ApplyMaterial();
         }catch(Exception ex){
             App.Log(ex,"precise frost");
-            precisionFailed=true;
-            renderTimer.Stop();
             StopPrecision();
+            // Desktop switches and display changes invalidate the duplication session.
+            if(++recoveryAttempts<=3){
+                renderTimer.Interval=TimeSpan.FromMilliseconds(500 << (recoveryAttempts-1));
+            }else{
+                precisionFailed=true;
+                renderTimer.Stop();
+            }
             ApplyMaterial();
         }
     }
@@ -59,7 +66,11 @@ sealed partial class SettingsWindow
         if(precisionRequested==enabled)return;
         precisionRequested=enabled;
         precisionFailed=false;
-        if(enabled)renderTimer.Start();
+        recoveryAttempts=0;
+        if(enabled){
+            SetCadence(false);
+            renderTimer.Start();
+        }
         else{
             renderTimer.Stop();
             StopPrecision();

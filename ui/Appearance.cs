@@ -162,7 +162,7 @@ sealed partial class SettingsWindow
         var frost=MakeSlider("磨砂度",personal.blur,MaxFrost,"",v=>personal.blur=v);
         var transparency=MakeSlider("背景透明度",100-personal.opacity,100,"%",v=>{personal.opacity=100-v;Sync();});
         parameters.Children.Add(transparency);parameters.Children.Add(frost);
-        parameters.Children.Add(Note("精确磨砂会在本机采样当前屏幕。Windows 可能显示捕获边框，录屏时可能隐藏设置窗口。"));
+        parameters.Children.Add(Note("精确磨砂在本机处理当前屏幕画面。共享或录屏时，设置窗口可能隐藏。"));
         void Sync(){
             bool solid=personal.background=="solid";
             frost.Children.OfType<Slider>().Single().IsEnabled=!solid||personal.opacity<100;

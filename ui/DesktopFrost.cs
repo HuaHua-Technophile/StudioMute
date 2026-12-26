@@ -1,7 +1,6 @@
 using System.Numerics;
 using System.Runtime.InteropServices;
 using Microsoft.UI.Xaml.Controls;
-using Vortice.Direct3D;
 using Vortice.Direct3D11;
 using Vortice.DXGI;
 using WinRT;
@@ -29,8 +28,6 @@ internal sealed class DesktopFrost : IDisposable
     readonly SwapChainPanel panel;
     readonly nint hwnd;
     readonly IPanelNative native;
-    ID3D11Device? device;
-    ID3D11DeviceContext? context;
     FrostGpu? renderer;
     FrostCapture? capture;
     IDXGISwapChain2? chain;
@@ -38,7 +35,8 @@ internal sealed class DesktopFrost : IDisposable
     bool excluded;
     (int width,int height,float scaleX,float scaleY) dimensions;
     (int x,int y,float sigma)? last;
-    long firstFrameDeadline;
+    long frameDeadline;
+    bool retryPresent;
 
     public DesktopFrost(SwapChainPanel panel, nint hwnd)
     {
@@ -57,23 +55,40 @@ internal sealed class DesktopFrost : IDisposable
             if(!GetWindowDisplayAffinity(hwnd,out var check) || check!=0x11)
                 throw new InvalidOperationException("窗口排除未生效。");
         }
-        if(device==null){
-            D3D11.D3D11CreateDevice(null,DriverType.Hardware,DeviceCreationFlags.BgraSupport,
-                new[]{FeatureLevel.Level_11_0},out device,out context).CheckError();
-            renderer=new FrostGpu(device,context);
+        // Changing HMONITOR may imply a different GPU. Release the swap chain
+        // and the shader's device-bound resources before opening a new output.
+        ReleaseDisplay();
+        capture = new FrostCapture(monitor);
+        renderer = new FrostGpu(capture.Device, capture.Context);
+        display = monitor;
+    }
+
+    void ReleaseDisplay()
+    {
+        try
+        {
+            if (chain != null) native.SetSwapChain(0);
         }
-        capture?.Dispose();
-        capture=new FrostCapture(device,monitor);
-        display=monitor;
-        firstFrameDeadline=Environment.TickCount64+3000;
-        last=null;
+        finally
+        {
+            chain?.Dispose();
+            chain = null;
+            renderer?.Dispose();
+            renderer = null;
+            capture?.Dispose();
+            capture = null;
+            display = 0;
+            dimensions = default;
+            last = null;
+        }
     }
 
     void Resize(int width,int height,float sx,float sy)
     {
         if(dimensions==(width,height,sx,sy))return;
         if(chain==null){
-            using var dxgi=device!.QueryInterface<IDXGIDevice>();
+            var device=capture!.Device;
+            using var dxgi=device.QueryInterface<IDXGIDevice>();
             using var adapter=dxgi.GetAdapter();
             using var factory=adapter.GetParent<IDXGIFactory2>();
             var desc=new SwapChainDescription1 {
@@ -90,7 +105,8 @@ internal sealed class DesktopFrost : IDisposable
         }
         chain.MatrixTransform=Matrix3x2.CreateScale(1f/sx,1f/sy);
         dimensions=(width,height,sx,sy);
-        firstFrameDeadline=Environment.TickCount64+3000;
+        retryPresent = false;
+        frameDeadline = Environment.TickCount64 + 3000;
         last=null;
     }
 
@@ -113,38 +129,42 @@ internal sealed class DesktopFrost : IDisposable
         if(display!=monitor)Connect(monitor);
         Resize(width,height,sx,sy);
         float sigma=level;
-        bool redraw=last!=(x,y,sigma);
+        bool redraw=retryPresent || last!=(x,y,sigma);
         if(!GetWindowDisplayAffinity(hwnd,out var affinity)||affinity!=0x11)
             throw new InvalidOperationException("窗口捕获排除已失效。");
-        var generation=capture!.Generation;
-        bool rendered=capture.TryFrame(source=>{
-            using var output=chain!.GetBuffer<ID3D11Texture2D>(0);
-            renderer!.Render(source,output,x,y,sigma);
-            chain.Present(1,PresentFlags.None).CheckError();
-            last=(x,y,sigma);
-        },redraw);
-        if(generation!=capture.Generation){
-            last=null;
-            firstFrameDeadline=Environment.TickCount64+3000;
-        }
-        if(!rendered&&last==null&&Environment.TickCount64>firstFrameDeadline)
+        capture!.TryFrame(source =>
+        {
+            using var output = chain!.GetBuffer<ID3D11Texture2D>(0);
+            renderer!.Render(source, output, x, y, sigma);
+            var result = chain.Present(0, PresentFlags.DoNotWait);
+            if (result == Vortice.DXGI.ResultCode.WasStillDrawing)
+            {
+                // Keep the last visible buffer while the compositor is busy.
+                // Retry from the cached frame even when the desktop is static.
+                if (!retryPresent) frameDeadline = Environment.TickCount64 + 3000;
+                retryPresent = true;
+                return;
+            }
+            result.CheckError();
+            last = (x, y, sigma);
+            retryPresent = false;
+        }, redraw);
+        if ((last == null || retryPresent) && Environment.TickCount64 > frameDeadline)
             throw new TimeoutException("桌面采样超时。");
-        return last!=null;
+        return last != null;
     }
 
     public void Dispose()
     {
-        try{
-            try{capture?.Dispose();}
-            finally{if(chain!=null)native.SetSwapChain(0);}
-        }finally{
-            if(excluded && GetWindowDisplayAffinity(hwnd,out var current) && current==0x11)
-                SetWindowDisplayAffinity(hwnd,0);
-            context?.ClearState();
-            chain?.Dispose();
-            renderer?.Dispose();
-            context?.Dispose();
-            device?.Dispose();
+        try
+        {
+            ReleaseDisplay();
+        }
+        finally
+        {
+            if (excluded && GetWindowDisplayAffinity(hwnd, out var current) && current == 0x11)
+                SetWindowDisplayAffinity(hwnd, 0);
+            excluded = false;
         }
     }
 }
