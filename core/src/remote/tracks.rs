@@ -288,7 +288,7 @@ fn recent(force: bool) -> R<Vec<PathBuf>> {
             }
         }
     }
-    files.sort_by(|a, b| b.0.cmp(&a.0));
+    files.sort_by_key(|entry| std::cmp::Reverse(entry.0));
     if files == recent.sources && !recent.paths.is_empty() {
         recent.checked = Some(Instant::now());
         return Ok(recent.paths.clone());

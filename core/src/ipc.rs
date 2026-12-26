@@ -232,12 +232,10 @@ pub fn remote_title() -> Answer {
                 .eq_ignore_ascii_case("studiomute-core.exe")
                 && ProcessIdToSessionId(p.th32ProcessID, &mut session) != 0
                 && session > 0
+                && let Ok(t) = request(p.th32ProcessID, json!({"op":"title"}))
+                && !t.is_empty()
             {
-                if let Ok(t) = request(p.th32ProcessID, json!({"op":"title"})) {
-                    if !t.is_empty() {
-                        titles.insert(t);
-                    }
-                }
+                titles.insert(t);
             }
             more = Process32NextW(snap, &mut p)
         }

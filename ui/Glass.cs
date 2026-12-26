@@ -23,7 +23,7 @@ sealed partial class SettingsWindow
     readonly DispatcherTimer renderTimer=new(){Interval=TimeSpan.FromMilliseconds(16)};
     DesktopFrost? desktopRenderer;
     bool precisionRequested,precisionFailed,preciseVisible;
-    bool windowActive,rendering,frameQueued,glassClosed,movePending;
+    bool windowActive,rendering,frameQueued,glassClosed,movePending,recoveryQueued;
     int recoveryAttempts,requestedLevel;
     long retryAt,fastUntil,lastFollow;
     nuint moveTimer;
@@ -51,12 +51,29 @@ sealed partial class SettingsWindow
     }
 
     void StopPrecision(){
-        precisePanel.Opacity=0;
         preciseVisible=false;
         var renderer=desktopRenderer;
         desktopRenderer=null;
+        try{precisePanel.Opacity=0;}
+        catch(Exception ex){App.Log(ex,"frost panel cleanup");}
         try{renderer?.Dispose();}
         catch(Exception ex){App.Log(ex,"frost cleanup");}
+    }
+
+    // Desktop Duplication can stay unavailable longer than our retry budget
+    // while Windows is locked. Resume once on return without a permanent poll.
+    void RecoverPrecision(){
+        if(!precisionFailed||!precisionRequested||recoveryQueued||glassClosed||closing)return;
+        recoveryQueued=DispatcherQueue.TryEnqueue(()=>{
+            recoveryQueued=false;
+            if(!precisionFailed||!precisionRequested||glassClosed||closing)return;
+            precisionFailed=false;
+            recoveryAttempts=0;
+            retryAt=0;
+            SetCadence(false);
+            renderTimer.Start();
+            RequestFrame();
+        });
     }
 
     void RenderDesktop(){
@@ -136,10 +153,10 @@ sealed partial class SettingsWindow
 
     void ScheduleGlass(bool theme=false){
         themeDirty|=theme;
-        if(queued||closing)return;
+        if(queued||closing||glassClosed)return;
         queued=DispatcherQueue.TryEnqueue(()=>{
             queued=false;
-            if(closing||glassRoot==null)return;
+            if(closing||glassClosed||glassRoot==null)return;
             bool refresh=themeDirty;themeDirty=false;
             try{
                 if(refresh)ApplyGlass();else ApplyMaterial();
@@ -189,7 +206,7 @@ sealed partial class SettingsWindow
         root.Children.Add(precisePanel);
         Activated+=(_,args)=>{
             windowActive=args.WindowActivationState!=WindowActivationState.Deactivated;
-            if(windowActive)RequestFrame();
+            if(windowActive){RecoverPrecision();RequestFrame();}
         };
         precisePanel.SizeChanged+=(_,_)=>RequestFrame();
         renderTimer.Tick+=(_,_)=>RenderDesktop();
@@ -494,8 +511,11 @@ sealed partial class SettingsWindow
                     FollowWindow(final:true);
                     RequestFrame();
                     break;
-                case 0x0005: // WM_SIZE, including restore and minimize
                 case 0x007E: // WM_DISPLAYCHANGE
+                    RecoverPrecision();
+                    RequestFrame();
+                    break;
+                case 0x0005: // WM_SIZE, including restore and minimize
                 case 0x02E0: // WM_DPICHANGED
                     RequestFrame();
                     break;

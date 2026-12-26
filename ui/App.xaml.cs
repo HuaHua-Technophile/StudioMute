@@ -51,51 +51,6 @@ public partial class App : Application
 }
 
 
-sealed class Rule
-{
-    // A missing ID denotes an older single-rule file. It must be stable across
-    // deserializations, including the comparison after a drag or external edit.
-    public string id {get;set;}="";
-    [System.Text.Json.Serialization.JsonRequired]
-    public string host {get;set;}="local";
-    public string label {get;set;}="AI 人声";
-    public bool enabled {get;set;}=true;
-    [System.Text.Json.Serialization.JsonRequired]
-    public int track {get;set;}=2;
-    public int[] tracks {get;set;}=[];
-    public string song {get;set;}="";
-    public string trackId {get;set;}="";
-    public string group {get;set;}="all";
-    public string toggleKey {get;set;}="Ctrl+Alt+F8";
-    public string muteKey {get;set;}="";
-    public string liveKey {get;set;}="";
-    public string holdMuteKey {get;set;}="";
-    public string holdLiveKey {get;set;}="";
-    public string apps {get;set;}="";
-    public string screen {get;set;}="";
-    public string position {get;set;}="top-left";
-    public string mode {get;set;}="muted";
-    public string style {get;set;}="pill";
-    public string color {get;set;}="#BC3348";
-    public string liveColor {get;set;}="#117D60";
-    public string warnColor {get;set;}="#A1560B";
-    public int opacity {get;set;}=92;
-    public int size {get;set;}=18;
-    public int x {get;set;}=24;
-    public int y {get;set;}=24;
-    public int radius {get;set;}=18;
-    public int duration {get;set;}=2000;
-    public bool through {get;set;}=true;
-    public bool draggable {get;set;}
-    public bool excludeCapture {get;set;}
-    public bool topmost {get;set;}=true;
-    public bool animate {get;set;}
-    public bool advertise {get;set;}
-    public Rule[] rules {get;set;}=[];
-    public Rule Copy()=>JsonSerializer.Deserialize<Rule>(JsonSerializer.Serialize(this))!;
-    public IEnumerable<string> Keys()=>[toggleKey,muteKey,liveKey,holdMuteKey,holdLiveKey];
-}
-
 sealed class UiSettings
 {
     public string[] hosts {get;set;}=[];
@@ -186,7 +141,6 @@ sealed partial class SettingsWindow : Window
         }
         return rows;
     }
-    static (string screen,string position,int x,int y) LocationOf(Rule item)=>(item.screen,item.position,item.x,item.y);
     // A resident can write updated positions independently while the editor is open.
     // Merge drag-only changes; never silently overwrite an edit from another window.
     void SyncPositions(){
@@ -195,18 +149,9 @@ sealed partial class SettingsWindow : Window
         if(current==null||configVersion==null)throw new IOException("配置已在其他窗口更改，请重新打开设置。");
         var before=ParseRules(configVersion);
         var after=ParseRules(current);
-        if(before.Length!=after.Length)throw new IOException("规则已在其他窗口更改，请重新打开设置。");
-        for(int i=0;i<after.Length;i++){
-            var test=after[i].Copy();
-            (test.screen,test.position,test.x,test.y)=LocationOf(before[i]);
-            if(JsonSerializer.Serialize(test)!=JsonSerializer.Serialize(before[i]))throw new IOException("规则已在其他窗口更改，请重新打开设置。");
-        }
-        for(int i=0;i<after.Length;i++){
-            var edited=all.FirstOrDefault(r=>r.id==before[i].id);
-            if(edited!=null&&LocationOf(edited)==LocationOf(before[i]))
-                (edited.screen,edited.position,edited.x,edited.y)=LocationOf(after[i]);
-        }
+        Rule.MergePositions(before,after,all);
         configVersion=current;
+        if(page==Overlay)Render();
     }
     string device=LocalKey;
     StackPanel footer=null!;
@@ -500,7 +445,7 @@ sealed partial class SettingsWindow : Window
             StartupHint();
             startupStatus.Text=index<0?"发现多个启动项，请选择一种方式并重新应用。":
                 $"本机 {Environment.MachineName}  ·  当前启动方式  {startupMode.SelectedItem}"+(index==0?"":$"  ·  {startupRole.SelectedItem}");
-        }catch(Exception ex){startupStatus.Text=ex.Message;}
+        }catch(Exception ex){if(!closing)startupStatus.Text=ex.Message;}
         finally{
             startupBusy=false;
             if(!closing){
@@ -510,15 +455,19 @@ sealed partial class SettingsWindow : Window
         }
     }
 
-    static async Task<JsonElement> Call(string cmd,Rule cfg)
+    static async Task<JsonElement> Call(string cmd,Rule cfg,string? revision=null)
     {
         var exe=Path.Combine(AppContext.BaseDirectory,"studiomute-core.exe");
         if(!File.Exists(exe))throw new FileNotFoundException("设置目录中找不到 studiomute-core.exe。");
         var utf8=new UTF8Encoding(false);
-        var info=new ProcessStartInfo(exe,cmd){
+        var info=new ProcessStartInfo(exe){
             UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=AppContext.BaseDirectory,
             RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,
             StandardInputEncoding=utf8,StandardOutputEncoding=utf8,StandardErrorEncoding=utf8};
+        info.ArgumentList.Add(cmd);
+        if(cmd=="save")
+            info.ArgumentList.Add(revision==null?"missing":Convert.ToHexString(
+                System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(revision))));
         if(cmd!="states")App.TraceEvent(cmd,"start");var elapsed=Stopwatch.StartNew();
         using var p=Process.Start(info)??throw new InvalidOperationException("无法启动控制程序。");
         using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(cmd=="states"?3:30));
@@ -727,12 +676,14 @@ sealed partial class SettingsWindow : Window
             var first=Call("hosts",ActiveRule);
             var second=Call("screens",ActiveRule);
             await Task.WhenAll(first,second);
+            if(closing)return;
             aliases=first.Result.Deserialize<string[]>()??[];
             screens=second.Result.Deserialize<string[]>()??[];
             if(multicast)nearby=(await Call("discover",ActiveRule)).Deserialize<string[]>()??[];
+            if(closing)return;
             if(redraw||page is Desk or Overlay)Render();
             if(page is Desk or Overlay)result.Text=loadError??preferenceError??(multicast?$"局域网发现了 {nearby.Length} 台设备。连接前请核对 SSH 主机。":"已读取本机设备、SSH 别名和显示器。");
-        }catch(Exception ex){result.Text=ex.Message;}
+        }catch(Exception ex){if(!closing)result.Text=ex.Message;}
         finally{End();}
     }
     async Task RefreshStates(){
@@ -740,9 +691,7 @@ sealed partial class SettingsWindow : Window
         if(configVersion==null)return;
         var rev=epoch;collecting=true;
         try {
-            var prior=configVersion;
             SyncPositions();
-            if(prior!=configVersion&&page==Overlay)Render();
             var currentStates=(await Call("states",ActiveRule)).Deserialize<string[]>()??[];
             if(closing||rev!=epoch)return;
             SyncPositions();
@@ -751,7 +700,8 @@ sealed partial class SettingsWindow : Window
         }
         catch(Exception ex){if(!closing&&rev==epoch){
             states=[];resident.Text="后台未连接";
-            if(ex is IOException or JsonException or FormatException or UnauthorizedAccessException)
+            if(page is Desk or Hotkeys or Overlay &&
+               ex is IOException or JsonException or FormatException or UnauthorizedAccessException)
                 result.Text="配置发生变化，控制已暂停。请重新打开设置。"+ex.Message;
         }}
         finally{
@@ -781,6 +731,7 @@ sealed partial class SettingsWindow : Window
                 var app=Path.Combine(AppContext.BaseDirectory,"studiomute-core.exe");
                 using var proc=Process.Start(new ProcessStartInfo(app,"provision"){UseShellExecute=true,Verb="runas",WindowStyle=ProcessWindowStyle.Hidden})??throw new IOException("无法启动端口配置。");
                 await proc.WaitForExitAsync();
+                if(closing)return;
                 result.Text=proc.ExitCode switch{
                     0=>"端口已持久化，Windows MIDI 服务已设为自动。",
                     10=>"端口已保存。请重启 Windows 后打开 Studio One。",
@@ -788,7 +739,7 @@ sealed partial class SettingsWindow : Window
                 return;
             }
             var payload=cmd=="save"?Root():cmd=="preview"?Preview(r):r;
-            var reply=await Call(cmd,payload);
+            var reply=await Call(cmd,payload,configVersion);
             if(closing)return;
             if(cmd=="tracks"){
                 var snap=reply.Deserialize<Snapshot>(json)??throw new Exception("无法读取工程快照。");

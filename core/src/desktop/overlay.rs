@@ -668,6 +668,18 @@ impl Overlays {
         }
         if now >= self.dynamic {
             self.dynamic = now + Duration::from_millis(250);
+            // An IPC action against a different rule can invalidate this
+            // rule's aggregate before its next worker poll. The same applies
+            // to expired feedback after a long modal move or suspend.
+            if !self.demo {
+                for (i, c) in rules.iter().enumerate() {
+                    if matches!(self.status[i].value.as_str(), "LIVE" | "MUTED" | "MIXED")
+                        && cached_state(c) == "UNKNOWN"
+                    {
+                        self.update(i, c, "UNKNOWN", false, now);
+                    }
+                }
+            }
             if rules.iter().any(|c| c.screen == "mouse") {
                 let m = monitor_target(true);
                 if self.mouse != m {
@@ -822,8 +834,9 @@ impl Overlays {
         if !self.demo {
             let mut cfg = rules[0].clone();
             cfg.rules = rules[1..].to_vec();
-            if let Ok(bytes) = serde_json::to_vec_pretty(&cfg)
-                && path().and_then(|p| replace_config(&p, &bytes)).is_err()
+            if encode_config(&cfg)
+                .and_then(|bytes| replace_config(&path()?, &bytes))
+                .is_err()
             {
                 rules.clone_from_slice(&previous);
                 diagnostic("overlay save failed")

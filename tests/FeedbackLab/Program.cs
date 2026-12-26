@@ -8,6 +8,41 @@ static void Require(bool valid, string reason)
 string path = Path.Combine(Path.GetTempPath(), $"StudioMute-feedback-{Guid.NewGuid():N}.log");
 try
 {
+    var draft=new FeedbackReport.Draft("音轨状态", true);
+    Require(draft.IsUnsaved(null) && !draft.IsUnsaved(draft), "draft before and after export");
+    Require((draft with {IncludeLogs=false}).IsUnsaved(draft), "changed export consent");
+    Require(!(draft with {Description=" "}).IsUnsaved(draft), "empty draft");
+
+    var manual=new Rule{track=2,enabled=true};
+    Require(!manual.ChangeManualScope(2, [], "all") && manual.enabled, "unchanged manual target");
+    Require(manual.ChangeManualScope(2, [4], "all") && !manual.enabled, "new channel disarms rule");
+    manual.enabled=true;
+    Require(manual.ChangeManualScope(2, [4], "exclusive") && !manual.enabled, "changed routing disarms rule");
+    manual.enabled=true;
+    Require(manual.ChangeManualScope(4, [4], "exclusive") && !manual.enabled &&
+        manual.group=="all" && manual.tracks.Length==0, "primary cannot be an extra channel");
+
+    Rule[] baseline=[new(){id="a"},new(){id="b"}];
+    Rule[] remote=[baseline[0].Copy(), baseline[1].Copy()];
+    Rule[] editor=[baseline[1].Copy(), baseline[0].Copy()];
+    editor[1].label="草稿";
+    remote[0].x=100;
+    remote[1].y=200;
+    editor[0].y=300;
+    try{
+        Rule.MergePositions(baseline, remote, editor);
+        throw new InvalidOperationException("divergent edits accepted");
+    }catch(IOException){}
+    Require(editor[1].x==baseline[0].x && editor[0].y==300, "partial update on conflict");
+    editor[0].y=200;
+    Rule.MergePositions(baseline, remote, editor);
+    Require(editor[1].x==100 && editor[1].label=="草稿" && editor[0].y==200, "merge by id, retain draft");
+    remote[1].track=7;
+    try{
+        Rule.MergePositions(baseline, remote, editor);
+        throw new InvalidOperationException("non-location edit accepted");
+    }catch(IOException){}
+
     var absent = FeedbackReport.ReadTail(path);
     Require(absent.Lines.Length == 0 && absent.Notice == "暂无记录", "absent");
     File.WriteAllText(path, "");
@@ -18,6 +53,8 @@ try
     File.WriteAllText(path, new string('字', FeedbackReport.MaxBytes));
     var longLine = FeedbackReport.ReadTail(path);
     Require(longLine.Lines.Length == 0 && longLine.Notice!.Contains("过长"), "single huge line");
+    File.WriteAllText(path, "prefix\nfirst\n"+new string('x',FeedbackReport.MaxBytes-6));
+    Require(FeedbackReport.ReadTail(path).Lines[0]=="first", "complete first record at byte boundary");
     File.AppendAllLines(path, Enumerable.Range(0, 101).Select(i => $"line-{i}"));
     var tail = FeedbackReport.ReadTail(path);
     Require(tail.Lines.Length == 50 && tail.Lines[0] == "line-51" && tail.Lines[^1] == "line-100", "tail");
@@ -56,7 +93,7 @@ try
     Require(Compose(true, absent, absent).Contains("暂无记录"), "empty report");
     var portable = FeedbackReport.Compose("", new Version(1,2,3), true, 26100, false, absent, absent);
     Require(portable.Contains("便携版") && portable.Contains("请补充"), "empty draft");
-    Console.WriteLine("PASS: bounded log reads, missing/locked/oversized logs, category allowlist, privacy and opt-out.");
+    Console.WriteLine("PASS: manual routing, atomic position merge, draft consent, bounded log reads, category allowlist and privacy.");
 }
 finally
 {

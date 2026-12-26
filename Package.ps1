@@ -104,7 +104,10 @@ try {
         Assert-PackagePath $name
         [IO.File]::Copy((Join-Path $PSScriptRoot $name),$target)
         if ($tree) {
-            $blob = git hash-object --no-filters -- $target
+            # Apply the source path's Git normalization to the copied bytes.
+            # A clean core.autocrlf checkout may have CRLF in the worktree
+            # while the staged blob uses LF.
+            $blob = git hash-object "--path=$name" -- $target
             if ($LASTEXITCODE -or $blob -ne (git rev-parse --verify "${tree}:$name")) {
                 throw "Source differs from staged Git blob: $name"
             }

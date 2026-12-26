@@ -304,17 +304,44 @@ fn path() -> Result<PathBuf, String> {
         .ok_or("当前账户缺少 APPDATA")?;
     Ok(PathBuf::from(base).join("StudioMute/config.json"))
 }
-fn read_config() -> Result<Config, String> {
+fn sha256(data: &[u8]) -> Answer {
+    use windows_sys::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash};
+    let mut digest = [0u8; 32];
+    let len = data.len().try_into().map_err(|_| "校验数据过大")?;
+    let status = unsafe {
+        BCryptHash(
+            BCRYPT_SHA256_ALG_HANDLE,
+            std::ptr::null(),
+            0,
+            data.as_ptr(),
+            len,
+            digest.as_mut_ptr(),
+            32,
+        )
+    };
+    if status < 0 {
+        return Err(format!("校验失败 (0x{status:08X})"));
+    }
+    Ok(digest.iter().map(|b| format!("{b:02X}")).collect())
+}
+fn config_bytes(p: &std::path::Path) -> Result<Option<Vec<u8>>, String> {
     let mut bytes = Vec::new();
     use std::io::Read;
-    std::fs::File::open(path()?)
-        .map_err(err)?
-        .take(MAX_FRAME + 1)
+    let file = match std::fs::File::open(p) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(err(e)),
+    };
+    file.take(MAX_FRAME + 1)
         .read_to_end(&mut bytes)
         .map_err(err)?;
     if bytes.len() as u64 > MAX_FRAME {
         return Err("配置文件过大".into());
     }
+    Ok(Some(bytes))
+}
+fn read_config() -> Result<Config, String> {
+    let bytes = config_bytes(&path()?)?.ok_or("尚未保存控制规则")?;
     config_packet(packet(&bytes)?, true)
 }
 fn err(e: impl ToString) -> String {
@@ -425,7 +452,7 @@ fn run(cmd: &str) -> Result<Value, String> {
         }
         "save" => {
             c.validate()?;
-            desktop::save(&c)
+            desktop::save(&c, env::args().nth(2).as_deref())
         }
         _ => {
             if !matches!(cmd, "status" | "mute" | "live" | "toggle") {
@@ -582,8 +609,10 @@ mod tests {
             assert!(!valid_color(color))
         }
         assert!(Config::default().validate().is_ok());
-        let mut c = Config::default();
-        c.duration = -1;
+        let c = Config {
+            duration: -1,
+            ..Config::default()
+        };
         assert!(c.validate().is_err());
     }
 

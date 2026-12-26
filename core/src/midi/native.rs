@@ -1,6 +1,7 @@
 //! ABI for the pinned Microsoft Windows.Devices.Midi2 Preview 15 WinRT SDK.
 //! IDs + vtable order: microsoft/MIDI tag inbox-preview-15, src/in-box/
 //! Inc/midi_sdk_idl_defs.h and Client/WinRT/core/Midi{Api,Loopback*}.idl.
+use crate::sha256;
 use std::{ffi::c_void, os::windows::ffi::OsStrExt, ptr::null_mut};
 use windows_sys::{Win32::System::LibraryLoader::*, core::GUID};
 type P = *mut c_void;
@@ -88,26 +89,6 @@ fn endpoint(factory: &Obj, n: &str, id: &str) -> Result<Obj> {
     let desc = H::new("StudioMute")?;
     let uid = H::new(id)?;
     Obj::from(unsafe { ctor(factory.0, name.0, desc.0, uid.0, &mut p) }, p)
-}
-fn sha256(data: &[u8]) -> Result<String> {
-    use windows_sys::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash};
-    let mut digest = [0u8; 32];
-    let len = data.len().try_into().map_err(|_| "MIDI SDK 文件过大")?;
-    let status = unsafe {
-        BCryptHash(
-            BCRYPT_SHA256_ALG_HANDLE,
-            std::ptr::null(),
-            0,
-            data.as_ptr(),
-            len,
-            digest.as_mut_ptr(),
-            32,
-        )
-    };
-    if status < 0 {
-        return Err(format!("MIDI SDK 校验失败 (0x{status:08X})"));
-    }
-    Ok(digest.iter().map(|b| format!("{b:02X}")).collect())
 }
 // The vtable offsets above are valid only for the Preview 15 x64 build
 // pinned in Prepare-Midi.ps1. Deny writes/deletes throughout loading.
@@ -310,12 +291,11 @@ fn saved(manager: &Obj) -> Result<bool> {
             let b = entry.get(8)?;
             let ports = (a.text(6)?, a.text(8)?, b.text(6)?, b.text(8)?);
             matched = inspect(matched, &ports.0, &ports.1, &ports.2, &ports.3)?;
-            if matched && (ports.1 == ID_A || ports.3 == ID_B) {
-                if a.bool_at(14)? || b.bool_at(14)? {
-                    return Err(
-                        "已保存的 StudioMute 端口仅支持 UMP，无法用作 WinMM 控制器。".into(),
-                    );
-                }
+            if matched
+                && (ports.1 == ID_A || ports.3 == ID_B)
+                && (a.bool_at(14)? || b.bool_at(14)?)
+            {
+                return Err("已保存的 StudioMute 端口仅支持 UMP，无法用作 WinMM 控制器。".into());
             }
         }
         Ok(matched)

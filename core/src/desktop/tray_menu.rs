@@ -1,5 +1,5 @@
 //! Keep USER32's menu loop, keyboard navigation, dismissal and accessible
-//! names. Only paint the two rows; contrast themes use standard menus.
+//! names. Only paint the rows; contrast themes use standard menus.
 use super::*;
 use std::{cell::Cell, io::Read, mem::size_of};
 use windows_sys::Win32::{

@@ -9,6 +9,11 @@ internal static class FeedbackReport
     internal const int MaxBytes = 64 * 1024;
     internal const int MaxLines = 50;
     internal sealed record LogTail(string[] Lines, string? Notice);
+    internal readonly record struct Draft(string Description, bool IncludeLogs)
+    {
+        internal bool IsUnsaved(Draft? saved) =>
+            !string.IsNullOrWhiteSpace(Description) && this != saved;
+    }
 
     internal static LogTail ReadTail(string path)
     {
@@ -18,12 +23,13 @@ internal static class FeedbackReport
                 FileShare.ReadWrite | FileShare.Delete);
             var end = file.Length;
             var start = Math.Max(0, end - MaxBytes);
-            file.Position = start;
+            file.Position = Math.Max(0, start - 1);
+            bool partial = start > 0 && file.ReadByte() != '\n';
             var bytes = new byte[(int)(end - start)];
             int count = file.ReadAtLeast(bytes, bytes.Length, throwOnEndOfStream: false);
             var content = Encoding.UTF8.GetString(bytes, 0, count);
             // A byte offset can land inside a UTF-8 sequence or a partial record.
-            if (start > 0)
+            if (partial)
             {
                 int boundary = content.IndexOf('\n');
                 if (boundary < 0) return new([], "单条日志过长，已跳过");

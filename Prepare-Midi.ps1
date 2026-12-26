@@ -4,6 +4,7 @@
 [CmdletBinding()]
 param([string]$Destination = "$PSScriptRoot\dist", [string]$Package)
 $ErrorActionPreference = 'Stop'
+$Destination = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Destination)
 $packageHash = '267A321F3D07AB4C6702684C674CF001F4198A91CC73D5D061DD03F160FF5C3F'
 $dllHash = '3FFFEBB5809C2621C27D21ACEA5F778E5A691850189D8750AD5CFBE218A24D94'
 $url = 'https://github.com/microsoft/MIDI/releases/download/inbox-preview-15/Windows.Devices.Midi2.0.99.107-preview.15.nupkg'
@@ -19,8 +20,14 @@ foreach ($path in @($Destination,$file,(Join-Path $Destination 'Windows.Devices.
     }
 }
 [void](New-Item -ItemType Directory -Force -Path $Destination)
-Copy-Item -LiteralPath "$PSScriptRoot\Windows.Devices.Midi2.LICENSE.txt" -Destination $Destination -Force
-if (!$Package -and (Test-MidiHash $file $dllHash)) { Write-Output "Verified $file"; return }
+. "$PSScriptRoot\Publish-Build.ps1"
+$outputs = [ordered]@{}
+$outputs[(Join-Path $Destination 'Windows.Devices.Midi2.LICENSE.txt')] = "$PSScriptRoot\Windows.Devices.Midi2.LICENSE.txt"
+if (!$Package -and (Test-MidiHash $file $dllHash)) {
+    Publish-BuildFiles $outputs
+    Write-Output "Verified $file"
+    return
+}
 $work = Join-Path $env:TEMP ("StudioMute-Midi-" + [guid]::NewGuid().ToString('N'))
 [void](New-Item -ItemType Directory -Path $work)
 try {
@@ -51,7 +58,8 @@ try {
         } finally { $zip.Dispose() }
     }
     if (!(Test-MidiHash $dll $dllHash)) { throw 'Invalid MIDI SDK DLL SHA256.' }
-    Copy-Item -LiteralPath $dll -Destination $file -Force
+    $outputs[$file] = $dll
+    Publish-BuildFiles $outputs
     if (!(Test-MidiHash $file $dllHash)) { throw 'MIDI SDK copy failed.' }
     Write-Output "Verified $file"
 } finally {

@@ -7,5 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../ui/FeedbackReport.cs" Link="FeedbackReport.cs" />
+    <Compile Include="../../ui/RuleState.cs" Link="RuleState.cs" />
   </ItemGroup>
 </Project>

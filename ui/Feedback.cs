@@ -10,9 +10,11 @@ sealed partial class SettingsWindow
 {
     const string ProjectAddress = "https://github.com/HuaHua-Technophile/StudioMute";
     const string IssueAddress = ProjectAddress + "/issues/new";
-    string feedbackDraft = "", savedFeedbackDraft = "";
+    string feedbackDraft = "";
+    FeedbackReport.Draft? savedFeedbackDraft;
+    FeedbackReport.Draft CurrentDraft => new(feedbackDraft, includeFeedbackLogs);
     bool includeFeedbackLogs = true, savingFeedback;
-    bool HasFeedbackDraft => !string.IsNullOrWhiteSpace(feedbackDraft) && feedbackDraft != savedFeedbackDraft;
+    bool HasFeedbackDraft => CurrentDraft.IsUnsaved(savedFeedbackDraft);
 
     async Task OpenProject(bool issue, TextBlock status)
     {
@@ -55,7 +57,7 @@ sealed partial class SettingsWindow
         }
     }
 
-    async void SaveFeedback(string report, string draft)
+    async void SaveFeedback(string report, FeedbackReport.Draft draft)
     {
         if (savingFeedback) return;
         savingFeedback = true;
@@ -73,7 +75,9 @@ sealed partial class SettingsWindow
                 throw new IOException();
             await File.WriteAllTextAsync(selected.Path, report);
             savedFeedbackDraft = draft;
-            if (!closing && page == Logs) result.Text = "已将预览内容保存为文本，尚未提交。";
+            if (!closing && page == Logs) result.Text = draft == CurrentDraft
+                ? "已将预览内容保存为文本，尚未提交。"
+                : "已导出先前的预览，当前草稿仍有修改。";
         }
         catch (Exception ex)
         {
@@ -123,7 +127,7 @@ sealed partial class SettingsWindow
             if (CopyFeedback(preview.Text, result)) _ = OpenProject(true, result);
         }, true);
         var copy = Btn("仅复制", () => CopyFeedback(preview.Text, result));
-        var export = Btn("另存为文本…", () => SaveFeedback(preview.Text, feedbackDraft));
+        var export = Btn("另存为文本…", () => SaveFeedback(preview.Text, CurrentDraft));
         area.Children.Add(Card("向作者反馈", "\uE939",
             Note("GitHub Issues 公开可见。请勿填写账号、密钥或私人路径。复制后请在网页粘贴并确认提交。"),
             description, Split(attach, Btn("刷新日志", Render)),

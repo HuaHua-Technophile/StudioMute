@@ -4,13 +4,16 @@ param([string]$MidiPackage)
 $ErrorActionPreference = 'Stop'
 $dir = Join-Path $PSScriptRoot 'dist'
 $agent = Join-Path $PSScriptRoot 'agent'
-$stage = Join-Path $env:TEMP ('StudioMute-publish-' + [guid]::NewGuid().ToString('N'))
+$work = Join-Path $env:TEMP ('StudioMute-build-' + [guid]::NewGuid().ToString('N'))
+$stage = Join-Path $work 'publish'
 $originalPath = $env:Path
 $originalTarget = $env:CARGO_TARGET_DIR
 $originalFlags = $env:CARGO_ENCODED_RUSTFLAGS
 try {
-    [void](New-Item -ItemType Directory -Path $stage)
-    $env:CARGO_TARGET_DIR = Join-Path $env:TEMP 'StudioMute-target'
+    [void](New-Item -ItemType Directory -Path $stage -Force)
+    # A different checkout can finish compiling between cargo build and
+    # Copy-Item. Keep all binaries from this source snapshot private.
+    $env:CARGO_TARGET_DIR = Join-Path $work 'rust'
     if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
         $env:Path = "$HOME\.cargo\bin;$env:Path"
     }
@@ -24,7 +27,11 @@ try {
         cargo build --locked --release
         if ($LASTEXITCODE) { throw "Rust build failed" }
     } finally { Pop-Location }
-    dotnet publish "$PSScriptRoot\ui\StudioMute.Settings.csproj" -c Release --no-self-contained -o $stage -p:DebugType=None
+    dotnet build "$PSScriptRoot\tests\FeedbackLab\FeedbackLab.csproj" -c Release --artifacts-path "$work\checks" -o "$work\check-bin"
+    if ($LASTEXITCODE) { throw "Settings tests failed to build" }
+    dotnet "$work\check-bin\FeedbackLab.dll"
+    if ($LASTEXITCODE) { throw "Settings tests failed" }
+    dotnet publish "$PSScriptRoot\ui\StudioMute.Settings.csproj" -c Release --no-self-contained -o $stage -p:DebugType=None "-p:BaseIntermediateOutputPath=$work\obj/" "-p:BaseOutputPath=$work\bin/"
     if ($LASTEXITCODE) { throw "WinUI publish failed" }
     & "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:winexe "/win32icon:$PSScriptRoot\assets\StudioMute.ico" /platform:x64 /r:System.ServiceProcess.dll "/out:$stage\StudioMute.Startup.exe" "$PSScriptRoot\startup\Startup.cs"
     if ($LASTEXITCODE) { throw "Startup helper build failed" }
@@ -55,8 +62,9 @@ try {
     $env:Path = $originalPath
     $env:CARGO_TARGET_DIR = $originalTarget
     $env:CARGO_ENCODED_RUSTFLAGS = $originalFlags
-    if (Test-Path -LiteralPath $stage) {
-        Get-ChildItem -LiteralPath $stage -File -Force | Remove-Item -Force
-        if (!(Get-ChildItem -LiteralPath $stage -Force)) { Remove-Item -LiteralPath $stage }
+    if ([IO.Directory]::Exists($work) -and
+        [IO.Path]::GetDirectoryName($work) -eq [IO.Path]::TrimEndingDirectorySeparator($env:TEMP) -and
+        [IO.Path]::GetFileName($work) -match '^StudioMute-build-[a-f0-9]{32}$') {
+        [IO.Directory]::Delete($work,$true)
     }
 }

@@ -41,7 +41,17 @@ struct Claim(HANDLE);
 impl Claim {
     fn take(role: &str) -> Result<Self, String> {
         use windows_sys::Win32::System::Threading::CreateMutexW;
-        let name = wide(&format!(r"Local\{}.{}", host_class()?, role));
+        // A profile can be edited from a second Windows session (e.g. SSH).
+        // Only the writer gate is shared. Listeners remain session-local.
+        let name = if role == "Save" {
+            let identity = path()?.to_string_lossy().to_uppercase();
+            wide(&format!(
+                r"Global\StudioMute.Save.{}",
+                sha256(identity.as_bytes())?
+            ))
+        } else {
+            wide(&format!(r"Local\{}.{}", host_class()?, role))
+        };
         unsafe {
             let handle = CreateMutexW(null(), 0, name.as_ptr());
             if handle.is_null() {
@@ -189,7 +199,8 @@ fn tray(h: HWND, add: bool) {
             uID: 1,
             uFlags: NIF_ICON | NIF_TIP | NIF_MESSAGE | NIF_SHOWTIP,
             uCallbackMessage: TRAY,
-            hIcon: LoadIconW(GetModuleHandleW(null()), 1usize as *const u16),
+            // MAKEINTRESOURCEW(1): integer ID from build.rs, not a string pointer.
+            hIcon: LoadIconW(GetModuleHandleW(null()), std::ptr::without_provenance(1)),
             ..Default::default()
         };
         let tip = wide("StudioMute · 双击打开设置，右键查看菜单");
@@ -262,6 +273,20 @@ fn tray_action(h: HWND, w: WPARAM, l: LPARAM) {
         }
     }
 }
+fn encode_config(config: &Config) -> Result<Vec<u8>, String> {
+    let bytes = serde_json::to_vec_pretty(config).map_err(err)?;
+    if bytes.len() as u64 > MAX_FRAME {
+        return Err("保存后的配置过大，请精简规则".into());
+    }
+    Ok(bytes)
+}
+#[test]
+fn drag_and_save_respect_read_limit() {
+    let mut c = Config::default();
+    assert!(encode_config(&c).is_ok());
+    c.toggle_key = "A".repeat(MAX_FRAME as usize);
+    assert!(encode_config(&c).is_err());
+}
 fn replace_config(p: &std::path::Path, data: &[u8]) -> Answer {
     use std::io::Write;
     let tmp = p.with_extension(format!("{}.tmp", std::process::id()));
@@ -310,21 +335,42 @@ pub fn ensure() -> Answer {
     }
     Err("后台正在切换，请稍后重试".into())
 }
-pub fn save(c: &Config) -> Answer {
+// WinUI passes the revision it edited. Compare under the same writer lock
+// used by overlay drags, before stopping any running listener.
+fn check_revision(previous: Option<&[u8]>, expected: Option<&str>) -> Result<(), String> {
+    let Some(expected) = expected else {
+        return Ok(());
+    };
+    let matches = match previous {
+        None => expected == "missing",
+        Some(bytes) => sha256(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes))? == expected,
+    };
+    if !matches {
+        return Err("规则已在其他窗口更改，未覆盖。请撤销更改或重新打开设置后再编辑。".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn stale_write_is_rejected_before_listener_shutdown() {
+    let rev = sha256(b"{}").unwrap();
+    assert!(check_revision(None, Some("missing")).is_ok());
+    assert!(check_revision(Some(b"{}"), Some("missing")).is_err());
+    assert!(check_revision(None, Some(&rev)).is_err());
+    assert!(check_revision(Some(b"\xef\xbb\xbf{}"), Some(&rev)).is_ok());
+    assert!(check_revision(Some(b"{ }"), Some(&rev)).is_err());
+    assert!(check_revision(Some(b"{}"), None).is_ok());
+}
+
+pub fn save(c: &Config, expected: Option<&str>) -> Answer {
     c.validate()?;
     let _save = Claim::take("Save")?;
     let rules = c.bindings();
     let p = path()?;
     fs::create_dir_all(p.parent().unwrap()).map_err(err)?;
-    let bytes = serde_json::to_vec_pretty(c).map_err(err)?;
-    if bytes.len() as u64 > MAX_FRAME {
-        return Err("保存后的配置过大，请精简规则".into());
-    }
-    let old = match fs::read(&p) {
-        Ok(v) => Some(v),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-        Err(e) => return Err(e.to_string()),
-    };
+    let bytes = encode_config(c)?;
+    let old = config_bytes(&p)?;
+    check_revision(old.as_deref(), expected)?;
     let running = !hwnd().is_null();
     let idle = running && mode().as_deref() == Ok("IDLE");
     if !running && resident_present() {

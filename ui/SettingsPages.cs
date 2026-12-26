@@ -287,24 +287,25 @@ sealed partial class SettingsWindow
         var clone=Btn("复制",()=>{selected=all.IndexOf(r);AddRule(true);});clone.IsEnabled=all.Count<32;
         var remove=Btn("移除",()=>{selected=all.IndexOf(r);RemoveRule();});remove.IsEnabled=all.Count>1;
         var content=Col(Split(Text("编辑绑定",17,true),Row(clone,remove,done)),Split(name,enable),choice);
+        void EditManual(int primary,IEnumerable<int> extra,string action){
+            if(!r.ChangeManualScope(primary,extra,action))return;
+            confirmedTargets.Remove(r);
+            Mark();
+            Render();
+            result.Text="绑定范围已更改。请核对全部通道和联动方式，重新确认后启用规则。";
+        }
         var manual=Choice("主通道",Enumerable.Range(1,8).Select(i=>$"通道 {i:00}").ToArray(),r.track-1,i=>{
-            if(r.track==i+1)return;
-            r.track=i+1;r.tracks=r.tracks.Where(t=>t!=r.track).ToArray();
-            if(r.tracks.Length==0)r.group="all";
-            confirmedTargets.Remove(r);r.enabled=false;Mark();Render();
-            result.Text="主通道已更改。请重新确认手动通道并启用规则。";
+            if(r.track!=i+1)EditManual(i+1,r.tracks,r.group);
         },120);
-        var group=Choice("联动方式",["同时控制","互斥切换"],r.group=="exclusive"?1:0,i=>{r.group=i==1?"exclusive":"all";Mark();},120);
+        var group=Choice("联动方式",["同时控制","互斥切换"],r.group=="exclusive"?1:0,
+            i=>EditManual(r.track,r.tracks,i==1?"exclusive":"all"),120);
         group.IsEnabled=r.tracks.Length>0;
         var extras=Col();
         foreach(var numbers in Enumerable.Range(1,8).Where(t=>t!=r.track).Chunk(4)){
             var row=Row();
             foreach(var n in numbers){
                 var check=Check(n.ToString("00"),r.tracks.Contains(n),v=>{
-                    r.tracks=v?r.tracks.Append(n).Distinct().Order().ToArray():r.tracks.Where(t=>t!=n).ToArray();
-                    group.IsEnabled=r.tracks.Length>0;
-                    if(!group.IsEnabled){r.group="all";group.SelectedIndex=0;}
-                    Mark();
+                    EditManual(r.track,v?r.tracks.Append(n):r.tracks.Where(t=>t!=n),r.group);
                 });check.MinWidth=50;
                 AutomationProperties.SetName(check,$"附加通道 {n:00}");row.Children.Add(check);
             }
@@ -322,7 +323,7 @@ sealed partial class SettingsWindow
             content.Children.Add(extras);
             var confirm=Btn(confirmedTargets.Contains(r)?"再次确认手动通道":"确认手动通道",()=>{
                 ConfirmTarget(r);Mark();Render();
-                result.Text=$"已确认 {HostName(r.host)} · {Channels(r)}。可启用规则。";
+                result.Text=$"已确认 {HostName(r.host)} · {Channels(r)} · {(r.group=="exclusive"?"互斥切换":"同时控制")}。可启用规则。";
             });confirm.IsEnabled=loadError==null;content.Children.Add(confirm);
             content.Children.Add(Note("手动绑定只认当前分组的通道编号。切换工程或重排音轨后，请重新核对。"));
         }

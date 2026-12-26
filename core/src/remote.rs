@@ -19,7 +19,7 @@ use std::{
         mpsc::{self, Receiver},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const NO_WINDOW: u32 = 0x08000000;
@@ -42,17 +42,17 @@ fn parse_hosts(config: &str) -> Vec<String> {
     let mut result = vec![];
     for line in config.trim_start_matches('\u{feff}').lines() {
         let line = line.split('#').next().unwrap_or("").trim_start();
-        if let Some((key, aliases)) = line.split_once([' ', '\t', '=']) {
-            if key.eq_ignore_ascii_case("Host") {
-                for token in aliases
-                    .trim_start()
-                    .trim_start_matches('=')
-                    .split_whitespace()
-                {
-                    let name = token.trim_matches('"');
-                    if valid_host(name) && !name.eq_ignore_ascii_case("local") {
-                        result.push(name.to_owned());
-                    }
+        if let Some((key, aliases)) = line.split_once([' ', '\t', '='])
+            && key.eq_ignore_ascii_case("Host")
+        {
+            for token in aliases
+                .trim_start()
+                .trim_start_matches('=')
+                .split_whitespace()
+            {
+                let name = token.trim_matches('"');
+                if valid_host(name) && !name.eq_ignore_ascii_case("local") {
+                    result.push(name.to_owned());
                 }
             }
         }
@@ -178,8 +178,39 @@ pub fn probe(host: &str) -> Result<String, String> {
         .ok_or("未收到 StudioMute 设备信息")?;
     Ok(text.to_owned())
 }
-type Session = Arc<Mutex<Option<Link>>>;
-static SESSIONS: LazyLock<Mutex<HashMap<String, Session>>> =
+// The resident can poll many rules on one offline host. Keep failed initial
+// handshakes from turning into one new SSH login per rule per second.
+#[derive(Default)]
+struct Session {
+    link: Option<Link>,
+    failures: u8,
+    retry_at: Option<Instant>,
+}
+impl Session {
+    fn record(&mut self, now: Instant, fresh: bool, success: bool) {
+        if success || !fresh {
+            // A previously working connection can break at any time. Permit
+            // the next request to reconnect immediately; don't replay this one.
+            self.failures = 0;
+            self.retry_at = None;
+        } else {
+            let delay = (1u64 << self.failures).min(30);
+            self.failures = (self.failures + 1).min(5);
+            self.retry_at = Some(now + Duration::from_secs(delay));
+        }
+    }
+    fn check(&self, now: Instant) -> Result<(), String> {
+        if let Some(deadline) = self.retry_at
+            && now < deadline
+        {
+            let wait = (deadline - now).as_millis().div_ceil(1000);
+            return Err(format!("SSH 连接失败，{wait} 秒后可重试。本次操作未发送。"));
+        }
+        Ok(())
+    }
+}
+type SharedSession = Arc<Mutex<Session>>;
+static SESSIONS: LazyLock<Mutex<HashMap<String, SharedSession>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn validate(track: u8, action: &str) -> Result<(), String> {
@@ -211,16 +242,24 @@ fn exchange(host: &str, payload: Value) -> Result<Value, String> {
         sessions.entry(key).or_default().clone()
     };
     let mut slot = connection.lock().map_err(|_| "请重启远程控制器")?;
-    let mut link = match slot.take() {
-        Some(mut l) => {
-            if matches!(l.child.try_wait(), Ok(None)) {
-                l
-            } else {
-                new_agent(host)?
-            }
+    slot.check(Instant::now())?;
+    let mut link = slot.link.take();
+    let fresh = link
+        .as_mut()
+        .is_none_or(|l| !matches!(l.child.try_wait(), Ok(None)));
+    let response = (|| {
+        if fresh {
+            link = Some(new_agent(host)?);
         }
-        None => new_agent(host)?,
-    };
+        transact(link.as_mut().ok_or("连接未建立")?, payload)
+    })();
+    slot.record(Instant::now(), fresh, response.is_ok());
+    if response.is_ok() {
+        slot.link = link;
+    }
+    response
+}
+fn transact(link: &mut Link, payload: Value) -> Result<Value, String> {
     link.input
         .write_all(format!("{payload}\n").as_bytes())
         .map_err(|_| "连接中断，未重发控制指令")?;
@@ -229,7 +268,6 @@ fn exchange(host: &str, payload: Value) -> Result<Value, String> {
     if !packet["ok"].is_boolean() || packet.get("result").is_none() {
         return Err("机架端响应不完整".into());
     }
-    *slot = Some(link);
     Ok(packet)
 }
 fn new_agent(host: &str) -> Result<Link, String> {
@@ -319,6 +357,23 @@ pub fn disconnect() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_failed_new_sessions_back_off() {
+        let mut s = Session::default();
+        let mut now = Instant::now();
+        s.record(now, false, false);
+        assert!(s.check(now).is_ok());
+        for seconds in [1, 2, 4, 8, 16, 30, 30] {
+            s.record(now, true, false);
+            assert!(s.check(now).is_err());
+            now += Duration::from_secs(seconds);
+            assert!(s.check(now - Duration::from_millis(1)).is_err());
+            assert!(s.check(now).is_ok());
+        }
+        s.record(now, true, true);
+        s.record(now, true, false);
+        assert!(s.check(now + Duration::from_secs(1)).is_ok());
+    }
     #[test]
     fn aliases_ignore_patterns_and_comments() {
         assert_eq!(

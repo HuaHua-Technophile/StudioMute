@@ -276,7 +276,7 @@ mod tests {
     #[test]
     fn a_slow_poll_releases_pending_input_only_on_success() {
         let config = Config::default();
-        let key = Keys::parse(&[config.clone()]).unwrap().0[0].clone();
+        let key = Keys::parse(std::slice::from_ref(&config)).unwrap().0[0].clone();
         let (tx, _) = mpsc::channel();
         let mut worker = Worker::new(0, config, tx, Arc::new(AtomicBool::new(false)));
         let (sender, receiver) = mpsc::channel();
@@ -304,7 +304,7 @@ mod tests {
             toggle_key: String::new(),
             ..Config::default()
         };
-        let key = Keys::parse(&[config.clone()]).unwrap().0[0].clone();
+        let key = Keys::parse(std::slice::from_ref(&config)).unwrap().0[0].clone();
         let (tx, _) = mpsc::channel();
         let mut worker = Worker::new(0, config, tx, Arc::new(AtomicBool::new(false)));
         worker.holding = true;

@@ -11,8 +11,13 @@ type Gate = Arc<Mutex<()>>;
 const COMMAND_WAIT: Duration = Duration::from_secs(4);
 pub(crate) const BUSY: &str = "设备正在处理另一条指令，请重试";
 static GATES: LazyLock<Mutex<HashMap<String, Gate>>> = LazyLock::new(Default::default);
-static STATES: LazyLock<Mutex<HashMap<String, (String, Instant)>>> =
-    LazyLock::new(Default::default);
+struct Feedback {
+    host: String,
+    mask: u16,
+    value: String,
+    when: Instant,
+}
+static STATES: LazyLock<Mutex<HashMap<String, Feedback>>> = LazyLock::new(Default::default);
 struct Snapshot {
     host: String,
     targets: Vec<u8>,
@@ -28,12 +33,35 @@ static HELD: LazyLock<Mutex<HashMap<String, Snapshot>>> = LazyLock::new(Default:
 fn key(c: &Config) -> String {
     json!([c.host, c.id, c.song, c.track, c.tracks, c.group, c.track_id]).to_string()
 }
+fn channels(c: &Config) -> u16 {
+    std::iter::once(&c.track)
+        .chain(&c.tracks)
+        .fold(0, |mask, &n| mask | (1u16 << n))
+}
 pub(crate) fn cache_state(c: &Config, s: &str) {
+    remember(c, s, false);
+}
+fn remember(c: &Config, s: &str, changed: bool) {
     let mut states = STATES.lock().unwrap_or_else(|e| e.into_inner());
-    if states.len() > 128 {
-        states.retain(|_, v| v.1.elapsed().as_secs() < 10)
+    let mask = channels(c);
+    if changed {
+        // A single-channel change also invalidates the previous summary of
+        // every group containing that strip. Never infer a group's new state
+        // from one member (or carry over a previously verified track ID).
+        states.retain(|_, v| v.mask & mask == 0 || !v.host.eq_ignore_ascii_case(&c.host));
     }
-    states.insert(key(c), (s.to_owned(), Instant::now()));
+    if states.len() > 128 {
+        states.retain(|_, v| v.when.elapsed().as_secs() < 10)
+    }
+    states.insert(
+        key(c),
+        Feedback {
+            host: c.host.clone(),
+            mask,
+            value: s.to_owned(),
+            when: Instant::now(),
+        },
+    );
 }
 pub(crate) fn cached_state(c: &Config) -> String {
     if !c.enabled {
@@ -44,8 +72,8 @@ pub(crate) fn cached_state(c: &Config) -> String {
         .ok()
         .and_then(|m| {
             m.get(&key(c))
-                .filter(|v| v.1.elapsed() < Duration::from_secs(3))
-                .map(|v| v.0.clone())
+                .filter(|v| v.when.elapsed() < Duration::from_secs(3))
+                .map(|v| v.value.clone())
         })
         .unwrap_or_else(|| "UNKNOWN".into())
 }
@@ -212,6 +240,13 @@ fn execute(c: &Config, op: &str, still_held: &dyn Fn() -> bool) -> Answer {
         };
         acquire(&gate, limit)?
     };
+    // Publish before unlocking: a slow poll must not overwrite the result
+    // of a later user command once that command has acquired this gate.
+    let result = execute_locked(c, op, still_held);
+    remember(c, result.as_deref().unwrap_or("UNKNOWN"), op != "status");
+    result
+}
+fn execute_locked(c: &Config, op: &str, still_held: &dyn Fn() -> bool) -> Answer {
     if matches!(op, "holdLive" | "holdMute") && !still_held() {
         return Err("按键已释放，已取消按住操作".into());
     }
@@ -323,12 +358,46 @@ fn dispatch(c: &Config, op: &str, still_held: &dyn Fn() -> bool) -> Answer {
             }
         ));
     }
-    cache_state(c, r.as_deref().unwrap_or("UNKNOWN"));
     r
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn command_invalidates_overlapping_summaries_only_on_its_host() {
+        let one = Config {
+            host: "StudioCache".into(),
+            track: 8,
+            ..Config::default()
+        };
+        let group = Config {
+            host: "studiocache".into(),
+            track: 2,
+            tracks: vec![8],
+            ..one.clone()
+        };
+        let other = Config {
+            host: "OtherCache".into(),
+            ..group.clone()
+        };
+        let separate = Config {
+            track: 2,
+            ..one.clone()
+        };
+        for c in [&group, &other, &separate] {
+            cache_state(c, "MUTED");
+        }
+        cache_state(&one, "MUTED");
+        assert_eq!(cached_state(&group), "MUTED");
+        remember(&one, "LIVE", true);
+        assert_eq!(cached_state(&one), "LIVE");
+        assert_eq!(cached_state(&group), "UNKNOWN");
+        assert_eq!(cached_state(&other), "MUTED");
+        assert_eq!(cached_state(&separate), "MUTED");
+        remember(&group, "UNKNOWN", true);
+        assert_eq!(cached_state(&one), "UNKNOWN");
+        assert_eq!(cached_state(&separate), "UNKNOWN");
+    }
     #[test]
     fn overlapping_rules_share_the_hold_reservation() {
         let guard = Snapshot {

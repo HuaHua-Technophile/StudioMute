@@ -2,6 +2,20 @@
 # candidate (including its checksums) passes verification. A sibling file is
 # required for an atomic rename when TEMP and the checkout use different drives.
 function Publish-BuildFiles([System.Collections.IDictionary]$Files) {
+    # Compare, replace and roll back under the same lock. An otherwise valid
+    # parallel build could change files that this build decided to skip.
+    $gate = [Threading.Mutex]::new($false,'Global\StudioMute.Build.Publish.v1')
+    try {
+        try {
+            if (!$gate.WaitOne([TimeSpan]::FromMinutes(1))) { throw 'Build publication is busy.' }
+        } catch [Threading.AbandonedMutexException] {}
+        try { Publish-VerifiedBuildFiles $Files }
+        finally { $gate.ReleaseMutex() }
+    } finally { $gate.Dispose() }
+}
+
+function Publish-VerifiedBuildFiles([System.Collections.IDictionary]$Files) {
+    $ErrorActionPreference = 'Stop'
     $backups = Join-Path $env:TEMP ('StudioMute-backup-' + [guid]::NewGuid().ToString('N'))
     [void][IO.Directory]::CreateDirectory($backups)
     $changes = [Collections.Generic.List[object]]::new()
