@@ -1,4 +1,4 @@
-# StudioMute 0.7.0
+# StudioMute 0.7.1
 
 Windows x64 utility for muting Studio One mixer channels from a local or remote keyboard. The WinUI 3 settings application uses a Rust background process for hotkeys, MIDI, SSH and the click-through desktop indicator. It sends control messages only. No microphone samples pass through StudioMute.
 
@@ -22,15 +22,15 @@ Open **外观设置** to change the settings window and tray theme. Choose syste
 
 Select a built-in scene or use a local JPEG, PNG or BMP (up to 32 MiB, 48 megapixels and 16,384 pixels per side). StudioMute stores a local file path in preferences.json. Keep the original file available. A missing image falls back to the built-in background. **恢复默认** forgets the file path and resets appearance only.
 
-Transparency changes the window background; at 100% transparency the desktop shows through between the controls. Frost softens the in-app artwork and the desktop visible through the window on supported systems. The **磨砂度** slider targets a linear increase in blur width from 0 to 60. Below the minimum desktop blur, the app blends the effect in gradually. Older settings are converted to the nearest equivalent strength. With **纯色** at 100% transparency, set **磨砂度** to 0 for an unfiltered desktop or raise it for frosted glass without artwork. Windows accessibility, transparency settings and graphics capabilities may limit these effects. Choose a solid background before sharing a screen if the underlying desktop is private.
+Transparency changes the window background; at 100% transparency the desktop shows through between the controls. Frost softens the in-app artwork and the desktop visible through the window on supported systems. The **磨砂度** slider targets a linear increase in blur width from 0 to 60.  Older settings are converted to the nearest equivalent strength. With **纯色** at 100% transparency, set **磨砂度** to 0 for an unfiltered desktop or raise it for frosted glass without artwork. Windows accessibility, transparency settings and graphics capabilities may limit these effects. Choose a solid background before sharing a screen if the underlying desktop is private.
 
 Appearance saves automatically, independently of rule edits. Use **状态浮窗** to customize the separate on-screen mute indicator.
 
 ### Precise desktop frost
 
-**外观设置 → 精确桌面磨砂（GPU）** is optional and off by default. At nonzero frost with a visible desktop it uses Windows Graphics Capture, a dedicated D3D11 device and a separable HLSL filter. On the desktop path one step corresponds to one physical pixel of Gaussian standard deviation. The app uses a single frame for both passes. Large radii use prefiltered downsampling. Select **纯色**, 100% transparency and compare levels 1–10 over text.
+Desktop frost uses the GPU automatically. At nonzero frost with a visible desktop it uses Windows Graphics Capture, a dedicated D3D11 device and a separable HLSL filter. On the desktop path one step corresponds to one physical pixel of Gaussian standard deviation. The app uses a single frame for both passes. Large radii use prefiltered downsampling. Select **纯色**, 100% transparency and compare levels 1–10 over text.
 
-Windows may outline the sampled monitor. The settings window is excluded from capture to avoid visual feedback, which can hide it in screen sharing or remote sessions. Frames stay on the local GPU, with no recording. The capture filter targets SDR. Use system mode for HDR, protected content or when sharing Settings. Crossing monitors temporarily falls back to system mode. Minimizing, closing Settings or moving the slider to zero releases capture. The tray controller runs independently.
+Windows may outline the sampled monitor. The settings window is excluded from capture to avoid visual feedback, which can hide it in screen sharing or remote sessions. Frames stay on the local GPU, with no recording. The capture filter targets SDR. Set frost to zero before sharing Settings. Capture pauses while the window spans monitors and resumes when it fits on one display. Minimizing, closing Settings or moving the slider to zero releases capture. The tray controller runs independently.
 
 The separate regression harness in tests/FrostLab shares the production capture and shader sources. Build lab.csproj on Windows x64 and run verify.ps1 -Exe <path-to-lab.exe> in PowerShell 7 on a dual-monitor system. Repeat with -HighRange. Only the test harness reads a calibration row for comparison with a CPU reference. Numeric results go to %TEMP%/StudioFrostLab.
 

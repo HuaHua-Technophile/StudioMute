@@ -15,18 +15,10 @@ sealed partial class SettingsWindow
     const double MinDesktopSigma = 14.5;
     const double MaxSigma = 100;
 
-    // One slider step adds the same edge spread. The host backdrop already
-    // contains blur, so blend below that floor and invert its response above it.
+    // Built-in artwork uses a separate XAML filter. Desktop steps are physical pixels.
+
     static double TargetSigma(int value) => MaxSigma * Math.Clamp(value, 0, MaxFrost) / MaxFrost;
     static float InAppBlurAmount(int value) => (float)TargetSigma(value);
-    static float BlurFade(int value) => (float)Math.Min(1, TargetSigma(value) / MinDesktopSigma);
-    static float DesktopBlurAmount(int value)
-    {
-        if (value <= 0) return 0;
-        double sigma = Math.Max(MinDesktopSigma, TargetSigma(value));
-        return (float)Math.Clamp(Math.Pow((sigma - 13.27) / 0.1419, 1 / 1.21), 1, 200);
-    }
-
     static int MigrateFrost(int value, int version)
     {
         if (value <= 0) return 0;
@@ -151,7 +143,7 @@ sealed partial class SettingsWindow
         area.Children.Add(GlassStatus);
         var reset=Btn("恢复默认",()=>{
             personal.theme="default";personal.background="aurora";personal.imagePath="";
-            personal.preciseFrost=false;personal.opacity=65;personal.blur=MigrateFrost(28,1);personal.appearanceVersion=AppearanceVersion;
+            personal.opacity=65;personal.blur=MigrateFrost(28,1);personal.appearanceVersion=AppearanceVersion;
             UpdateAppearance();Render();
         });
         area.Children.Add(Card("界面主题","\uE790",
@@ -170,12 +162,7 @@ sealed partial class SettingsWindow
         var frost=MakeSlider("磨砂度",personal.blur,MaxFrost,"",v=>personal.blur=v);
         var transparency=MakeSlider("背景透明度",100-personal.opacity,100,"%",v=>{personal.opacity=100-v;Sync();});
         parameters.Children.Add(transparency);parameters.Children.Add(frost);
-        var precision=Check("精确桌面磨砂（GPU）",personal.preciseFrost,v=>{
-            personal.preciseFrost=v;
-            UpdateAppearance();
-        });
-        parameters.Children.Add(precision);
-        parameters.Children.Add(Note("开启后实时采样当前显示器，仅在本机处理。系统可能显示捕获边框，录屏中会隐藏设置窗口。"));
+        parameters.Children.Add(Note("精确磨砂会在本机采样当前屏幕。Windows 可能显示捕获边框，录屏时可能隐藏设置窗口。"));
         void Sync(){
             bool solid=personal.background=="solid";
             frost.Children.OfType<Slider>().Single().IsEnabled=!solid||personal.opacity<100;

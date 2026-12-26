@@ -103,7 +103,10 @@ sealed class UiSettings
     public string imagePath {get;set;}="";
     public int opacity {get;set;}=65;
     public int blur {get;set;}=28;
-    public bool preciseFrost {get;set;}
+    // Accept the obsolete 0.7.0 flag during strict deserialization only.
+    [System.Text.Json.Serialization.JsonPropertyName("preciseFrost")]
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public bool? LegacyFrost { get => null; set { } }
     public int appearanceVersion {get;set;}
 }
 sealed record Track(int index,string id,string name,string input,string output,bool muted);
