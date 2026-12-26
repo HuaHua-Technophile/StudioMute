@@ -249,6 +249,19 @@ sealed partial class SettingsWindow : Window
             UpdatePolling();
             if(e.Visible&&poll.IsEnabled)_=RefreshStates(false);
         };
+        Activated+=(_,args)=>{
+            // A first-run window has no poller. Another editor may have created
+            // the first config in the meantime. Offer to load it, never apply it.
+            if(args.WindowActivationState==WindowActivationState.Deactivated||!pollReady||
+               closing||busy||dirty||loadError!=null||configVersion!=null)return;
+            var exists=File.Exists(Config);
+            if(needsReload!=exists){
+                needsReload=exists;
+                UpdateRuleActions();
+                if(page is Desk or Hotkeys or Overlay)
+                    result.Text=needsReload?"其他窗口已保存规则，可直接重新读取。":"尚未保存规则。";
+            }
+        };
         var launch=EnsureListener();
         nav.Loaded+=async (_,_)=>{
             if(started)return;started=true;
@@ -767,7 +780,11 @@ sealed partial class SettingsWindow : Window
             resident.Text="正在读取状态";saveState.Text=current==null?"尚未保存":"配置已加载";
             Render();
             if(current!=null)await RefreshStates();else resident.Text="尚未配置";
-            if(!closing&&!dirty)result.Text=discard?"已撤销未保存的规则修改。":"已读取最新规则。";
+            if(!closing&&!dirty){
+                result.Text=discard?"已撤销未保存的规则修改。":"已读取最新规则。";
+                if(current!=null&&states.Length!=all.Count)
+                    result.Text+=" 后台尚未同步，请回到控制面板核对后重新应用。";
+            }
         }catch(Exception ex){if(!closing)result.Text="无法重新读取规则。"+ex.Message;}
     }
     bool Begin(bool showResult=true){
@@ -819,8 +836,21 @@ sealed partial class SettingsWindow : Window
         catch(Exception ex){if(!closing&&rev==epoch){
             if(states.Length!=0)states=[];
             if(resident.Text!="后台未连接")resident.Text="后台未连接";
-            if(checkingConfig){
-                needsReload=true;
+            // The resident rejects a changed channel, host, ID or enabled
+            // flag before returning states. Check disk on that error path too.
+            // Keep the normal path at one disk read per poll.
+            if(!checkingConfig){
+                try{SyncPositions();}
+                catch(Exception disk){
+                    // This runs inside the background-read failure handler.
+                    // Invalid UTF-8, JSON or file access must not escape the
+                    // dispatcher's async tick, nor replace the user's edits.
+                    if(!needsReload)App.TraceEvent("rules reload",disk.GetType().Name);
+                    checkingConfig=true;
+                }
+            }
+            needsReload=checkingConfig;
+            if(needsReload){
                 if(page is Desk or Hotkeys or Overlay)
                     result.Text="规则已更改或暂时无法读取。请点击「重新读取规则」。";
             }else if(explicitRequest&&page==Desk)result.Text="后台状态读取失败。"+ex.Message;
@@ -919,7 +949,10 @@ sealed partial class SettingsWindow : Window
                 if(ex is RuleIssue issue){
                     selected=issue.Index;
                     if(issue.Destination==Desk)GoBinding();
-                    else Go(issue.Destination);
+                    else {
+                        if(issue.Destination==Overlay)overlayDetailsOpen=true;
+                        Go(issue.Destination);
+                    }
                 }else FocusShortcutConflict(ex.Message);
             }
             result.Text=ex.Message;
