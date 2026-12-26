@@ -103,6 +103,7 @@ sealed class UiSettings
     public string imagePath {get;set;}="";
     public int opacity {get;set;}=65;
     public int blur {get;set;}=28;
+    public int appearanceVersion {get;set;}
 }
 sealed record Track(int index,string id,string name,string input,string output,bool muted);
 sealed record Snapshot(string song,Track[] tracks,string note,bool verified,int bankSize);

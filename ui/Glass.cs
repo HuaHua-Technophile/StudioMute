@@ -115,7 +115,7 @@ sealed partial class SettingsWindow
         Closed+=(_,_)=>{
             if(attached)RemoveWindowSubclass(hwnd,BackgroundProc,1);
             ReleaseFilter();
-            ApplyDesktopBlur(0);
+            ApplyDesktopBlur(0,0);
             surface.Children.Clear();
         };
         try{SystemBackdrop=new ClearBackdrop(ready=>{backdropReady=ready;ScheduleGlass(true);});}
@@ -133,7 +133,7 @@ sealed partial class SettingsWindow
 
     // An in-app backdrop samples exactly the artwork below it. Never blur
     // any labels, controls or foreign desktop windows.
-    void ApplyFilter(int amount) {
+    void ApplyFilter(float amount) {
         if(amount<=0){ReleaseFilter();return;}
         try{
             if(frost==null){
@@ -159,8 +159,8 @@ sealed partial class SettingsWindow
         }
     }
 
-    void ApplyDesktopBlur(int amount){
-        try{if(SystemBackdrop is ClearBackdrop backdrop)backdrop.SetBlur(hostEnabled?amount:0);
+    void ApplyDesktopBlur(float amount,float fade){
+        try{if(SystemBackdrop is ClearBackdrop backdrop)backdrop.SetBlur(hostEnabled?amount:0,hostEnabled?fade:0);
             if(!hostEnabled&&amount>0)glassMessage="当前系统不支持桌面磨砂，仅柔化背景图。";}
         catch(Exception ex){App.TraceEvent("desktop blur",ex.GetType().Name+" "+ex.HResult);glassMessage="桌面磨砂不可用。";}
     }
@@ -218,14 +218,14 @@ sealed partial class SettingsWindow
             glassMessage=imageError="";
             surface.Children.Clear();
             if(mode=="image")LoadGlassImage(file,dark);
-            else if(mode!="clear"&&mode!="solid")surface.Children.Add(Artwork(mode,dark));
+            else if(mode!="solid")surface.Children.Add(Artwork(mode,dark));
         }
-        int alpha=fallback?255:mode=="clear"?0:(int)Math.Round(Math.Clamp(personal.opacity,0,100)*2.55);
+        int alpha=fallback?255:(int)Math.Round(Math.Clamp(personal.opacity,0,100)*2.55);
         artwork.Opacity=alpha/255d;
         root.Background=new SolidColorBrush(paper with {A=(byte)(mode=="solid"||fallback?alpha:0)});
-        tintLayer.Background=new SolidColorBrush(paper with {A=(byte)(alpha*(mode is "clear" or "solid"?0:oled?218:mode=="image"?100:24)/255)});
-        ApplyFilter(mode is "clear" or "solid" || alpha==0?0:Math.Clamp(personal.blur,0,60));
-        ApplyDesktopBlur(!fallback && alpha<255 && mode!="clear" ? personal.blur : 0);
+        tintLayer.Background=new SolidColorBrush(paper with {A=(byte)(alpha*(mode=="solid"?0:oled?218:mode=="image"?100:24)/255)});
+        ApplyFilter(mode=="solid"||alpha==0?0:InAppBlurAmount(personal.blur));
+        ApplyDesktopBlur(!fallback && alpha<255 ? DesktopBlurAmount(personal.blur) : 0,!fallback && alpha<255 ? BlurFade(personal.blur) : 0);
         if(fallback)glassMessage=high?"系统高对比度已启用，使用纯色背景。":!effects?"系统透明效果已关闭，保留应用内背景。":"桌面透明效果不可用，背景已切换为不透明。";
     }
 
@@ -297,17 +297,19 @@ sealed partial class SettingsWindow
         Windows.UI.Composition.CompositionColorBrush? clear;
         Windows.UI.Composition.CompositionEffectBrush? blur;
         bool blurVisible;
-        public void SetBlur(int amount){
+        public void SetBlur(float amount,float fade){
             if(active==null||compositor==null)return;
-            if(amount<=0){if(blurVisible)active.SystemBackdrop=clear;blurVisible=false;return;}
+            if(amount<=0||fade<=0){if(blurVisible){active.SystemBackdrop=clear;blurVisible=false;}return;}
             if(blur==null){
-                using var effect=new GaussianBlurEffect{Name="Frost",BlurAmount=amount,BorderMode=EffectBorderMode.Hard,Source=new Windows.UI.Composition.CompositionEffectSourceParameter("desktop")};
-                using var factory=compositor.CreateEffectFactory(effect,new[]{"Frost.BlurAmount"});
+                using var gaussian=new GaussianBlurEffect{Name="Frost",BlurAmount=amount,BorderMode=EffectBorderMode.Hard,Source=new Windows.UI.Composition.CompositionEffectSourceParameter("desktop")};
+                using var fadeEffect=new OpacityEffect{Name="Fade",Opacity=fade,Source=gaussian};
+                using var factory=compositor.CreateEffectFactory(fadeEffect,new[]{"Frost.BlurAmount","Fade.Opacity"});
                 var brush=factory.CreateBrush();
                 brush.SetSourceParameter("desktop",compositor.CreateHostBackdropBrush());
                 blur=brush;
             }
             blur.Properties.InsertScalar("Frost.BlurAmount",amount);
+            blur.Properties.InsertScalar("Fade.Opacity",fade);
             if(!blurVisible){active.SystemBackdrop=blur;blurVisible=true;}
         }
         protected override void OnTargetConnected(ICompositionSupportsSystemBackdrop target,XamlRoot root){
