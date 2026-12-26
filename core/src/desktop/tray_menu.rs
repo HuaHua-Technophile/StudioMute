@@ -7,7 +7,7 @@ use windows_sys::Win32::{
     UI::{Accessibility::*, Controls::*},
 };
 
-const ITEMS: [&str; 2] = ["打开 StudioMute 设置", "退出后台"];
+const ITEMS: [&str; 3] = ["打开 StudioMute 设置", "反馈与日志", "退出后台"];
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Palette {
     background: COLORREF,
@@ -164,7 +164,7 @@ pub(super) unsafe fn render(h: HWND, m: u32, l: LPARAM) -> bool {
     unsafe {
         if m == WM_MEASUREITEM {
             let item = &mut *(l as *mut MEASUREITEMSTRUCT);
-            if item.CtlType != ODT_MENU || !(1..=2).contains(&item.itemID) {
+            if item.CtlType != ODT_MENU || !(1..=ITEMS.len() as u32).contains(&item.itemID) {
                 return false;
             }
             item.itemWidth = (p.size.cx + px(36)) as u32;
@@ -174,7 +174,7 @@ pub(super) unsafe fn render(h: HWND, m: u32, l: LPARAM) -> bool {
         let item = &*(l as *const DRAWITEMSTRUCT);
         if item.CtlType != ODT_MENU
             || item.hwndItem != p.menu
-            || !(1..=2).contains(&item.itemID)
+            || !(1..=ITEMS.len() as u32).contains(&item.itemID)
             || item.hDC.is_null()
         {
             return false;

@@ -3,7 +3,7 @@
 <a name="studiomute-062"></a>
 <div align="center">
 
-# StudioMute 0.8.2
+# StudioMute 0.8.3
 
 </div>
 
@@ -36,7 +36,13 @@ Use a Windows system with .NET 10 x64 and Windows App Runtime 1.8 x64 for the se
 4. Choose channel 01–08 in the active remote bank. Verify the actual M button in a test song. Display labels have no effect on routing. Recheck after reordering, hiding tracks, changing banks or songs. For a saved song use **读取工程音轨** to inspect the saved routing and bind one channel by its UID.
 5. For a separate cue output, check **Cue mix mute follows channel** in Studio One. This setting affects other cue mixes as well. Independent routing, hardware monitoring and other inputs may still carry sound. Confirm each destination separately.
 6. Set toggle, mute and restore keys in **全局快捷键**. Default toggle is Ctrl+Alt+F8. F12 is reserved. Shortcut dispatch is suppressed while a recording field has focus. Configure monitor, position, margin, opacity, size, background and visibility in **状态浮窗**. Preview does not send MIDI.
-7. Choose **保存并启用**. Close the settings window while keeping the tray process running. Double-click the tray icon for settings or right-click to quit. Settings persist in %APPDATA%/StudioMute/config.json. Opening Settings starts the saved listener or reuses the existing one. With no valid configuration the tray stays idle. Closing Settings leaves the listener running. Use the tray exit command to close both. No startup entry is added automatically.
+7. Enable the desired rules and choose **保存更改** or press Ctrl+S. Use **撤销更改** to reload saved rules. Appearance and startup preferences are independent. Close the settings window while keeping the tray process running. Double-click the tray icon for settings or right-click to quit. Settings persist in %APPDATA%/StudioMute/config.json. Opening Settings starts the saved listener or reuses the existing one. With no valid configuration the tray stays idle. Closing Settings leaves the listener running. Use the tray exit command to close both. No startup entry is added automatically.
+
+## Feedback and diagnostics
+
+Open **反馈与日志** in Settings or right-click the tray icon and choose the same item. Describe the problem and review **反馈预览**. The optional summary classifies up to 50 recent entries per log into event counts and a short sequence of events. It omits raw log text. Your description is included as typed, so remove private details before sharing.
+
+Choose **复制并打开 GitHub** to copy the preview and open [a new public issue](https://github.com/HuaHua-Technophile/StudioMute/issues/new). Paste the text, add a title and submit it yourself. No report is uploaded automatically. **仅复制** and **另存为文本…** work offline. The expandable raw logs are for local troubleshooting.
 
 <a name="appearance"></a>
 

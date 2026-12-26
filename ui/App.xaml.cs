@@ -2,6 +2,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Input;
 using Microsoft.UI;
 using Windows.System;
@@ -124,9 +125,11 @@ sealed partial class SettingsWindow : Window
     static string HostName(string host)=>host.Equals(LocalKey,StringComparison.OrdinalIgnoreCase)?"本机":host;
     static string Canonical(string host)=>host.Trim()=="本机"||host.Trim().Equals(LocalKey,StringComparison.OrdinalIgnoreCase)?LocalKey:host.Trim();
     static string Channels(Rule r)=>"通道 "+string.Join("、",r.tracks.Prepend(r.track).Select(t=>t.ToString("00")));
-    readonly StackPanel shell=new(){Spacing=16,MaxWidth=980,MinWidth=552,Padding=new Thickness(25,20,25,22)};
+    readonly StackPanel shell=new(){Spacing=12,MaxWidth=1040,MinWidth=552,Padding=new Thickness(20,16,20,20)};
     readonly StackPanel area=new(){Spacing=13};
-    readonly TextBlock heading=Text("控制面板",28,true);
+    readonly TextBlock heading=Text("控制面板",24,true);
+    readonly ProgressBar progress=new(){IsIndeterminate=true,Visibility=Visibility.Collapsed,Height=3,VerticalAlignment=VerticalAlignment.Top};
+    readonly Button revert,save;
     readonly TextBlock summary=Note("");
     readonly TextBlock result=Text("",13);
     readonly TextBlock resident=Text("检测后台…",13,true);
@@ -209,11 +212,11 @@ sealed partial class SettingsWindow : Window
     StackPanel footer=null!;
     const int Desk=0,Hotkeys=1,Overlay=2,Appearance=3,Logs=4,About=5;
     static readonly (string title,string glyph,string subtitle)[] Pages=[
-        ("控制面板","\uE80F","状态来自 MIDI 反馈。断线后请在机架中确认静音状态。"),
-        ("全局快捷键","\uE765","为每条规则设置独立的切换和按住操作。"),
-        ("状态浮窗","\uE8B9","设置浮窗在何时、何处显示。"),
-        ("外观设置","\uE771","主题同步到托盘菜单，背景仅用于设置窗口。"),
-        ("运行日志","\uE9D5","查看本机界面和后台最近的运行情况。"),
+        ("控制面板","\uE80F","选择电脑和音轨，查看机架返回的静音状态。"),
+        ("全局快捷键","\uE765","先选规则，再录入按键。不同操作可以单独设置。"),
+        ("状态浮窗","\uE8B9","选择显示时机和屏幕，预览后保存。"),
+        ("外观设置","\uE771","主题同步到托盘，背景仅用于设置窗口。"),
+        ("反馈与日志","\uE939","向作者反馈问题，查看本机运行记录。"),
         ("关于","\uE946","Studio One 混音器快捷控制工具")];
 
     public SettingsWindow(){
@@ -232,24 +235,53 @@ sealed partial class SettingsWindow : Window
         foreach(var (title,glyph,_) in Pages)nav.MenuItems.Add(new NavigationViewItem{Content=title,Icon=Icon(glyph),Tag=nav.MenuItems.Count});
         startupMode.SelectionChanged+=(_,_)=>StartupHint();
         StartupHint();
-        shell.Children.Add(GlassCard(Split(Col(heading,summary),Col(resident,saveState))));
+        var titles=Col(heading,summary);
+        titles.Spacing=4;
+        var badges=Col(resident,saveState);
+        badges.Spacing=5;
+        badges.HorizontalAlignment=HorizontalAlignment.Right;
+        var header=GlassCard(Split(titles,badges));
+        header.Padding=new Thickness(18,10,18,10);
+        shell.Children.Add(header);
         shell.Children.Add(area);scroll.Content=shell;
-        scroll.SizeChanged+=(_,args)=>shell.Width=Math.Clamp(args.NewSize.Width-16,552,980);
+        scroll.SizeChanged+=(_,args)=>shell.Width=Math.Clamp(args.NewSize.Width-16,552,1040);
         result.IsTextSelectionEnabled=true;
-        ruleActions=Row(Btn("保存并启用",Save,true));
+        AutomationProperties.SetLiveSetting(result,Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
+        save=Btn("保存更改",Save,true);
+        revert=Btn("撤销更改",RevertRules);
+        ToolTipService.SetToolTip(revert,"重新读取已保存的规则，不影响外观和启动设置");
+        ruleActions=Row(revert,save);
         footer=Col(Split(new ScrollViewer{MaxHeight=74,Content=result},ruleActions));
-        footer.Padding=new Thickness(25,15,25,17);
+        footer.Padding=new Thickness(20,11,20,12);
         var grid=new Grid();
         grid.RowDefinitions.Add(new(){Height=new GridLength(1,GridUnitType.Star)});
         grid.RowDefinitions.Add(new(){Height=GridLength.Auto});
         grid.Children.Add(scroll);Grid.SetRow(footer,1);grid.Children.Add(footer);
+        grid.Children.Add(progress);
         nav.Content=grid;Content=BuildGlass(nav);
         nav.SelectionChanged+=(_,args)=>{
             if(args.SelectedItem is NavigationViewItem {Tag:int index}){
+                if(index is Desk or Hotkeys or Overlay && page is Logs or About or Appearance)
+                    result.Text=loadError??(dirty?"修改尚未生效。按 Ctrl+S 保存全部规则。":"关闭设置后，后台仍会运行。");
                 page=index;Render();scroll.ChangeView(null,0,null,true);
             }
         };
-        nav.SelectedItem=nav.MenuItems[Desk];
+        nav.KeyDown+=(_,e)=>{
+            if(e.Handled||busy||closing||confirming||e.Key!=VirtualKey.S||!dirty||
+               page is not (Desk or Hotkeys or Overlay))return;
+            static bool Down(VirtualKey key)=>(InputKeyboardSource.GetKeyStateForCurrentThread(key)&CoreVirtualKeyStates.Down)!=0;
+            if(Down(VirtualKey.Control)&&!Down(VirtualKey.Menu)&&!Down(VirtualKey.Shift)){
+                e.Handled=true;
+                Save();
+            }
+        };
+        nav.SelectedItem=nav.MenuItems[Environment.GetCommandLineArgs().Skip(1).Contains("--feedback")?Logs:Desk];
+        AppWindow.Closing+=(sender,e)=>{
+            if(savingFeedback){e.Cancel=true;result.Text="请等待反馈文件保存完成。";return;}
+            if(closing||allowClose||(!dirty&&!HasFeedbackDraft))return;
+            e.Cancel=true;
+            if(!confirming&&!busy) _=ConfirmClose();
+        };
         poll.Tick+=async (_,_)=>await RefreshStates();
         var launch=EnsureListener();
         nav.Loaded+=async (_,_)=>{
@@ -273,7 +305,7 @@ sealed partial class SettingsWindow : Window
             var status=(await Call("ensure",ActiveRule)).GetString();
             if(closing)return;
             resident.Text=status=="RUNNING"?"后台已连接":"后台待命";
-            if(loadError==null && !dirty)
+            if(loadError==null && !dirty && page==Desk)
                 result.Text=status=="IDLE"&&configVersion!=null?"后台待命，请检查快捷键冲突并重新保存。":"关闭窗口后后台继续运行。完全退出请右键托盘图标。";
         }catch(Exception ex){
             if(!closing){resident.Text="后台未连接";result.Text="后台启动失败。"+ex.Message;}
@@ -284,7 +316,7 @@ sealed partial class SettingsWindow : Window
             var info=(await Call("probe",new Rule{host=LocalKey})).ToString();
             if(closing)return;
             deviceInfo.TryAdd(LocalKey,info);
-            if(!busy&&!dirty&&page==Desk)Render();
+            if(!busy&&!dirty&&page==Desk&&draftHost.Length==0)Render();
         }catch(Exception ex){if(!closing)deviceInfo.TryAdd(LocalKey,ex.Message);}
     }
     void ReadSettings(){
@@ -344,15 +376,28 @@ sealed partial class SettingsWindow : Window
         finally{try{if(tmp!=null)File.Delete(tmp);}catch(IOException){}catch(UnauthorizedAccessException){}}
     }
     void Mark(){
-        if(!dirty){epoch++;states=[];resident.Text="正在编辑";}
-        dirty=true;saveState.Text="有未保存的修改";result.Text=loadError??"保存后，所有规则将一起生效。";RefreshBadges();
+        if(!dirty){
+            epoch++;states=[];resident.Text="正在编辑";dirty=true;
+            saveState.Text="规则未保存";UpdateRuleActions();
+        }
+        result.Text=loadError??"修改尚未生效。按 Ctrl+S 保存全部规则。";RefreshBadges();
     }
     void RefreshBadges(){foreach(var update in refreshers)update();}
+    void UpdateRuleActions(){
+        bool first=page==Desk&&configVersion==null&&!dirty&&loadError==null;
+        save.Content=first?"设置音轨":dirty?"保存更改":"重新应用";
+        save.IsEnabled=loadError==null&&(dirty||first||configVersion!=null);
+        ToolTipService.SetToolTip(save,first?"选择设备和目标通道":
+            dirty?"保存全部规则和发现开关 (Ctrl+S)":"重新注册已保存的快捷键，不更改规则的启用状态");
+        revert.Visibility=dirty?Visibility.Visible:Visibility.Collapsed;
+        ruleActions.Visibility=page is Desk or Hotkeys or Overlay?Visibility.Visible:Visibility.Collapsed;
+    }
     void Go(int index){if(index==page)Render();else nav.SelectedItem=nav.MenuItems[index];}
     void Render(){
         if(closing)return;
         area.Children.Clear();refreshers.Clear();
-        ruleActions.Visibility=page==Appearance?Visibility.Collapsed:Visibility.Visible;
+        UpdateRuleActions();
+        if(page==About)result.Text="关闭设置后，后台仍会运行。要完全退出，请右键单击托盘图标。";
         if(page==Appearance && !appearancePending)result.Text=preferenceError??AppearanceHint;
         else if(page!=Appearance && result.Text==AppearanceHint)result.Text=loadError??"选择规则后可编辑音轨、快捷键与浮窗。";
         heading.Text=Pages[page].title;summary.Text=Pages[page].subtitle;
@@ -584,11 +629,14 @@ sealed partial class SettingsWindow : Window
     Rule Root(){
         if(loadError!=null)throw new Exception(loadError);
         // The core checks conflicts by app scope, including key aliases.
-        foreach(var r in all){
-            ValidateVisuals(r);
-            if(configVersion==null&&r.enabled&&!confirmedTargets.Contains(r))throw new Exception("请先确认规则的目标通道。");
-            if(string.IsNullOrWhiteSpace(r.host))throw new Exception("请为规则选择电脑。");
-            if(r.group=="exclusive"&&r.tracks.Length==0)throw new Exception("互斥切换至少需要两个通道。");
+        for(int i=0;i<all.Count;i++){
+            var r=all[i];
+            var prefix=$"规则 {i+1}「{TruncateLabel(r.label,20)}」";
+            try{ValidateVisuals(r);}
+            catch(FormatException ex){throw new FormatException(prefix+ex.Message);}
+            if(r.enabled&&r.trackId.Length==0&&!confirmedTargets.Contains(r))throw new Exception(prefix+"请在控制面板确认目标通道。");
+            if(string.IsNullOrWhiteSpace(r.host))throw new Exception(prefix+"请选择电脑。");
+            if(r.group=="exclusive"&&r.tracks.Length==0)throw new Exception(prefix+"互斥切换至少需要两个通道。");
         }
         var root=all[0].Copy();root.advertise=advertise;
         root.rules=all.Skip(1).Select(r=>r.Copy()).ToArray();
@@ -610,16 +658,71 @@ sealed partial class SettingsWindow : Window
         if(page==Desk && configVersion==null && !dirty && loadError==null){GoBinding();return;}
         _=Run("save");
     }
-    bool Begin(){
+    bool confirming,allowClose;
+    async Task ConfirmClose(){
+        confirming=true;
+        try{
+            var draft=HasFeedbackDraft;
+            var dialog=new ContentDialog{
+                XamlRoot=nav.XamlRoot,
+                Title=draft?"反馈草稿尚未保存":"规则尚未保存",
+                Content=draft
+                    ? "关闭会丢失本机草稿。"+(dirty?"未保存的规则修改也会丢失。":"")
+                    : "关闭后，后台会继续使用上次保存的规则。",
+                PrimaryButtonText=draft?"查看草稿":"保存并关闭",
+                SecondaryButtonText="放弃并关闭",CloseButtonText="继续编辑",
+                DefaultButton=ContentDialogButton.Close
+            };
+            var answer=await dialog.ShowAsync();
+            if(closing||answer==ContentDialogResult.None)return;
+            if(answer==ContentDialogResult.Primary){
+                if(draft){if(page!=Logs)Go(Logs);return;}
+                if(page is not (Desk or Hotkeys or Overlay))Go(Desk);
+                await Run("save");
+                if(dirty||closing||HasFeedbackDraft)return;
+            }
+            allowClose=true;
+            Close();
+        }catch(Exception ex){if(!closing)result.Text="请先完成当前操作。";App.TraceEvent("close",ex.GetType().Name);}
+        finally{confirming=false;}
+    }
+    async void RevertRules(){
+        if(!dirty||closing||busy||confirming)return;
+        confirming=true;
+        try{
+            var answer=await new ContentDialog{
+                XamlRoot=nav.XamlRoot,Title="撤销全部规则修改",
+                Content="重新读取已保存的规则和局域网发现开关。外观、已添加的设备和启动设置会保留。",
+                PrimaryButtonText="撤销更改",CloseButtonText="继续编辑",DefaultButton=ContentDialogButton.Close
+            }.ShowAsync();
+            if(closing||answer!=ContentDialogResult.Primary)return;
+            var current=ReadJson(Config);
+            var rows=current==null?[new Rule{enabled=false}]:ParseRules(current);
+            var id=ActiveRule.id;
+            epoch++;states=[];refreshers.Clear();projects.Clear();confirmedTargets.Clear();
+            advertise=rows[0].advertise;rows[0].advertise=false;
+            all.Clear();all.AddRange(rows);
+            selected=Math.Max(0,all.FindIndex(r=>r.id==id));
+            foreach(var r in all)if(r.enabled&&r.trackId.Length==0)confirmedTargets.Add(r);
+            editingRule=null;device=ActiveRule.host;configVersion=current;dirty=false;loadError=null;
+            resident.Text="正在读取状态";saveState.Text=current==null?"尚未保存":"配置已加载";
+            Render();
+            if(current!=null)await RefreshStates();else resident.Text="尚未配置";
+            if(!closing&&!dirty)result.Text="已撤销未保存的规则修改。";
+        }catch(Exception ex){if(!closing)result.Text="无法重新读取规则。"+ex.Message;}
+        finally{confirming=false;}
+    }
+    bool Begin(bool showResult=true){
         if(busy||closing)return false;
-        busy=true;epoch++;nav.IsEnabled=false;
-        result.Text="正在处理…";return true;
+        busy=true;epoch++;nav.IsEnabled=false;progress.Visibility=Visibility.Visible;
+        if(showResult)result.Text="正在处理…";
+        return true;
     }
     void End(){
-        busy=false;if(!closing)nav.IsEnabled=true;
+        busy=false;if(!closing){nav.IsEnabled=true;progress.Visibility=Visibility.Collapsed;}
     }
     async Task Discover(bool redraw=true,bool multicast=false){
-        if(!Begin())return;
+        if(!Begin(page is Desk or Overlay))return;
         try {
             var first=Call("hosts",ActiveRule);
             var second=Call("screens",ActiveRule);
@@ -628,7 +731,7 @@ sealed partial class SettingsWindow : Window
             screens=second.Result.Deserialize<string[]>()??[];
             if(multicast)nearby=(await Call("discover",ActiveRule)).Deserialize<string[]>()??[];
             if(redraw||page is Desk or Overlay)Render();
-            result.Text=loadError??preferenceError??(multicast?$"局域网发现了 {nearby.Length} 台设备。连接前请核对 SSH 主机。":"已读取本机设备、SSH 别名和显示器。");
+            if(page is Desk or Overlay)result.Text=loadError??preferenceError??(multicast?$"局域网发现了 {nearby.Length} 台设备。连接前请核对 SSH 主机。":"已读取本机设备、SSH 别名和显示器。");
         }catch(Exception ex){result.Text=ex.Message;}
         finally{End();}
     }
@@ -717,6 +820,7 @@ sealed partial class SettingsWindow : Window
                     throw new IOException("保存后规则已改变，请重新打开设置。");
                 for(int i=0;i<rows.Length;i++)all[i].id=rows[i].id;
                 configVersion=saved;
+                editingRule=null;projects.Clear();
                 dirty=false;saveState.Text="已保存";states=[];Render();
             }
             result.Text=response switch{

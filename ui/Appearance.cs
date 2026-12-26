@@ -141,6 +141,16 @@ sealed partial class SettingsWindow
     }
     void AppearancePage(){
         area.Children.Add(GlassStatus);
+        var transparent=Btn("纯透明",()=>{
+            personal.opacity=0;personal.blur=0;
+            UpdateAppearance();Render();
+        });
+        ToolTipService.SetToolTip(transparent,"背景透明度 100%，磨砂度 0。保留已选背景。");
+        var opaque=Btn("不透明",()=>{
+            personal.opacity=100;
+            UpdateAppearance();Render();
+        });
+        ToolTipService.SetToolTip(opaque,"只显示窗口背景，停止桌面采样。");
         var reset=Btn("恢复默认",()=>{
             personal.theme="default";personal.background="aurora";personal.imagePath="";
             personal.opacity=65;personal.blur=MigrateFrost(28,1);personal.appearanceVersion=AppearanceVersion;
@@ -159,21 +169,31 @@ sealed partial class SettingsWindow
         var parameters=Col();
         var notice=Note("");
 
-        var frost=MakeSlider("磨砂度",personal.blur,MaxFrost,"",v=>personal.blur=v);
+        var frost=MakeSlider("磨砂度",personal.blur,MaxFrost,"",v=>{personal.blur=v;UpdateHint();});
         var transparency=MakeSlider("背景透明度",100-personal.opacity,100,"%",v=>{personal.opacity=100-v;Sync();});
         parameters.Children.Add(transparency);parameters.Children.Add(frost);
-        parameters.Children.Add(Note("精确磨砂在本机处理当前屏幕画面。共享或录屏时，设置窗口可能隐藏。"));
         void Sync(){
             bool solid=personal.background=="solid";
             frost.Children.OfType<Slider>().Single().IsEnabled=!solid||personal.opacity<100;
+            opaque.IsEnabled=personal.opacity!=100;
             useImage.Visibility=personal.background!="image"&&personal.imagePath.Length>0?Visibility.Visible:Visibility.Collapsed;
-            imageName.Text=personal.background=="image"?Path.GetFileName(personal.imagePath):"支持本地 JPG、PNG 和 BMP 图片";
-            notice.Text=solid?(personal.opacity>=100?"提高背景透明度后可调节桌面磨砂。":"磨砂度设为 0 时，透出的桌面保持清晰。"):"磨砂柔化背景图和透出的桌面，文字和控件保持清晰。";
+            imageName.Text=personal.background=="image"?"已选图片 · "+Path.GetFileName(personal.imagePath):"支持本地 JPG、PNG 和 BMP，最大 32 MB";
+            UpdateHint();
+        }
+        void UpdateHint(){
+            bool solid=personal.background=="solid";
+            transparent.IsEnabled=personal.opacity!=0||personal.blur!=0;
+            notice.Text=personal.opacity==100
+                ?solid?"纯色背景完全不透明。提高背景透明度即可调节桌面磨砂。":"磨砂度只影响窗口背景，不采样桌面。"
+                :personal.blur==0?"磨砂已关闭，透出的桌面保持清晰。"
+                :"精确磨砂在本机采样桌面，设置窗口可能在录屏或共享时隐藏。";
+            if(personal.opacity==0&&!solid)notice.Text+=" 降低透明度可显示所选背景。";
         }
         var scenes=AppearanceOptions(["极光","冰川","晚霞","纯色"],Array.IndexOf(SceneKeys,personal.background),
             i=>{personal.background=SceneKeys[i];UpdateAppearance();Sync();},
             [Sample(0x4FDCC3,0x455DC2),Sample(0xD3F6FF,0x7894B9),Sample(0xFFCA85,0xA34C92),Sample(0x444E60,0x444E60)]);
-        area.Children.Add(Card("窗口背景","\uE91B",scenes,Split(imageName,Row(useImage,file)),parameters,Split(notice,reset)));
+        area.Children.Add(Card("窗口背景","\uE91B",scenes,Split(imageName,Row(useImage,file))));
+        area.Children.Add(Card("透明与磨砂","\uE7B3",parameters,Split(notice,Row(transparent,opaque,reset))));
 
         Sync();
     }

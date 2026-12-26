@@ -248,11 +248,15 @@ fn tray_action(h: HWND, w: WPARAM, l: LPARAM) {
             }
             action = tray_menu::show(h, pt);
         }
-        if matches!(event, WM_LBUTTONDBLCLK | NIN_KEYSELECT) || action == 1 {
+        if matches!(event, WM_LBUTTONDBLCLK | NIN_KEYSELECT) || matches!(action, 1 | 2) {
             if let Ok(exe) = env::current_exe() {
-                let _ = Command::new(exe.with_file_name("StudioMute.Settings.exe")).spawn();
+                let mut settings = Command::new(exe.with_file_name("StudioMute.Settings.exe"));
+                if action == 2 {
+                    settings.arg("--feedback");
+                }
+                let _ = settings.spawn();
             }
-        } else if action == 2 {
+        } else if action == 3 {
             EnumWindows(Some(close_settings), 0);
             PostMessageW(h, WM_CLOSE, 0, 0);
         }
