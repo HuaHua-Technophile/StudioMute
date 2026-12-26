@@ -1,8 +1,30 @@
+<p align="center"><img src="https://cdn.jsdelivr.net/gh/HuaHua-Technophile/StudioMute@main/assets/StudioMute.png" width="120" alt="StudioMute"></p>
+
+<a name="studiomute-062"></a>
+<div align="center">
+
 # StudioMute 0.8.0
+
+</div>
+
+<div align="center">
+  <a href="#guide-1"><img alt="Windows x64" src="https://img.shields.io/badge/Windows%20x64-6252ac?style=flat-square"></a>
+  <a href="#guide-4"><img alt="Studio One" src="https://img.shields.io/badge/Studio%20One-087c90?style=flat-square"></a>
+  <a href="#guide-3"><img alt="MIDI" src="https://img.shields.io/badge/MIDI-7250bd?style=flat-square"></a>
+  <a href="#guide-6"><img alt="SSH" src="https://img.shields.io/badge/SSH-4263a9?style=flat-square"></a>
+</div>
+
+<div align="center">
 
 Windows x64 utility for muting Studio One mixer channels from a local or remote keyboard. The WinUI 3 settings application uses a Rust background process for hotkeys, MIDI, SSH and the click-through desktop indicator. It sends control messages only. No microphone samples pass through StudioMute.
 
-## Run
+</div>
+
+<a name="run"></a>
+
+<a name="guide-1"></a>
+
+## 🚀 Run
 
 Run Setup for a per-user installation with Start menu entry, desktop shortcut and uninstaller. The desktop shortcut is selected by default, including silent upgrades from 0.2.1. Clear that task in the wizard or use /MERGETASKS="!desktopicon" for a clean install without it. Alternatively extract the portable zip to a writable directory. Keep portable.flag in place to store settings in data/config.json next to the executable. Remote DAW hosts require the installed layout. Neither package bundles the .NET or Windows App runtimes. Build both with PowerShell 7, Inno Setup 6 and ./Package.ps1.
 
@@ -16,7 +38,9 @@ Use a Windows system with .NET 10 x64 and Windows App Runtime 1.8 x64 for the se
 6. Set toggle, mute and restore keys in **全局快捷键**. Default toggle is Ctrl+Alt+F8. F12 is reserved. Shortcut dispatch is suppressed while a recording field has focus. Configure monitor, position, margin, opacity, size, background and visibility in **状态浮窗**. Preview does not send MIDI.
 7. Choose **保存并启用**. Close the settings window while keeping the tray process running. Double-click the tray icon for settings or right-click to quit. Settings persist in %APPDATA%/StudioMute/config.json. Opening Settings starts the saved listener or reuses the existing one. With no valid configuration the tray stays idle. Closing Settings leaves the listener running. Use the tray exit command to close both. No startup entry is added automatically.
 
-## Appearance
+<a name="appearance"></a>
+
+## 🎨 Appearance
 
 Open **外观设置** to change the settings window and tray theme. Choose system, light, dark or OLED black. The tray reads the saved theme each time it opens. High contrast and assistive settings can use the Windows menu. For deep black select **OLED 黑**, **纯色** and 0% background transparency.
 
@@ -32,9 +56,13 @@ Desktop frost uses the GPU automatically. At nonzero frost with a visible deskto
 
 The settings window is excluded from capture to avoid visual feedback, which can hide it in screen sharing or remote sessions. Frames stay on the local GPU, with no recording. If capture fails after three retries, move frost to zero and back to retry. The capture filter targets SDR. Set frost to zero before sharing Settings. Capture pauses while the window spans monitors and resumes when it fits on one display. Minimizing, closing Settings or moving the slider to zero releases capture. The tray controller runs independently.
 
-The separate regression harness in tests/FrostLab shares the production capture and shader sources. Build lab.csproj on Windows x64 and run verify.ps1 -Exe <path-to-lab.exe> in PowerShell 7 on a dual-monitor system. Repeat with -HighRange. Only the test harness reads a calibration row for comparison with a CPU reference. Numeric results go to %TEMP%/StudioFrostLab.
+The separate regression harness in tests/FrostLab shares the production capture and shader sources. Build lab.csproj on Windows x64 and run `verify.ps1 -Exe <path-to-lab.exe>` in PowerShell 7 on a dual-monitor system. Repeat with -HighRange. Only the test harness reads a calibration row for comparison with a CPU reference. Numeric results go to %TEMP%/StudioFrostLab.
 
-## Rules and feedback
+<a name="rules-and-feedback"></a>
+
+<a name="guide-3"></a>
+
+## 🎛️ Rules and feedback
 
 Use **控制面板** to discover devices, expand each device to read its saved project and create, copy or edit up to 32 rules. Existing single-rule files still load. Configure a separate shortcut, destination and overlay for each rule. Saved rule settings stay on the controller. Manual hosts and the selected theme are stored in preferences.json.
 
@@ -46,7 +74,11 @@ Use **控制面板** to discover devices, expand each device to read its saved p
 - **Overlay** options include six visibility modes, five styles, nine anchors, per-display positioning, active window or cursor tracking, all screens, drag, click-through, opacity, colors, radius and fade. Capture exclusion is best effort and must be checked in your recorder.
 - **Discovery** is opt-in on 控制面板. It announces the computer name on eligible networks. Discovering an address neither authorizes access nor bypasses SSH host-key checks. Use a configured alias if multicast is unavailable. StudioMute never needs the DAW or its controller to be running for normal host startup.
 
-## Independent Studio One startup
+<a name="independent-studio-one-startup"></a>
+
+<a name="guide-4"></a>
+
+## 🎹 Independent Studio One startup
 
 - A controller-only PC needs no MIDI setup. The installer option for a new DAW host is off unless selected. For unattended host setup use /MERGETASKS="hostmidi" on a new host. Existing bindings use the default migration option.
 - The host step uses the Windows MIDI Services SDK to save one StudioMute A/B pair and sets the Windows midisrv service to Automatic. It never edits the song or Studio One device settings. Keep the missing-device warning enabled. Reboot before first use if asked. If the DAW was open, reopen it when safe.
@@ -54,16 +86,24 @@ Use **控制面板** to discover devices, expand each device to read its saved p
 - Quitting, turning off startup or uninstalling the application leaves the OS pair and service available for the DAW. To retire the connection permanently, first remove the StudioMute B controller in every affected DAW account and check the projects. Only then remove the pair through Windows MIDI Settings. Leave other MIDI devices and system settings intact.
 - Validation on a DAW host must start with the original Studio One shortcut and no StudioMute process or SSH polling, both before first use and after uninstall. See AGENTS.md for release criteria.
 
-## State and safety
+<a name="state-and-safety"></a>
+
+## 🛡️ State and safety
 
 The surface sends a toggle and reads back its mute LED. Until the first feedback, state is unknown. Move the actual M control in a safe session to establish feedback. Forced mute and restore refuse to guess when the state is unknown. Last feedback can become stale if the DAW changes mappings or stops sending MIDI without disconnecting. The indicator is not an audio meter or a privacy guarantee. An unknown result after a timeout requires checking the DAW before another toggle.
 
-## SSH
+<a name="ssh"></a>
+
+<a name="guide-6"></a>
+
+## 🔐 SSH
 
 Install the setup package on the DAW computer under the SSH login account. The remote agent runs from AppData/Local/Programs/StudioMute under the account home directory. Choose the Studio One host task during installation or run the elevated provision command there before binding the DAW. The OpenSSH account must start in its home directory, trust the destination host key and allow non-interactive key authentication. Test the SSH alias separately. StudioMute starts the remote agent over standard input and output, without opening another network port. An SSH session may see the Studio One process without access to its window title.
 
 
-## Build and test
+<a name="build-and-test"></a>
+
+## 🛠️ Build and test
 
 Install Rust stable (Windows GNU) and MinGW-w64 including windres, .NET 10 SDK and PowerShell 7. Run `pwsh -File ./Build.ps1`. Cargo outputs and MSBuild intermediates go to TEMP. The SDK installer script verifies the downloaded DLL against the pinned hash. See [Microsoft MIDI SDK release](https://github.com/microsoft/MIDI/releases/tag/inbox-preview-15) and the included license.
 
@@ -76,12 +116,16 @@ cargo test --locked
 cargo test --locked native_round_trip -- --ignored
 ```
 
-## Verification scope
+<a name="verification-scope"></a>
+
+## 🧪 Verification scope
 
 Windows x64 local release validation covered native loopback with an emulated surface response, hotkey registration and conflict rollback, tray shutdown, dual-display enumeration, popup preview and SSH probing.
 
 
-## Windows startup
+<a name="windows-startup"></a>
+
+## 🪟 Windows startup
 
 Startup is off by default and is managed per machine and Windows account. The settings app reads the actual registrations. Opening the app or saving hotkeys never opts you in.
 
@@ -94,7 +138,9 @@ Open **控制面板** → **开机自启动**, select a method and role, and cli
 
 The startup helper uses the Windows .NET Framework 4.x runtime. The build script compiles it using the system Framework64 C# compiler. No login registration is part of the build.
 
-## Artwork
+<a name="artwork"></a>
+
+## 🎨 Artwork
 StudioMute is an independent project and is not affiliated with Fender or PreSonus. Third-party artwork and trademarks in the icon are excluded from the code license. No rights to those marks are granted by the MIT license.
 
 Installer diagnostics: Inno Setup accepts /LOG="path". Local UI and resident state logs are written to %TEMP%/StudioMute-ui.log and %TEMP%/StudioMute-core.log. Each log resets after approximately 1 MiB. Commands and status codes are logged without audio, key bindings or device addresses.
