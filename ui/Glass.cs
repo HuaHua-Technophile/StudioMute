@@ -17,6 +17,54 @@ namespace StudioMute;
 
 sealed partial class SettingsWindow
 {
+    readonly SwapChainPanel precisePanel=new(){Opacity=0,IsHitTestVisible=false};
+    readonly DispatcherTimer renderTimer=new(){Interval=TimeSpan.FromMilliseconds(33)};
+    DesktopFrost? desktopRenderer;
+    bool precisionRequested,precisionFailed,preciseVisible;
+    bool windowActive;
+    void SetCadence(bool suspended){
+        var interval=TimeSpan.FromMilliseconds(suspended?250:windowActive?50:125);
+        if(renderTimer.Interval!=interval)renderTimer.Interval=interval;
+    }
+
+    void StopPrecision(){
+        precisePanel.Opacity=0;
+        preciseVisible=false;
+        var renderer=desktopRenderer;
+        desktopRenderer=null;
+        try{renderer?.Dispose();}
+        catch(Exception ex){App.Log(ex,"frost cleanup");}
+    }
+
+    void RenderDesktop(){
+        if(closing||!precisionRequested||precisionFailed)return;
+        try{
+            desktopRenderer??=new DesktopFrost(precisePanel,WinRT.Interop.WindowNative.GetWindowHandle(this));
+            var previous=preciseVisible;
+            bool visible=desktopRenderer.Draw(personal.blur);
+            SetCadence(desktopRenderer.Suspended);
+            if(!visible&&desktopRenderer.Suspended)StopPrecision();
+            preciseVisible=visible;
+            if(visible!=previous)ApplyMaterial();
+        }catch(Exception ex){
+            App.Log(ex,"precise frost");
+            precisionFailed=true;
+            renderTimer.Stop();
+            StopPrecision();
+            ApplyMaterial();
+        }
+    }
+
+    void ConfigurePrecision(bool enabled){
+        if(precisionRequested==enabled)return;
+        precisionRequested=enabled;
+        precisionFailed=false;
+        if(enabled)renderTimer.Start();
+        else{
+            renderTimer.Stop();
+            StopPrecision();
+        }
+    }
     readonly AccessibilitySettings contrast = new();
     readonly UISettings windowsUi = new();
     readonly Grid surface = new() { IsHitTestVisible=false };
@@ -91,6 +139,9 @@ sealed partial class SettingsWindow
         menu.Resources["NavigationViewExpandedPaneBackground"]=paneTint;
         menu.Resources["NavigationViewDefaultPaneBackground"]=paneShade;
 
+        root.Children.Add(precisePanel);
+        Activated+=(_,args)=>windowActive=args.WindowActivationState!=WindowActivationState.Deactivated;
+        renderTimer.Tick+=(_,_)=>RenderDesktop();
         root.Children.Add(artwork);
         artwork.Children.Add(surface);
         artwork.Children.Add(frostLayer);
@@ -113,6 +164,8 @@ sealed partial class SettingsWindow
         };
         root.ActualThemeChanged+=(_,_)=>ScheduleGlass(true);
         Closed+=(_,_)=>{
+            renderTimer.Stop();
+            StopPrecision();
             if(attached)RemoveWindowSubclass(hwnd,BackgroundProc,1);
             ReleaseFilter();
             ApplyDesktopBlur(0,0);
@@ -221,11 +274,15 @@ sealed partial class SettingsWindow
             else if(mode!="solid")surface.Children.Add(Artwork(mode,dark));
         }
         int alpha=fallback?255:(int)Math.Round(Math.Clamp(personal.opacity,0,100)*2.55);
+        ConfigurePrecision(personal.preciseFrost && !fallback && alpha<255 && personal.blur>0);
+        precisePanel.Opacity=preciseVisible?1:0;
         artwork.Opacity=alpha/255d;
-        root.Background=new SolidColorBrush(paper with {A=(byte)(mode=="solid"||fallback?alpha:0)});
-        tintLayer.Background=new SolidColorBrush(paper with {A=(byte)(alpha*(mode=="solid"?0:oled?218:mode=="image"?100:24)/255)});
+        root.Background=new SolidColorBrush(paper with {A=(byte)((mode=="solid"&&!preciseVisible)||fallback?alpha:0)});
+        tintLayer.Background=new SolidColorBrush(paper with {A=(byte)(alpha*(mode=="solid"?(preciseVisible?255:0):oled?218:mode=="image"?100:24)/255)});
         ApplyFilter(mode=="solid"||alpha==0?0:InAppBlurAmount(personal.blur));
-        ApplyDesktopBlur(!fallback && alpha<255 ? DesktopBlurAmount(personal.blur) : 0,!fallback && alpha<255 ? BlurFade(personal.blur) : 0);
+        bool systemBlur=!preciseVisible && !fallback && alpha<255;
+        ApplyDesktopBlur(systemBlur?DesktopBlurAmount(personal.blur):0, systemBlur?BlurFade(personal.blur):0);
+        if(precisionFailed)glassMessage="精确磨砂不可用，已回退到系统效果。重新勾选可重试。";
         if(fallback)glassMessage=high?"系统高对比度已启用，使用纯色背景。":!effects?"系统透明效果已关闭，保留应用内背景。":"桌面透明效果不可用，背景已切换为不透明。";
     }
 

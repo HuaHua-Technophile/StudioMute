@@ -151,7 +151,7 @@ sealed partial class SettingsWindow
         area.Children.Add(GlassStatus);
         var reset=Btn("恢复默认",()=>{
             personal.theme="default";personal.background="aurora";personal.imagePath="";
-            personal.opacity=65;personal.blur=MigrateFrost(28,1);personal.appearanceVersion=AppearanceVersion;
+            personal.preciseFrost=false;personal.opacity=65;personal.blur=MigrateFrost(28,1);personal.appearanceVersion=AppearanceVersion;
             UpdateAppearance();Render();
         });
         area.Children.Add(Card("界面主题","\uE790",
@@ -170,6 +170,12 @@ sealed partial class SettingsWindow
         var frost=MakeSlider("磨砂度",personal.blur,MaxFrost,"",v=>personal.blur=v);
         var transparency=MakeSlider("背景透明度",100-personal.opacity,100,"%",v=>{personal.opacity=100-v;Sync();});
         parameters.Children.Add(transparency);parameters.Children.Add(frost);
+        var precision=Check("精确桌面磨砂（GPU）",personal.preciseFrost,v=>{
+            personal.preciseFrost=v;
+            UpdateAppearance();
+        });
+        parameters.Children.Add(precision);
+        parameters.Children.Add(Note("开启后实时采样当前显示器，仅在本机处理。系统可能显示捕获边框，录屏中会隐藏设置窗口。"));
         void Sync(){
             bool solid=personal.background=="solid";
             frost.Children.OfType<Slider>().Single().IsEnabled=!solid||personal.opacity<100;

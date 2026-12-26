@@ -1,7 +1,7 @@
 ﻿[Setup]
 AppId={{4C735B01-94D1-4DBD-9D7C-3E8DC9C12B4B}
 AppName=StudioMute
-AppVersion=0.6.4
+AppVersion=0.7.0
 AppPublisher=StudioMute contributors
 DefaultDirName={localappdata}\Programs\StudioMute
 DisableDirPage=yes
@@ -15,7 +15,7 @@ MinVersion=10.0.19041
 SetupIconFile=assets\StudioMute.ico
 UninstallDisplayIcon={app}\StudioMute.Settings.exe
 OutputDir=release
-OutputBaseFilename=StudioMute-0.6.4-Setup-x64
+OutputBaseFilename=StudioMute-0.7.0-Setup-x64
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
@@ -27,6 +27,12 @@ Name: "hostmidi"; Description: "Studio One host: save permanent MIDI ports and s
 Name: "boundmidi"; Description: "Existing Studio One binding: keep permanent MIDI ports and automatic Windows MIDI Service after uninstall (admin)"; Check: ExistingHost
 [Files]
 Source: "dist\App.xbf"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\SharpGen.Runtime.COM.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\SharpGen.Runtime.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\Vortice.Direct3D11.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\Vortice.DirectX.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\Vortice.DXGI.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "dist\Vortice.Mathematics.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "dist\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "dist\Microsoft.Graphics.Canvas.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "dist\Microsoft.Graphics.Canvas.Interop.dll"; DestDir: "{app}"; Flags: ignoreversion

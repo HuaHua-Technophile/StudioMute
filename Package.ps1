@@ -40,7 +40,8 @@ function Get-SourceManifest {
         'StudioMute.iss','Prepare-Midi.ps1','Windows.Devices.Midi2.LICENSE.txt',
         'core/Cargo.lock','core/Cargo.toml','core/build.rs','ui/StudioMute.Settings.csproj',
         'ui/Directory.Build.props','ui/app.manifest','assets/StudioMute.svg',
-        'assets/StudioMute.ico','assets/StudioMute.png')
+        'assets/StudioMute.ico','assets/StudioMute.png',
+        'tests/FrostLab/lab.csproj','tests/FrostLab/Program.cs','tests/FrostLab/verify.ps1')
     $allowed = '^(core/src/[\w./-]+\.(rs|ps1)|ui/[\w./-]+\.(cs|xaml)|startup/[\w./-]+\.cs)$'
     $controlled = ((Test-Path -LiteralPath '.git') -and (Get-Command git -ErrorAction SilentlyContinue))
     if ((Test-Path -LiteralPath '.git') -and !$controlled) { throw 'Git is required for a repository build.' }
