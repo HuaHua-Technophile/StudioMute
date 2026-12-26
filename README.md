@@ -9,13 +9,11 @@
   <a href="#guide-6"><img alt="SSH" src="https://img.shields.io/badge/SSH-4263a9?style=flat-square"></a>
 </div>
 
-<table>
-<tr><td>
+<div align="center">
 
 Windows x64 utility for muting Studio One mixer channels from a local or remote keyboard. The WinUI 3 settings application uses a Rust background process for hotkeys, MIDI, SSH and the click-through desktop indicator. It sends control messages only. No microphone samples pass through StudioMute.
 
-</td></tr>
-</table>
+</div>
 
 <a name="run"></a>
 
