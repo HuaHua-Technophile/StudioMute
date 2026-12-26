@@ -10,27 +10,34 @@ sealed partial class SettingsWindow
 {
     static readonly string[] ThemeKeys=["default","light","dark","oled"];
     static readonly string[] SceneKeys=["aurora","ice","sunset","solid","image"];
-    const int AppearanceVersion=2,FadeSteps=15;
-    const double DesktopMinSigma=14.5,DesktopMaxSigma=100;
-    // The desktop backdrop effect cannot render below its minimum blur radius. For slider
-    // values 1..15 that radius fades in so the transition from 0 is gradual; 15..60 then
-    // grows the visible radius geometrically, giving equal visual steps.
-    static double VisibleRadius(int blur)=>blur<=0?0:blur<=FadeSteps?DesktopMinSigma*blur/FadeSteps:DesktopMinSigma*Math.Pow(DesktopMaxSigma/DesktopMinSigma,(blur-FadeSteps)/(60.0-FadeSteps));
-    static float InAppBlurAmount(int blur)=>(float)VisibleRadius(blur);
-    static float BlurFade(int blur)=>blur<=0?0:(float)Math.Min(1,blur/(double)FadeSteps);
-    static float DesktopBlurAmount(int blur){
-        if(blur<=0)return 0;
-        double sigma=blur<=FadeSteps?DesktopMinSigma:VisibleRadius(blur);
-        // Measured response of the system backdrop effect: sigma(DIP) ~= 13.27 + 0.1419 * amount^1.21.
-        double amount=Math.Pow((sigma-13.27)/0.1419,1/1.21);
-        return (float)Math.Clamp(amount,1,200);
+    const int AppearanceVersion = 3;
+    const int MaxFrost = 60;
+    const double MinDesktopSigma = 14.5;
+    const double MaxSigma = 100;
+
+    // One slider step adds the same edge spread. The host backdrop already
+    // contains blur, so blend below that floor and invert its response above it.
+    static double TargetSigma(int value) => MaxSigma * Math.Clamp(value, 0, MaxFrost) / MaxFrost;
+    static float InAppBlurAmount(int value) => (float)TargetSigma(value);
+    static float BlurFade(int value) => (float)Math.Min(1, TargetSigma(value) / MinDesktopSigma);
+    static float DesktopBlurAmount(int value)
+    {
+        if (value <= 0) return 0;
+        double sigma = Math.Max(MinDesktopSigma, TargetSigma(value));
+        return (float)Math.Clamp(Math.Pow((sigma - 13.27) / 0.1419, 1 / 1.21), 1, 200);
     }
-    // Version 1 stored the raw effect amount. Convert it so existing installations keep a similar look.
-    static int LegacyBlur(int blur){
-        if(blur<=0)return 0;
-        double sigma=13.27+0.1419*Math.Pow(Math.Clamp(blur,0,60),1.21);
-        if(sigma<=DesktopMinSigma)return Math.Clamp((int)Math.Round(FadeSteps*sigma/DesktopMinSigma),1,FadeSteps);
-        return Math.Clamp((int)Math.Round(FadeSteps+(60-FadeSteps)*Math.Log(sigma/DesktopMinSigma)/Math.Log(DesktopMaxSigma/DesktopMinSigma)),FadeSteps,60);
+
+    static int MigrateFrost(int value, int version)
+    {
+        if (value <= 0) return 0;
+        // v1 saved the raw Gaussian parameter. v2 saved a stepped fade
+        // followed by geometric growth. Preserve their rendered strength.
+        double sigma = version < 2
+            ? 13.27 + 0.1419 * Math.Pow(value, 1.21)
+            : value <= 15
+                ? MinDesktopSigma * value / 15
+                : MinDesktopSigma * Math.Pow(MaxSigma / MinDesktopSigma, (value - 15) / 45.0);
+        return Math.Clamp((int)Math.Round(sigma * MaxFrost / MaxSigma), 1, MaxFrost);
     }
     readonly DispatcherTimer appearanceTimer=new(){Interval=TimeSpan.FromMilliseconds(260)};
     StackPanel ruleActions=null!;
@@ -41,9 +48,9 @@ sealed partial class SettingsWindow
         if(personal.background=="clear"){personal.background="solid";personal.opacity=0;personal.blur=0;}
         if(!SceneKeys.Contains(personal.background))personal.background="aurora";
         personal.opacity=Math.Clamp(personal.opacity,0,100);
-        personal.blur=Math.Clamp(personal.blur,0,60);
+        personal.blur=Math.Clamp(personal.blur,0,MaxFrost);
         if(personal.appearanceVersion<AppearanceVersion){
-            personal.blur=LegacyBlur(personal.blur);
+            personal.blur=MigrateFrost(personal.blur,personal.appearanceVersion);
             personal.appearanceVersion=AppearanceVersion;
         }
         personal.imagePath??="";
@@ -144,7 +151,7 @@ sealed partial class SettingsWindow
         area.Children.Add(GlassStatus);
         var reset=Btn("恢复默认",()=>{
             personal.theme="default";personal.background="aurora";personal.imagePath="";
-            personal.opacity=65;personal.blur=LegacyBlur(28);personal.appearanceVersion=AppearanceVersion;
+            personal.opacity=65;personal.blur=MigrateFrost(28,1);personal.appearanceVersion=AppearanceVersion;
             UpdateAppearance();Render();
         });
         area.Children.Add(Card("界面主题","\uE790",
@@ -160,7 +167,7 @@ sealed partial class SettingsWindow
         var parameters=Col();
         var notice=Note("");
 
-        var frost=MakeSlider("磨砂度",personal.blur,60,"",v=>personal.blur=v);
+        var frost=MakeSlider("磨砂度",personal.blur,MaxFrost,"",v=>personal.blur=v);
         var transparency=MakeSlider("背景透明度",100-personal.opacity,100,"%",v=>{personal.opacity=100-v;Sync();});
         parameters.Children.Add(transparency);parameters.Children.Add(frost);
         void Sync(){

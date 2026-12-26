@@ -1,4 +1,4 @@
-# StudioMute 0.6.3
+# StudioMute 0.6.4
 
 Windows x64 utility for muting Studio One mixer channels from a local or remote keyboard. The WinUI 3 settings application uses a Rust background process for hotkeys, MIDI, SSH and the click-through desktop indicator. It sends control messages only. No microphone samples pass through StudioMute.
 
@@ -22,7 +22,7 @@ Open **外观设置** to change the settings window and tray theme. Choose syste
 
 Select a built-in scene or use a local JPEG, PNG or BMP (up to 32 MiB, 48 megapixels and 16,384 pixels per side). StudioMute stores a local file path in preferences.json. Keep the original file available. A missing image falls back to the built-in background. **恢复默认** forgets the file path and resets appearance only.
 
-Transparency changes the window background; at 100% transparency the desktop shows through between the controls. Frost softens the in-app artwork and the desktop visible through the window on supported systems. The **磨砂度** slider is calibrated for even steps: values 1-15 gradually fade in the smallest frost the desktop backdrop supports, and higher values increase the visible blur radius in equal ratios. With **纯色** at 100% transparency, set **磨砂度** to 0 for an unfiltered desktop or raise it for frosted glass without artwork. Windows accessibility, transparency settings and graphics capabilities may limit these effects. Choose a solid background before sharing a screen if the underlying desktop is private.
+Transparency changes the window background; at 100% transparency the desktop shows through between the controls. Frost softens the in-app artwork and the desktop visible through the window on supported systems. The **磨砂度** slider targets a linear increase in blur width from 0 to 60. Below the minimum desktop blur, the app blends the effect in gradually. Older settings are converted to the nearest equivalent strength. With **纯色** at 100% transparency, set **磨砂度** to 0 for an unfiltered desktop or raise it for frosted glass without artwork. Windows accessibility, transparency settings and graphics capabilities may limit these effects. Choose a solid background before sharing a screen if the underlying desktop is private.
 
 Appearance saves automatically, independently of rule edits. Use **状态浮窗** to customize the separate on-screen mute indicator.
 
