@@ -220,12 +220,12 @@ sealed partial class SettingsWindow
                 OnBackgroundAvailabilityChanged(wasHigh,transparentAvailable);
             },[Sample(0x444E60,0x444E60),Sample(0x4FDCC3,0x455DC2),Sample(0xD3F6FF,0x7894B9),
                Sample(0xFFCA85,0xA34C92),Icon("\uE710")],transient:4);
-        var picture=Card("背景图片","\uE91B",scenes,Split(imageName,useImage),opacity);
+        var picture=PageBar(Split(InlineSection("背景图片",imageName,"\uE91B"),useImage),scenes,opacity);
         var levels=AppearanceOptions(["关闭","轻度","中度","强烈"],personal.blurLevel,i=>{
             personal.blurLevel=i;
             UpdateAppearance();
         });
-        var blur=Card("背景模糊","\uE81E",levels,Note("先叠加图片，再模糊整个背景。切换档位不改变透明度。"));
+        var blur=PageBar(InlineSection("背景模糊",Note("同时模糊桌面和图片，透明度不变。"),"\uE81E"),levels);
         area.Children.Add(settings);
         area.Children.Add(picture);
         area.Children.Add(blur);
@@ -243,7 +243,7 @@ sealed partial class SettingsWindow
         settings.Unloaded+=(_,_)=>{if(refreshBackground==Sync)refreshBackground=null;};
         Sync(wasHigh,transparentAvailable);
     }
-    const string AppearanceHint="外观自动保存，不会启动后台或改变音轨。";
+    const string AppearanceHint="外观自动保存。";
     Grid MakeSlider(string name,int value,int max,string suffix,Action<int> set){
         var label=Text(value+suffix,14,true);label.MinWidth=45;label.TextAlignment=TextAlignment.Right;
         var slider=new Slider{Minimum=0,Maximum=max,Value=value,StepFrequency=1,SmallChange=1,LargeChange=5};

@@ -168,8 +168,7 @@ sealed partial class SettingsWindow
         });
         Update();
         send.Click += (_, _) => Update();
-        area.Children.Add(Card("向作者反馈", "\uE939",
-            Note("点击发送后，预览内容将直接提交到作者服务器 pc.hua31.com。请勿填写账号、密码或私人路径。"),
+        area.Children.Add(PageBar(InlineSection("向作者反馈",Note("预览内容将发送至 pc.hua31.com，请勿填写账号、密码或私人路径。"),"\uE939"),
             description, Split(attach, Btn("刷新日志", Render)),
             Note("摘要只含事件计数与最近的事件顺序，省略设备名、工程、音轨名和日志原文。"),
             preview, counter, Row(send, copy, export)));

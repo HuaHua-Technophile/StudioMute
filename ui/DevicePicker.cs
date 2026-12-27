@@ -2,6 +2,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using System.Text.Json;
 using Windows.System;
 
@@ -62,15 +63,53 @@ sealed partial class SettingsWindow
         var refreshIcon=refresh.Content;
         var scanning=new ProgressRing{Width=17,Height=17,IsActive=false};
         AutomationProperties.SetName(scanning,"正在发现局域网设备");
-        bool submitted=false,navigating=false,closeOnClick=false;
+        bool submitted=false,navigating=false,closeOnClick=false,dismissed=false;
         int generation=0;
+        static bool Within(DependencyObject? source,UIElement container){
+            for(var node=source;node!=null;node=VisualTreeHelper.GetParent(node))
+                if(node==container)return true;
+            return false;
+        }
+        bool HasInputFocus()=>box.XamlRoot is { } root&&Within(FocusManager.GetFocusedElement(root) as DependencyObject,box);
+        void Dismiss(){
+            generation++;
+            navigating=false;
+            dismissed=true;
+            box.IsSuggestionListOpen=false;
+        }
+        // Blank areas cannot take focus. Move it only if the click has not
+        // already focused another control, without consuming the click.
+        PointerEventHandler outside=(_,e)=>{
+            if(!Current()||e.OriginalSource is not DependencyObject source)return;
+            if(Within(source,box)||Within(source,drop)||Within(source,refresh))return;
+            if(!box.IsSuggestionListOpen&&!HasInputFocus())return;
+            Dismiss();
+            if(HasInputFocus())drop.Focus(FocusState.Pointer);
+        };
+        void Activation(object sender,WindowActivatedEventArgs e){
+            if(!Current()||e.WindowActivationState!=WindowActivationState.Deactivated)return;
+            Dismiss();
+            if(HasInputFocus())drop.Focus(FocusState.Programmatic);
+        }
+        Grid? attached=null;
+        box.Loaded+=(_,_)=>{
+            if(attached!=null||glassRoot==null)return;
+            attached=glassRoot;
+            attached.AddHandler(UIElement.PointerPressedEvent,outside,true);
+            Activated+=Activation;
+        };
+        box.Unloaded+=(_,_)=>{
+            attached?.RemoveHandler(UIElement.PointerPressedEvent,outside);
+            attached=null;
+            Activated-=Activation;
+            Dismiss();
+            if(setupDevice==box){setupDevice=null;openPicker=null;}
+        };
         void ResetInput(){
             editingAddress=false;
             draftHost="";
-            navigating=false;
-            generation++;
+            Dismiss();
             box.Text=selected;
-            box.IsSuggestionListOpen=false;
         }
         void HintRefresh()=>ToolTipService.SetToolTip(refresh,targetChosen&&!editingAddress?"重新读取当前工程":"刷新设备列表");
         HintRefresh();
@@ -106,6 +145,7 @@ sealed partial class SettingsWindow
             if(!Current()||submitted)return;
             if(!force&&box.IsSuggestionListOpen)return;
             var scanGeneration=++generation;
+            dismissed=false;
             navigating=false;
             Populate();
             if(!force&&pickerScan is {IsCompleted:true}&&Environment.TickCount64-pickerScannedAt<5000)return;
@@ -116,9 +156,9 @@ sealed partial class SettingsWindow
             try{
                 await pickerScan;
                 if(Current()&&scanGeneration==generation&&box.IsSuggestionListOpen&&!submitted&&!navigating)Populate();
-                if(Current()&&force&&!busy)result.Text=$"已刷新，发现 {nearby.Length} 台局域网设备。";
+                if(Current()&&scanGeneration==generation&&force&&!busy)result.Text=$"已刷新，发现 {nearby.Length} 台局域网设备。";
             }catch(Exception){
-                if(Current()&&force&&!busy)result.Text="刷新失败，仍可输入地址或选择已保存的电脑。";
+                if(Current()&&scanGeneration==generation&&force&&!busy)result.Text="刷新失败，仍可输入地址或选择已保存的电脑。";
             }finally{
                 scanning.IsActive=false;
                 refresh.Content=refreshIcon;
@@ -127,12 +167,22 @@ sealed partial class SettingsWindow
         }
         openPicker=()=>Show();
         box.GotFocus+=(_,_)=>{if(!box.IsSuggestionListOpen)Show();};
+        box.LostFocus+=(_,_)=>{
+            box.DispatcherQueue.TryEnqueue(()=>{
+                if(Current()&&!HasInputFocus()&&!submitted)Dismiss();
+            });
+        };
+        box.AddHandler(UIElement.PointerPressedEvent,new PointerEventHandler((_,_)=>{
+            if(dismissed&&HasInputFocus())Show();
+        }),true);
         box.TextChanged+=(_,args)=>{
             if(!Current()||args.Reason!=AutoSuggestionBoxTextChangeReason.UserInput)return;
             editingAddress=true;
             navigating=false;
             draftHost=box.Text;
             HintRefresh();
+            if(!HasInputFocus())return;
+            dismissed=false;
             Populate();
         };
         // Replacing ItemsSource during arrow navigation loses the highlighted row.
@@ -170,7 +220,7 @@ sealed partial class SettingsWindow
         drop.Click+=(_,_)=>{
             bool hide=closeOnClick||box.IsSuggestionListOpen;
             closeOnClick=false;
-            if(hide){generation++;box.IsSuggestionListOpen=false;}
+            if(hide)Dismiss();
             else FocusSetup();
         };
         refresh.Click+=(_,_)=>{

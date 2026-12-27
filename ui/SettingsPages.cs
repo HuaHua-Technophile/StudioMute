@@ -230,7 +230,7 @@ sealed partial class SettingsWindow
         if(editingRule!=null&&!all.Contains(editingRule))editingRule=null;
         bool first=IsStarter;
         area.Children.Add(TargetPicker(first));
-        if(first&&!targetChosen)return;
+
         if(!first){
             foreach(var group in all.GroupBy(r=>r.host,StringComparer.OrdinalIgnoreCase).OrderByDescending(g=>g.Any(r=>r.enabled))){
                 var host=group.Key;
@@ -247,11 +247,28 @@ sealed partial class SettingsWindow
         // The dashboard is rebuilt for edits, probes and device discovery. Read startup
         // settings once so those operations preserve the user's pending selection.
         if(startupCard==null){
-            startupActions=new ContentControl{Content=Row(
-                Btn("应用启动设置",()=>_=StartupSettings(true),true),
-                Btn("重新读取",()=>_=StartupSettings(false)))};
-            startupCard=Card("开机自启动","\uE770",startupStatus,Row(startupMode,startupRole),startupHint,
-                startupActions,Note("本机默认关闭自启动。选择「快捷键与浮窗」前请先保存有效规则。"));
+            AutomationProperties.SetName(startupMode,"启动方式");
+            AutomationProperties.SetName(startupRole,"登录后执行");
+            ToolTipService.SetToolTip(startupMode,"启动方式");
+            ToolTipService.SetToolTip(startupRole,"登录后执行");
+            startupApply=Btn("应用",()=>_=StartupSettings(true),true);
+            AutomationProperties.SetName(startupApply,"应用启动设置");
+            var reload=Btn("重新读取",()=>_=StartupSettings(false));
+            reload.Content=Icon("\uE72C");
+            AutomationProperties.SetName(reload,"重新读取");
+            ToolTipService.SetToolTip(reload,"重新读取启动设置");
+            startupActions=new ContentControl{Content=Row(startupApply,reload),VerticalAlignment=VerticalAlignment.Center};
+            var options=new Grid{ColumnSpacing=10};
+            options.ColumnDefinitions.Add(new(){Width=new GridLength(2,GridUnitType.Star)});
+            options.ColumnDefinitions.Add(new(){Width=new GridLength(3,GridUnitType.Star)});
+            options.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
+            Grid.SetColumn(startupRole,1);
+            Grid.SetColumn(startupActions,2);
+            options.Children.Add(startupMode);
+            options.Children.Add(startupRole);
+            options.Children.Add(startupActions);
+            AutomationProperties.SetLiveSetting(startupHint,Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
+            startupCard=PageBar(InlineSection("开机自启动",startupHint,"\uE770"),options);
             _=StartupSettings(false);
         }
         area.Children.Add(startupCard);
@@ -311,15 +328,14 @@ sealed partial class SettingsWindow
                 ClearTrack(r);confirmedTargets.Remove(r);r.enabled=false;Mark();Render();
             })));
         }else{
-            content.Children.Add(Text("手动绑定",15,true));
+            content.Children.Add(InlineSection("手动绑定",Note("只按当前分组的编号控制。切换工程或重排音轨后，请重新核对。")));
             content.Children.Add(Row(manual,group));
-            content.Children.Add(Note("附加通道（可选） · 勾选多个通道后，可选择同时控制或互斥切换。"));
+            content.Children.Add(Note("附加通道（可选） · 勾选后可设置联动方式。"));
             content.Children.Add(extras);
             var confirm=Btn(confirmedTargets.Contains(r)?"再次确认手动通道":"确认手动通道",()=>{
                 ConfirmTarget(r);Mark();Render();
                 result.Text=$"已确认 {HostName(r.host)} · {Channels(r)} · {(r.group=="exclusive"?"互斥切换":"同时控制")}。可启用规则。";
             });confirm.IsEnabled=loadError==null;content.Children.Add(confirm);
-            content.Children.Add(Note("手动绑定只认当前分组的通道编号。切换工程或重排音轨后，请重新核对。"));
         }
         var next=Btn("设置快捷键",()=>EditRule(r,Hotkeys));
         // Single fresh draft only. Choosing a strip must never register a
@@ -485,14 +501,24 @@ sealed partial class SettingsWindow
         ToolTipService.SetToolTip(choose,"从本机已打开的窗口添加程序名");
         return choose;
     }
+    // Reserve the title's width and wrap only the supporting text on narrow windows.
+    static Grid InlineSection(string title,TextBlock detail,string? glyph=null){
+        var grid=new Grid{ColumnSpacing=14};
+        grid.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
+        grid.ColumnDefinitions.Add(new());
+        var label=Text(title,17,true);
+        grid.Children.Add(glyph==null?label:Row(Icon(glyph),label));
+        Grid.SetColumn(detail,1);
+        grid.Children.Add(detail);
+        return grid;
+    }
     void ShortcutPage(){
         var r=ActiveRule;
         var list=Col();
-        if(!r.enabled)list.Children.Add(Note("此规则已停用。可先设置按键，再到顶部的绑定设置中启用。"));
-        var guide=Note("");
-        const string idle="选中输入框后直接按键。Backspace 清空，Esc 结束录入，Tab 切换下一项。";
-        guide.Text=idle;
-        list.Children.Add(guide);
+        const string idle="Backspace 清空，Esc 结束，Tab 切换。";
+        var guide=Note(idle);
+        AutomationProperties.SetLiveSetting(guide,Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
+        if(!r.enabled)list.Children.Add(Note(IsStarter?"可先录入按键，绑定音轨并启用后生效。":"规则已停用，可在「编辑绑定」中启用。"));
         string[] values=r.Keys().ToArray();
         var warning=Text("",13,true);
         AutomationProperties.SetLiveSetting(warning,Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
@@ -542,7 +568,7 @@ sealed partial class SettingsWindow
             suggested=suggestedIndex>=0?SuggestKey():null;
             suggestionRow.Visibility=suggested==null?Visibility.Collapsed:Visibility.Visible;
             if(suggested!=null){
-                suggestion.Text=$"建议将「{ActionTitle(r,suggestedIndex)}」设为 {suggested}。保存时检查系统占用。";
+                suggestion.Text=$"建议「{ActionTitle(r,suggestedIndex)}」用 {suggested}。保存时检查占用。";
                 AutomationProperties.SetHelpText(apply,suggestion.Text);
             }
         }
@@ -555,7 +581,8 @@ sealed partial class SettingsWindow
             fields.Add(field);
             string titleText=ActionTitle(r,n);
             AutomationProperties.SetName(field,titleText);
-            var clear=new Button{Content="清空",VerticalAlignment=VerticalAlignment.Bottom,CornerRadius=new CornerRadius(6)};
+            var clear=new Button{Content=Icon("\uE894"),VerticalAlignment=VerticalAlignment.Bottom,CornerRadius=new CornerRadius(6)};
+            ToolTipService.SetToolTip(clear,"清空"+titleText+"快捷键");
             clear.Click+=(_,_)=>Set("");
             clear.IsEnabled=values[i].Length>0;
             AutomationProperties.SetName(clear,"清空"+titleText+"快捷键");
@@ -625,11 +652,12 @@ sealed partial class SettingsWindow
             list.Children.Add(row);
         }
         CheckBindings();
-        area.Children.Add(Card("按键录入","\uE765",list,Note("按住操作依赖机架实时反馈。断线或退出后，请检查音轨状态。单个字母或数字可能影响打字。")));
+        area.Children.Add(PageBar(InlineSection("按键录入",guide,"\uE765"),list,
+            Note("按住操作需要实时反馈，断线或退出后请检查音轨。单个字母或数字可能影响打字。")));
         var apps=Input("前台应用",r.apps,230,v=>{r.apps=v;Mark();CheckBindings();},500);
         apps.PlaceholderText="例如 game.exe, obs64.exe";
-        area.Children.Add(Card("生效范围","\uE8A7",Split(apps,ApplicationPicker(apps)),
-            Note("留空时全局生效。可选取已打开的应用，或用逗号分隔程序名。限定应用的按键和鼠标侧键仍会传给前台应用。")));
+        area.Children.Add(PageBar(InlineSection("生效范围",Note("留空时全局生效。多个程序名用逗号分隔。"),"\uE8A7"),
+            Split(apps,ApplicationPicker(apps)),Note("限定应用后，按键和鼠标侧键仍会传给前台应用。")));
     }
     NumberBox Num(string title,int value,int min,int max,Action<int> setter){
         var field=new NumberBox{Header=title,Minimum=min,Maximum=max,Value=Math.Clamp(value,min,max),SpinButtonPlacementMode=NumberBoxSpinButtonPlacementMode.Inline,MinWidth=125,SmallChange=1};
@@ -646,6 +674,9 @@ sealed partial class SettingsWindow
         void Paint(string v){dot.Background=ColorValid(v)?new SolidColorBrush(Windows.UI.Color.FromArgb(255,Convert.ToByte(v[1..3],16),Convert.ToByte(v[3..5],16),Convert.ToByte(v[5..7],16))):null;}
         Paint(value);
         var input=Input(title,value,105,v=>{apply(v);Paint(v);Mark();},7);input.Width=105;
+        input.PlaceholderText="#RRGGBB";
+        ToolTipService.SetToolTip(input,"输入十六进制颜色，例如 #DC2626");
+        AutomationProperties.SetHelpText(input,"颜色格式为 #RRGGBB，例如 #DC2626");
         return Row(dot,input);
     }
     bool overlayDetailsOpen;
@@ -673,6 +704,7 @@ sealed partial class SettingsWindow
             if(v){drag.IsChecked=false;r.draggable=false;}
             Mark();
         });
+        var interactions=Split(Note("拖动和鼠标穿透互斥。"),Row(drag,pass));
         var anchor=Note("");
         NumberBox[] boxes=[Num("水平偏移 · px",r.x,0,8192,v=>r.x=v),Num("垂直偏移 · px",r.y,0,8192,v=>r.y=v),
             Num("字号 · px",r.size,12,64,v=>r.size=v),Num("圆角 · px",r.radius,0,128,v=>r.radius=v)];
@@ -690,14 +722,16 @@ sealed partial class SettingsWindow
         void Describe(){
             bool edge=r.style=="edge";
             duration.Visibility=r.mode=="brief"?Visibility.Visible:Visibility.Collapsed;
-            drag.IsEnabled=!edge;
-            pass.IsEnabled=!edge;
+            // The screen border has a fixed position and always passes clicks
+            // through. Keep the user's settings when switching back to a card.
+            interactions.Visibility=board.Visibility=boxes[0].Visibility=boxes[1].Visibility=
+                edge?Visibility.Collapsed:Visibility.Visible;
             pass.IsChecked=edge||r.through;
             drag.IsChecked=!edge&&r.draggable&&!r.through;
             boxes[0].IsEnabled=!edge&&(r.position.Contains("left")||r.position.Contains("right"));
             boxes[1].IsEnabled=!edge&&(r.position.Contains("top")||r.position.Contains("bottom"));
             boxes[2].Header=edge?"边框大小 (12–64)":"字号 · px";
-            boxes[3].IsEnabled=!edge&&r.style!="icon";
+            boxes[3].Visibility=edge||r.style=="icon"?Visibility.Collapsed:Visibility.Visible;
             for(int i=0;i<btns.Count;i++){
                 var b=btns[i];bool on=!edge&&Positions[i]==r.position;
                 b.IsEnabled=!edge;b.Content=on?"●":"○";
@@ -707,9 +741,9 @@ sealed partial class SettingsWindow
             }
             if(edge)anchor.Text=$"四周边框 · {r.size/4} px";
             string target=!SpecialScreens.Contains(r.screen)&&!screens.Contains(r.screen)?"未检测到指定显示器，暂用主屏。":"";
-            string status=r.mode=="off"?"当前只可预览，保存后不显示。":!r.enabled?"规则已停用，仍可预览。":"预览不改变音轨状态。";
+            string status=r.mode=="off"?"仅预览，保存后不显示。":!r.enabled?"规则已停用，仍可预览。":"预览不会切换静音。";
             hint.Text=target+status+(r.style switch{
-                "list"=>"合并列表需使用相同的屏幕、位置、偏移、字号和交互选项。",
+                "list"=>"合并列表需保持屏幕、位置、偏移、字号、圆角、不透明度、动画和交互设置一致。",
                 "edge"=>"边框自动穿透鼠标，无法拖动。",_=>""
             });
         }
@@ -746,20 +780,18 @@ sealed partial class SettingsWindow
             Btn("操作后提示",()=>SetPreset("brief","pill")),Btn("边缘提醒",()=>SetPreset("muted","edge")),undo);
         boxes[2].ValueChanged+=(_,_)=>{if(r.style=="edge")anchor.Text=$"四周边框 · {r.size/4} px";};
         Describe();
-        area.Children.Add(Card("浮窗预览","\uE8B9",presets,Split(displays,Row(mode,style)),duration,
-            Split(hint,PreviewButtons())));
+        area.Children.Add(PageBar(InlineSection("浮窗预览",hint,"\uE8B9"),presets,
+            Split(displays,Row(mode,style)),Split(duration,PreviewButtons())));
         var metrics=new Grid{ColumnSpacing=12,RowSpacing=8};
         for(int i=0;i<2;i++){metrics.ColumnDefinitions.Add(new());metrics.RowDefinitions.Add(new(){Height=GridLength.Auto});}
         for(int i=0;i<boxes.Length;i++){Grid.SetColumn(boxes[i],i%2);Grid.SetRow(boxes[i],i/2);metrics.Children.Add(boxes[i]);}
-        area.Children.Add(Card("位置与大小","\uE740",Split(metrics,Col(anchor,board))));
-        area.Children.Add(PageBar(Split(Note("拖动与鼠标穿透只能选一项，切换时自动调整。"),Row(drag,pass))));
+        area.Children.Add(PageBar(InlineSection("位置与大小",anchor,"\uE740"),Split(metrics,board),interactions));
         var details=Col(
             Row(Tint("静音",r.color,v=>r.color=v),Tint("开启",r.liveColor,v=>r.liveColor=v),Tint("异常",r.warnColor,v=>r.warnColor=v)),
-            Note("颜色格式为 #RRGGBB，例如 #DC2626。"),
             Row(Num("不透明度 · %",r.opacity,20,100,v=>r.opacity=v),
                 Check("始终置顶",r.topmost,v=>{r.topmost=v;Mark();}),Check("渐显动画",r.animate,v=>{r.animate=v;Mark();})),
-            Check("尝试从录屏和直播中隐藏",r.excludeCapture,v=>{r.excludeCapture=v;Mark();}),
-            Note("录屏隐藏取决于捕获方式，直播前请检查实际画面。"));
+            Split(Note("隐藏效果取决于捕获方式，直播前请检查实际画面。"),
+                Check("尝试从录屏和直播中隐藏",r.excludeCapture,v=>{r.excludeCapture=v;Mark();})));
         area.Children.Add(PageBar(Foldout("颜色、透明度与录屏",details,overlayDetailsOpen,v=>overlayDetailsOpen=v)));
     }
     FrameworkElement? startupCard;
@@ -769,10 +801,9 @@ sealed partial class SettingsWindow
     }
     void AboutPage(){
         var v=typeof(App).Assembly.GetName().Version?.ToString(3);
-        area.Children.Add(Card("StudioMute   "+v,"\uE720",
-            Text(Portable?"Windows x64 · 便携版":"Windows x64 · 安装版"),
+        area.Children.Add(PageBar(InlineSection("StudioMute   "+v,Note(Portable?"Windows x64 · 便携版":"Windows x64 · 安装版"),"\uE720"),
             Note("在本机或通过 SSH 控制 Studio One 混音器。虚拟 MIDI 仅传递控制消息。"),
-            Note("安装版和便携版的配置分别保存。工程和音轨的识别取决于工程保存状态与当前远程分组。"),
+            Note("安装版和便携版分别保存配置。"),
             Row(Btn("向作者反馈",()=>Go(Logs),true),Btn("查看 GitHub 项目",()=>_=OpenProject(result)))));
     }
 }

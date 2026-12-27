@@ -185,10 +185,10 @@ sealed partial class SettingsWindow : Window
     const int Desk=0,Hotkeys=1,Overlay=2,Appearance=3,Logs=4,About=5;
     static readonly (string title,string glyph,string subtitle)[] Pages=[
         ("控制面板","\uE80F","静音状态以机架反馈为准。"),
-        ("全局快捷键","\uE765","点击输入框录入按键。只设置需要的操作即可。"),
-        ("状态浮窗","\uE8B9","选择显示方式和屏幕，预览后保存。"),
+        ("全局快捷键","\uE765","点击输入框录入按键。"),
+        ("状态浮窗","\uE8B9","设置样式、位置和显示时机。"),
         ("外观设置","\uE771","主题同步到托盘，背景仅用于设置窗口。"),
-        ("反馈与日志","\uE939","向作者反馈问题，查看本机运行记录。"),
+        ("反馈与日志","\uE939","发送前可预览报告内容。"),
         ("关于","\uE946","Studio One 混音器快捷控制工具")];
 
     public SettingsWindow(){
@@ -207,9 +207,14 @@ sealed partial class SettingsWindow : Window
         nav.PaneHeader=Row(new Image{Width=27,Height=27,Source=new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(new Uri(Path.Combine(AppContext.BaseDirectory,"StudioMute.png")))},Text("StudioMute",18,true));
         foreach(var (title,glyph,_) in Pages)nav.MenuItems.Add(new NavigationViewItem{Content=title,Icon=Icon(glyph),Tag=nav.MenuItems.Count});
         startupMode.SelectionChanged+=(_,_)=>StartupHint();
+        startupRole.SelectionChanged+=(_,_)=>StartupHint();
         StartupHint();
-        var titles=Col(heading,summary);
-        titles.Spacing=4;
+        var titles=new Grid{ColumnSpacing=14};
+        titles.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
+        titles.ColumnDefinitions.Add(new());
+        Grid.SetColumn(summary,1);
+        titles.Children.Add(heading);
+        titles.Children.Add(summary);
         var badges=Col(resident,saveState);
         badges.Spacing=5;
         badges.HorizontalAlignment=HorizontalAlignment.Right;
@@ -323,7 +328,7 @@ sealed partial class SettingsWindow : Window
             resident.Text=loadError!=null?"未加载规则":status=="RUNNING"?"后台已连接":"后台待命";
             if(loadError==null && !dirty && page==Desk)
                 result.Text=status=="IDLE"&&configVersion!=null?"后台待命。检查快捷键后可重新应用规则。":
-                    configVersion==null?"选择电脑后自动读取工程，输入地址后按 Enter 连接。":"关闭窗口后后台继续运行。完全退出请右键托盘图标。";
+                    configVersion==null?"输入地址后按 Enter 连接。":"关闭窗口后后台继续运行。完全退出请右键托盘图标。";
         }catch(Exception ex){
             if(!closing){resident.Text="后台未连接";result.Text="后台启动失败。"+ex.Message;}
         }
@@ -426,6 +431,7 @@ sealed partial class SettingsWindow : Window
     void RefreshBadges(){foreach(var update in refreshers)update();}
     void UpdateRuleActions(){
         UpdatePolling();
+        StartupHint();
         var (title,hint)=PrimaryLabel();
         save.Content=title;
         save.IsEnabled=loadError==null||!dirty;
@@ -443,7 +449,7 @@ sealed partial class SettingsWindow : Window
         if(page==About)result.Text="关闭设置后，后台仍会运行。要完全退出，请右键单击托盘图标。";
         if(page==Appearance && !appearancePending)result.Text=preferenceError??AppearanceHint;
         else if(page!=Appearance && result.Text==AppearanceHint)result.Text=loadError??"选择规则后可编辑音轨、快捷键与浮窗。";
-        heading.Text=Pages[page].title;summary.Text=page==Desk&&IsStarter&&!targetChosen?"选择运行 Studio One 的电脑。":Pages[page].subtitle;
+        heading.Text=Pages[page].title;summary.Text=page==Desk&&IsStarter&&!targetChosen?"选择电脑即可读取已保存的工程。":Pages[page].subtitle;
         if(loadError!=null&&page is Desk or Hotkeys or Overlay){
             // Never expose the fallback Rule as an editable target. Keep
             // diagnostics and the option to turn off login startup accessible.
@@ -494,9 +500,11 @@ sealed partial class SettingsWindow : Window
         foreach(var item in items)box.Children.Add(item);
         return GlassCard(box);
     }
-    readonly ComboBox startupMode=new(){Header="启动方式",MinWidth=180,ItemsSource=new[]{"无","注册表","计划任务","服务"},SelectedIndex=0};
-    readonly ComboBox startupRole=new(){Header="登录后执行",MinWidth=220,ItemsSource=new[]{"快捷键与浮窗","仅检查 MIDI 端口"},SelectedIndex=0};
-    readonly TextBlock startupStatus=Text("正在读取本机启动设置…");
+    readonly ComboBox startupMode=new(){HorizontalAlignment=HorizontalAlignment.Stretch,MinWidth=102,ItemsSource=new[]{"无","注册表","计划任务","服务"},SelectedIndex=0};
+    readonly ComboBox startupRole=new(){HorizontalAlignment=HorizontalAlignment.Stretch,MinWidth=164,ItemsSource=new[]{"快捷键与浮窗","仅检查 MIDI 端口"},SelectedIndex=0};
+    string startupWarning="";
+    int appliedMode=-1,appliedRole;
+    Button? startupApply;
     readonly TextBlock startupHint=Note("");
     bool startupBusy;
     static readonly string[] StartupIds=["none","registry","task","service"];
@@ -520,16 +528,26 @@ sealed partial class SettingsWindow : Window
         return p.ExitCode;
     }
     void StartupHint(){
-        startupRole.IsEnabled=!startupBusy && startupMode.SelectedIndex>0;
-        startupHint.Text=startupMode.SelectedIndex switch {
-            1=>"仅当前用户登录时启动，写入 Windows 注册表 Run 项。",
-            2=>"在任务计划程序中创建当前用户的登录任务。",
-            3=>"需要当前账户的管理员权限。服务在开机时加载，登录后在你的桌面会话中启动所选功能。",
-            _=>"不自动启动。选择「无」并应用可移除本软件的启动项，当前会话继续运行。"};
+        int mode=startupMode.SelectedIndex;
+        bool serve=mode>0&&startupRole.SelectedIndex==0;
+        bool needsRules=serve&&(loadError!=null||dirty||configVersion==null);
+        bool changed=mode!=appliedMode||(mode>0&&startupRole.SelectedIndex!=appliedRole);
+        startupRole.IsEnabled=!startupBusy&&mode>0;
+        if(startupApply!=null)startupApply.IsEnabled=!startupBusy&&!needsRules&&(changed||startupWarning.Length>0);
+        startupHint.Text=startupBusy?"正在处理…":
+            startupWarning.Length>0&&(!changed||appliedMode<0)?startupWarning:
+            needsRules?"使用快捷键与浮窗前，请先保存规则。":
+            mode==3?"服务模式需要管理员权限。":
+            mode>0&&startupRole.SelectedIndex==1?"仅检查端口，不加载快捷键。":
+            changed&&mode==0?"应用后取消自启，当前会话不受影响。":
+            changed?"应用后于下次登录生效。":
+            mode==0&&configVersion==null?"默认关闭。使用快捷键与浮窗前，请先保存规则。":"";
+        startupHint.Visibility=startupHint.Text.Length==0?Visibility.Collapsed:Visibility.Visible;
     }
     async Task StartupSettings(bool apply){
         if(startupBusy)return;
         startupBusy=true;
+        StartupHint();
         if(startupActions!=null)startupActions.IsEnabled=false;
         startupMode.IsEnabled=startupRole.IsEnabled=false;
         try{
@@ -541,7 +559,7 @@ sealed partial class SettingsWindow : Window
                     if(loadError!=null||dirty||!File.Exists(Config))throw new InvalidOperationException("请先保存有效规则再设置启动后台。");
                     SyncPositions();
                 }
-                startupStatus.Text="正在应用本机启动设置…";
+
                 await StartupCall($"set {StartupIds[mode]} {role}");
             }
             var actual=await StartupCall("get");
@@ -549,11 +567,12 @@ sealed partial class SettingsWindow : Window
             var index=Array.IndexOf(new[]{0,1,2,4},actual&7);
             startupMode.SelectedIndex=Math.Max(0,index);
             startupRole.SelectedIndex=(actual&8)!=0||index==0&&!File.Exists(Config)&&File.Exists(Path.Combine(AppContext.BaseDirectory,"agent-only.flag"))?1:0;
-            StartupHint();
-            startupStatus.Text=index<0?"发现多个启动项，请选择一种方式并重新应用。":
-                StartupResult.Inactive(actual)?$"{startupMode.SelectedItem}已注册，但被禁用或登录条件已更改。请重新应用或选择「无」。":
-                $"本机 {Environment.MachineName}  ·  当前启动方式  {startupMode.SelectedItem}"+(index==0?"":$"  ·  {startupRole.SelectedItem}");
-        }catch(Exception ex){if(!closing)startupStatus.Text=ex.Message;}
+            appliedMode=index;
+            appliedRole=startupRole.SelectedIndex;
+            startupWarning=index<0?"发现多个启动项，请选择一种方式并应用。":
+                StartupResult.Inactive(actual)?"启动项已停用或条件已更改，请重新应用或选择「无」。":"";
+            if(apply&&startupWarning.Length==0)result.Text="启动设置已应用。";
+        }catch(Exception ex){if(!closing){startupWarning=ex.Message;appliedMode=-1;}}
         finally{
             startupBusy=false;
             if(!closing){
@@ -865,7 +884,7 @@ sealed partial class SettingsWindow : Window
 
             if(closing)return;
             if(redraw||page is Desk or Overlay)Render();
-            if(page is Desk or Overlay)result.Text=loadError??preferenceError??(page==Desk?"展开列表可发现局域网设备，也可以直接输入地址后按 Enter。":"已更新显示器列表。");
+            if(page is Desk or Overlay)result.Text=loadError??preferenceError??(page==Desk?"展开列表可自动发现局域网设备。":"已更新显示器列表。");
         }catch(Exception ex){if(!closing)result.Text=ex.Message;}
         finally{End();}
     }
