@@ -10,7 +10,7 @@ sealed partial class SettingsWindow
 
     async Task VerifyShortcutTarget(Rule r){
         // Checking the saved draft must never send a MIDI command or enable a listener.
-        if(!TargetBound(r))throw new InvalidOperationException("请先在控制面板选择音轨或确认手动通道。");
+        if(!TargetBound(r))throw new InvalidOperationException("请先在控制面板选择通道或确认手动通道。");
         if(r.trackId.Length==0){
             var fields=(await Call("probe",r)).ToString().Split(" · ");
             if(fields.Length<4||!fields[1].StartsWith("Studio One ",StringComparison.Ordinal)||

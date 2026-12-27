@@ -3,7 +3,7 @@
 <a name="studiomute-062"></a>
 <div align="center">
 
-# StudioMute 0.9.12
+# StudioMute 0.9.13
 
 </div>
 
@@ -43,7 +43,7 @@ Choose a verified channel by its input and output. The first binding is an inact
 
 ### Detailed setup
 
-1. Open StudioMute from the Start menu or run the portable `StudioMute.Settings.exe`. The first launch leaves the computer unselected. In **控制面板**, select **本机** or a configured SSH host under **Studio One 所在电脑**. Open the picker to discover LAN devices. Browsing and filtering do not initiate SSH. Selecting a remote host or submitting an address starts a read-only SSH request. Use **更多操作** for manual binding or device diagnostics. Local detection runs on startup. Refresh reads explicit Host entries in your .ssh/config. Wildcard entries and Include files are not enumerated.
+1. Open StudioMute from the Start menu or run the portable `StudioMute.Settings.exe`. The first launch leaves the computer unselected. Saved rules on a single host preselect that computer. **当前工程** identifies the song open at the last verified read. Use **选择通道** to bind a mixer channel. Switch songs in Studio One, then refresh. In **控制面板**, select **本机** or a configured SSH host under **机架电脑**. Open the picker to discover LAN devices. Browsing and filtering do not initiate SSH. Selecting a remote host or submitting an address starts a read-only SSH request. Use **更多操作** for manual binding or device diagnostics. Local detection runs on startup. Refresh reads explicit Host entries in your .ssh/config. Wildcard entries and Include files are not enumerated.
 2. Select **Studio One host** during installation on the DAW machine (or use **配置持久端口** in the local UI). Existing bindings in the current account under PreSonus/Studio One*/MusicDevices.settings trigger the migration step. This requires administrator approval. Verify the persistent ports before binding any controller.
 3. In Studio One, add **KORG nanoKONTROL 2** under External Devices. Select **StudioMute B** for both Receive From and Send To. The controller owns A. If another control surface already drives this bank, check its placement before making changes. Never change a working performance setup mid-show.
 4. Choose channel 01–08 in the active remote bank. Verify the actual M button in a test song. Display labels have no effect on routing. Recheck after reordering, hiding tracks, changing banks or songs. Select the host to read the saved song, inspect its routing and bind one channel by its UID.

@@ -229,7 +229,8 @@ sealed partial class SettingsWindow
             Show(true);
         };
         var actions=Row(drop,refresh);
-        if(targetChosen){
+        actions.Spacing=6;
+        if(targetChosen||!first){
             var host=device;
             var more=ActionButton("更多操作","\uE712");
             var menu=new MenuFlyout();
@@ -238,9 +239,17 @@ sealed partial class SettingsWindow
                 option.Click+=(_,_)=>{if(Current()&&!busy)action();};
                 menu.Items.Add(option);
             }
-            Option(first?"手动绑定":"新增规则","\uE710",()=>CreateDeviceRule(host),first||all.Count<32);
-            Option("探测设备","\uE9D9",()=>_=Run("probe",new Rule{host=host}));
-            if(personal.hosts.Contains(host,StringComparer.OrdinalIgnoreCase)){
+            if(!first){
+                var status=new MenuFlyoutItem{Text="刷新状态",Icon=Icon("\uE72C")};
+                status.Click+=(_,_)=>{if(Current()&&!busy)_=RefreshStates();};
+                refreshers.Add(()=>status.IsEnabled=!dirty&&loadError==null&&configVersion!=null);
+                menu.Items.Add(status);
+            }
+            if(targetChosen){
+                Option(first?"手动绑定":"新增规则","\uE710",()=>CreateDeviceRule(host),first||all.Count<32);
+                Option("探测设备","\uE9D9",()=>_=Run("probe",new Rule{host=host}));
+            }
+            if(targetChosen&&personal.hosts.Contains(host,StringComparer.OrdinalIgnoreCase)){
                 Option("忘记设备","\uE74D",()=>{
                     var previous=personal.hosts;
                     personal.hosts=previous.Where(v=>!v.Equals(host,StringComparison.OrdinalIgnoreCase)).ToArray();

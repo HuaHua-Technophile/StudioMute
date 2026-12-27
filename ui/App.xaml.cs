@@ -341,6 +341,9 @@ sealed partial class SettingsWindow : Window
         if(!busy&&page==Desk&&targetChosen&&device==LocalKey&&draftHost.Length==0&&
            setupDevice?.IsSuggestionListOpen!=true)Render();
     }
+    // Reuse the only bound host without opening a new SSH session.
+    bool SingleBoundHost()=>configVersion!=null&&loadError==null&&!IsStarter&&
+        all.All(r=>r.host.Equals(ActiveRule.host,StringComparison.OrdinalIgnoreCase));
     void ReadSettings(){
         try{
             configVersion=ReadJson(Config);
@@ -366,7 +369,7 @@ sealed partial class SettingsWindow : Window
         }
         personal.hosts=(personal.hosts??[]).Where(s=>!string.IsNullOrWhiteSpace(s)).Select(Canonical).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         result.Text=loadError??preferenceError??"选择规则后可编辑音轨、快捷键与浮窗。";
-        targetChosen=false;device=ActiveRule.host;
+        device=ActiveRule.host;targetChosen=SingleBoundHost();
     }
 
     bool StoreUi(){
@@ -452,7 +455,7 @@ sealed partial class SettingsWindow : Window
         if(page==About)result.Text="关闭设置后，后台仍会运行。要完全退出，请右键单击托盘图标。";
         if(page==Appearance && !appearancePending)result.Text=preferenceError??AppearanceHint;
         else if(page!=Appearance && result.Text==AppearanceHint)result.Text=loadError??"选择规则后可编辑音轨、快捷键与浮窗。";
-        heading.Text=Pages[page].title;summary.Text=page==Desk&&IsStarter&&!targetChosen?"选择电脑即可读取已保存的工程。":Pages[page].subtitle;
+        heading.Text=Pages[page].title;summary.Text=page==Desk&&IsStarter&&!targetChosen?"选择机架电脑后，自动读取 Studio One 工程。":Pages[page].subtitle;
         if(loadError!=null&&page is Desk or Overlay){
             // Never expose the fallback Rule as an editable target. Keep
             // diagnostics and the option to turn off login startup accessible.
@@ -703,7 +706,7 @@ sealed partial class SettingsWindow : Window
             $"{i+1:00}   {r.label}   ·   {HostName(r.host)}   ·   {Channels(r)}").ToArray(),selected,i=>{if(i!=selected){selected=i;Render();}});
         AutomationProperties.SetName(chooser,"当前规则");
         ToolTipService.SetToolTip(chooser,IsStarter?"尚未选择设备和通道":$"{ActiveRule.label} · {HostName(ActiveRule.host)} · {Channels(ActiveRule)}");
-        if(IsStarter)return Split(chooser,Btn("选择音轨",()=>{Go(Desk);FocusSetup();}));
+        if(IsStarter)return Split(chooser,Btn("选择通道",()=>{Go(Desk);FocusSetup();}));
         chooser.VerticalAlignment=VerticalAlignment.Center;
         var remove=Btn("移除",RemoveRule);remove.IsEnabled=all.Count>1;
         return Split(chooser,Row(Btn("编辑绑定",GoBinding),Btn("+ 新增",()=>AddRule()),Btn("复制",()=>AddRule(true)),remove));
@@ -777,7 +780,7 @@ sealed partial class SettingsWindow : Window
         switch(NextStep()){
             case PrimaryStep.Reload: _=ReloadRules(false);break;
             case PrimaryStep.Return:
-                targetChosen=false;device=ActiveRule.host;
+                device=ActiveRule.host;targetChosen=SingleBoundHost();
                 deviceExpanded[device]=true;
                 editingRule=null;focusCard=ActiveRule;
                 Go(Desk);
@@ -854,7 +857,8 @@ sealed partial class SettingsWindow : Window
             all.Clear();all.AddRange(rows);
             selected=Math.Max(0,all.FindIndex(r=>r.id==id));
             foreach(var r in all)if(r.enabled&&r.trackId.Length==0)confirmedTargets.Add(r);
-            editingRule=null;firstDraft=null;targetChosen=false;device=ActiveRule.host;configVersion=current;dirty=false;loadError=null;
+            editingRule=null;firstDraft=null;configVersion=current;dirty=false;loadError=null;
+            device=ActiveRule.host;targetChosen=SingleBoundHost();
             resident.Text="正在读取状态";saveState.Text=current==null?"尚无规则":"配置已加载";
             Render();
             if(current!=null)await RefreshStates();else resident.Text="尚未配置";
@@ -994,9 +998,9 @@ sealed partial class SettingsWindow : Window
                 projects[r.host]=snap;
                 if(targetChosen&&device==r.host&&ActiveRule.host==r.host&&TargetBound(ActiveRule))
                     shortcutRule=ActiveRule;
-                result.Text=!snap.verified?"暂时无法选择音轨，请按上方提示确认工程。":
+                result.Text=!snap.verified?"暂时无法选择通道，请按上方提示确认工程。":
                     snap.bankSize>8||snap.tracks.Length==0?"请核对控制器分组和工程。":
-                    "选中音轨后可设置快捷键，再点击「启用并保存」。";
+                    "选择通道后可设置快捷键，再保存规则。";
                 Render();
                 return;
             }
