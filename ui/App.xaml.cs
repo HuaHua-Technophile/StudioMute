@@ -714,6 +714,7 @@ sealed partial class SettingsWindow : Window
         // The core checks conflicts by app scope, including key aliases.
         for(int i=0;i<all.Count;i++){
             var r=all[i];
+            if(r.trackId.Length>0&&string.IsNullOrWhiteSpace(r.label))r.label=DefaultRuleName(r);
             var prefix=$"规则 {i+1}「{TruncateLabel(r.label,20)}」";
             try{ValidateVisuals(r);}
             catch(FormatException ex){
@@ -985,7 +986,7 @@ sealed partial class SettingsWindow : Window
                     shortcutRule=ActiveRule;
                 result.Text=!snap.verified?"暂时无法选择通道，请按上方提示确认工程。":
                     snap.bankSize>8||snap.tracks.Length==0?"请核对控制器分组和工程。":
-                    "选择通道后可设置快捷键，再保存规则。";
+                    "选择通道，按需设置快捷键，再启用并保存。";
                 Render();
                 return;
             }

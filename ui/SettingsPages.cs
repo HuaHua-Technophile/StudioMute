@@ -151,6 +151,7 @@ sealed partial class SettingsWindow
     }
     void EditBinding(Rule r){
         selected=all.IndexOf(r);
+        if(r.trackId.Length>0)shortcutRule=r;
         GoBinding();
     }
     void ConfirmTarget(Rule r){
@@ -240,6 +241,8 @@ sealed partial class SettingsWindow
         line.Children.Add(title);
         line.Children.Add(picker);
         var panel=Col(line);
+        if(targetChosen&&editingRule==null&&!projects.ContainsKey(device)&&!deviceInfo.ContainsKey(device))
+            panel.Children.Add(Note("点击刷新读取当前工程。更换工程请先在 Studio One 中打开并保存。"));
         if(targetChosen){
             var host=device;
             bool local=host==LocalKey;
@@ -318,6 +321,7 @@ sealed partial class SettingsWindow
     static void ClearTrack(Rule r){
         r.song="";r.trackId="";r.tracks=[];r.group="all";
     }
+    static string DefaultRuleName(Rule r)=>TruncateLabel(r.song,48)+$" · 通道 {r.track:00}";
     FrameworkElement BindingEditor(Rule r){
         var targets=DevicesList();
         var choice=Choice("目标电脑",targets.Select(HostName).ToArray(),Array.FindIndex(targets,h=>h.Equals(r.host,StringComparison.OrdinalIgnoreCase)),i=>{
@@ -325,6 +329,7 @@ sealed partial class SettingsWindow
             ChangeTarget(r,targets[i]);EditBinding(r);
         },150);
         var name=Input("规则名称",r.label,100,v=>{r.label=v;Mark();},64);
+        if(r.trackId.Length>0)name.PlaceholderText=DefaultRuleName(r);
         var enable=new CheckBox{Content="启用规则",IsChecked=r.enabled};
         enable.Click+=(_,_)=>{
             if(enable.IsChecked==true&&!r.enabled&&!confirmedTargets.Contains(r)&&r.trackId.Length==0){
@@ -365,8 +370,9 @@ sealed partial class SettingsWindow
             extras.Add(check);
         }
         if(r.trackId.Length>0){
-            content.Children.Add(Split(Text(r.song,16,true),Badge(all.IndexOf(r))));
-            content.Children.Add(Split(Note(Channels(r)+" · 按通道标识校验"),Btn("改为手动选择通道",()=>{
+            content.Children.Add(InlineSection("绑定工程",Text(r.song,16,true)));
+            content.Children.Add(Note("切换工程请在 Studio One 中打开并保存，再刷新机架电脑。不同工程请分别添加规则。"));
+            content.Children.Add(Split(Note(Channels(r)+" · 仅在工程和通道匹配时控制"),Btn("改为手动选择通道",()=>{
                 ClearTrack(r);confirmedTargets.Remove(r);r.enabled=false;Mark();Render();
             })));
         }else{
@@ -396,16 +402,17 @@ sealed partial class SettingsWindow
             activate.Visibility=quick?Visibility.Visible:Visibility.Collapsed;
             var keys=ShortcutSummary(r);
             hint.Text=!confirmedTargets.Contains(r)&&r.trackId.Length==0?"确认主通道，或刷新工程后选择通道。":
-                quick?(keys.Length==0?"保存后可使用面板控制。":keys):
+                quick?(keys.Length==0?"点击「启用并保存」。快捷键可选。":keys):
                 !r.enabled?"核对目标后勾选「启用规则」，再保存。":
                 keys.Length==0?"保存后可使用控制面板。":keys;
         }
         refreshers.Add(UpdateNextStep);
-        content.Children.Add(Split(hint,Row(Btn("浮窗",()=>EditRule(r,Overlay)),activate)));
+
         if(TargetBound(r)){
-            content.Children.Add(ConnectionAction(r));
+            if(shortcutRule!=r)content.Children.Add(ConnectionAction(r));
             content.Children.Add(ShortcutPanel(r));
         }
+        content.Children.Add(Split(hint,Row(Btn("浮窗",()=>EditRule(r,Overlay)),activate)));
         return content;
     }
     // A fresh read opens the new snapshot. Ordinary re-renders retain its
@@ -432,8 +439,12 @@ sealed partial class SettingsWindow
             }
             return rows;
         }
-        rows.Children.Add(Note("根据输入和输出选择要控制的混音器通道。调整通道顺序后请保存工程并刷新。"));
+        rows.Children.Add(Note("按输入和输出选择通道。要切换工程，请在 Studio One 中打开并保存其他工程，再点刷新。"));
         var target=editingRule!=null&&editingRule.host.Equals(host,StringComparison.OrdinalIgnoreCase)?editingRule:null;
+        if(target!=null&&target.song.Length>0&&target.song!=project.song){
+            rows.Children.Add(Note($"当前工程与「{target.song}」不同。选择通道将新增规则，原绑定保持不变。"));
+            target=null;
+        }
         if(target!=null)rows.Children.Add(Note($"正在编辑「{target.label}」。选择其他通道会替换原绑定，清除附加通道并停用此规则。"));
         // Do not construct hundreds of disabled WinUI button rows for hidden
         // tracks. Keep routing details available separately for inspection.

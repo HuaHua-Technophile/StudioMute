@@ -34,7 +34,7 @@ sealed partial class SettingsWindow
     FrameworkElement ConnectionAction(Rule rule){
         if(!TargetBound(rule))return Note("请先确认目标通道。");
         if(shortcutRule==rule)return new Border{Visibility=Visibility.Collapsed};
-        var connect=Btn("连接 Studio One",()=>{
+        var connect=Btn("连接并设置快捷键",()=>{
             selected=all.IndexOf(rule);
             shortcutRule=rule;
             deviceExpanded[rule.host]=true;
@@ -60,7 +60,7 @@ sealed partial class SettingsWindow
                 if(!Current())return;
                 bool conflict=focusedConflict?.rule==rule;
                 var editor=ShortcutEditor(rule);
-                var fold=Foldout("快捷键",editor,conflict||editingRule==rule||shortcutExpanded,
+                var fold=Foldout("快捷键（可选）",editor,conflict||(editingRule==rule?rule.Keys().Any(k=>k.Length>0):shortcutExpanded),
                     open=>shortcutExpanded=open,"快捷键 "+rule.label);
                 panel.Children.Clear();
                 panel.Children.Add(fold);
@@ -78,7 +78,7 @@ sealed partial class SettingsWindow
         var prior=configVersion==null?Array.Empty<Rule>():ParseRules(configVersion);
         for(int i=0;i<all.Count;i++){
             var rule=all[i];
-            if(!rule.Keys().Any(k=>k.Length>0))continue;
+            if(!rule.Keys().Any(k=>k.Length>0)&&(!rule.enabled||rule.trackId.Length==0))continue;
             var old=rule.id.Length==0?prior.ElementAtOrDefault(i):prior.FirstOrDefault(x=>x.id==rule.id);
             // Unrelated edits and disabling a rule must still work offline.
             if(old!=null&&old.Keys().SequenceEqual(rule.Keys())&&old.apps==rule.apps){
@@ -87,7 +87,7 @@ sealed partial class SettingsWindow
                 if(!rule.enabled||old.enabled&&sameTarget)continue;
             }
             try{await VerifyShortcutTarget(rule);}
-            catch(Exception ex){shortcutRule=rule;throw new RuleIssue(i,Desk,$"「{rule.label}」快捷键未保存。{ex.Message}");}
+            catch(Exception ex){shortcutRule=rule;throw new RuleIssue(i,Desk,$"「{rule.label}」未保存。{ex.Message}");}
         }
     }
 }
