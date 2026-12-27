@@ -217,21 +217,25 @@ fn tray(h: HWND, add: bool) {
         }
     }
 }
-unsafe extern "system" fn close_settings(h: HWND, _: LPARAM) -> i32 {
+// The editor can change its caption or locale without breaking tray commands.
+// Activation and shutdown use the same marker and installation identity.
+fn editor_message(h: HWND) -> Option<u32> {
     unsafe {
-        let mut title = [0u16; 32];
-        let n = GetWindowTextW(h, title.as_mut_ptr(), title.len() as i32);
-        if n > 0
-            && title[..n as usize]
-                .iter()
-                .copied()
-                .eq("StudioMute".encode_utf16())
-        {
-            let mut pid = 0;
-            GetWindowThreadProcessId(h, &mut pid);
-            if pid != 0 && ipc::same_user_image(pid, "StudioMute.Settings.exe") == Ok(true) {
-                PostMessageW(h, WM_CLOSE, 0, 0);
-            }
+        let key = windows_sys::w!("StudioMute.ActivateSettings.v1");
+        let message = GetPropW(h, key) as usize;
+        if message == 0 || message != RegisterWindowMessageW(key) as usize {
+            return None;
+        }
+        let mut pid = 0;
+        GetWindowThreadProcessId(h, &mut pid);
+        (pid != 0 && ipc::same_user_image(pid, "StudioMute.Settings.exe") == Ok(true))
+            .then_some(message as u32)
+    }
+}
+unsafe extern "system" fn close_settings(h: HWND, _: LPARAM) -> i32 {
+    if editor_message(h).is_some() {
+        unsafe {
+            PostMessageW(h, WM_CLOSE, 0, 0);
         }
     }
     1
@@ -245,18 +249,11 @@ fn recording() -> bool {
 fn activate_editor(feedback: bool) -> bool {
     unsafe extern "system" fn visit(hwnd: HWND, param: LPARAM) -> i32 {
         unsafe {
-            let key = windows_sys::w!("StudioMute.ActivateSettings.v1");
-            let message = GetPropW(hwnd, key) as usize;
-            if message == 0 || message != RegisterWindowMessageW(key) as usize {
+            let Some(message) = editor_message(hwnd) else {
                 return 1;
-            }
-            let mut pid = 0;
-            GetWindowThreadProcessId(hwnd, &mut pid);
-            if ipc::same_user_image(pid, "StudioMute.Settings.exe") != Ok(true) {
-                return 1;
-            }
+            };
             let action = &mut *(param as *mut usize);
-            if PostMessageW(hwnd, message as u32, *action, 0) == 0 {
+            if PostMessageW(hwnd, message, *action, 0) == 0 {
                 return 1;
             }
             SetForegroundWindow(hwnd);
@@ -476,7 +473,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             }
             WM_MEASUREITEM | WM_DRAWITEM if w == 0 && tray_menu::render(h, m, l) => 1,
             WM_EXITSIZEMOVE => {
-                if !overlay::preview_drop(h) {
+                if overlay::capture_drop(h) {
                     PostMessageW(h, DRAG, 0, 0);
                 }
                 0

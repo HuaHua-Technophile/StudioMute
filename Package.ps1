@@ -2,6 +2,13 @@
 [CmdletBinding()]
 param([string]$MidiPackage)
 $ErrorActionPreference = 'Stop'
+# Resolve offline SDK inputs at the caller's location before Push-Location
+# changes the meaning of relative paths and the build switches to a snapshot.
+if ($MidiPackage) {
+    $sdk = Get-Item -LiteralPath $MidiPackage -Force
+    if ($sdk -isnot [IO.FileInfo]) { throw 'MidiPackage must be a file.' }
+    $MidiPackage = $sdk.FullName
+}
 function Assert-PackagePath([string]$Path) {
     $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
     if ($item -and (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.LinkType)) {
@@ -68,7 +75,7 @@ function Get-SourceManifest {
 }
 
 $snapshot = $null
-Push-Location $PSScriptRoot
+Push-Location -LiteralPath $PSScriptRoot
 try {
     $sources = @(Get-SourceManifest)
     $tree = $null
@@ -116,6 +123,8 @@ try {
     }
     $cache = 'dist\Windows.Devices.Midi2.dll'
     if (!$MidiPackage -and (Test-Path -LiteralPath $cache -PathType Leaf)) {
+        Assert-PackagePath 'dist'
+        Assert-PackagePath $cache
         [void][IO.Directory]::CreateDirectory("$snapshot\dist")
         Copy-Item -LiteralPath $cache -Destination "$snapshot\dist"
     }

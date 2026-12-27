@@ -21,7 +21,27 @@ struct Card {
     draft: Option<(std::rc::Rc<preview::DragSink>, String)>,
     through: bool,
 }
+struct SavedDrop {
+    ids: Vec<usize>,
+    monitor: String,
+    x: i32,
+    y: i32,
+}
+impl SavedDrop {
+    fn apply(self, rules: &mut [Config]) {
+        for i in self.ids {
+            let c = &mut rules[i];
+            c.position = "top-left".into();
+            if !matches!(c.screen.as_str(), "all" | "active" | "mouse") {
+                c.screen.clone_from(&self.monitor);
+            }
+            c.x = self.x;
+            c.y = self.y;
+        }
+    }
+}
 thread_local! {
+    static DROPS:RefCell<HashMap<usize,SavedDrop>>=RefCell::new(HashMap::new());
     static CARDS:RefCell<HashMap<usize,Card>>=RefCell::new(HashMap::new());
 }
 fn drop_position(h: HWND, screen: &str) -> Option<(String, i32, i32)> {
@@ -55,16 +75,36 @@ fn drop_position(h: HWND, screen: &str) -> Option<(String, i32, i32)> {
 
 // Capture while the native move loop is exiting. An intervening timer or
 // preview-stop can otherwise restore the old rect before DRAG is processed.
-pub(super) fn preview_drop(h: HWND) -> bool {
+pub(super) fn capture_drop(h: HWND) -> bool {
     let Some(card) = CARDS.with(|cards| cards.borrow().get(&(h as usize)).cloned()) else {
         return false;
     };
-    let Some((sink, screen)) = card.draft else {
+    if !card.drag {
+        return false;
+    }
+    if let Some((sink, screen)) = card.draft {
+        if let Some((name, x, y)) = drop_position(h, &screen) {
+            sink.record(card.ids, name, x, y);
+        }
+        return false;
+    }
+    // Window handles are recycled between rules after a visibility change.
+    // Keep the original row IDs and drop coordinates until the save message
+    // runs. A repeated drop on this HWND supersedes the older one.
+    let Some((monitor, x, y)) = drop_position(h, "") else {
         return false;
     };
-    if let Some((name, x, y)) = drop_position(h, &screen) {
-        sink.record(card.ids, name, x, y);
-    }
+    DROPS.with(|drops| {
+        drops.borrow_mut().insert(
+            h as usize,
+            SavedDrop {
+                ids: card.ids,
+                monitor,
+                x,
+                y,
+            },
+        )
+    });
     true
 }
 fn rgb(s: &str) -> u32 {
@@ -973,15 +1013,9 @@ impl Overlays {
         Ok(())
     }
     pub(super) fn moved(&mut self, h: HWND, rules: &mut [Config]) {
-        let Some(card) = CARDS.with(|all| all.borrow().get(&(h as usize)).cloned()) else {
+        let Some(drop) = DROPS.with(|drops| drops.borrow_mut().remove(&(h as usize))) else {
             return;
         };
-        if !card.drag {
-            return;
-        }
-        if self.is_preview_window(h) {
-            return;
-        }
         let _save = {
             let Ok(guard) = Claim::take("Save") else {
                 return;
@@ -995,16 +1029,7 @@ impl Overlays {
             Some(guard)
         };
         let previous = rules.to_vec();
-        let Some((name, x, y)) = drop_position(h, &rules[card.ids[0]].screen) else {
-            return;
-        };
-        for i in card.ids {
-            let c = &mut rules[i];
-            c.position = "top-left".into();
-            c.screen = name.clone();
-            c.x = x;
-            c.y = y;
-        }
+        drop.apply(rules);
         {
             let mut cfg = rules[0].clone();
             cfg.rules = rules[1..].to_vec();
@@ -1022,6 +1047,33 @@ impl Overlays {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn drop_follows_captured_rows_even_when_window_is_reassigned() {
+        let mut rules = vec![Config::default(); 5];
+        for (rule, name) in rules
+            .iter_mut()
+            .zip(["old", "active", "mouse", "all", "other"])
+        {
+            rule.screen = name.to_string();
+        }
+        SavedDrop {
+            ids: vec![0, 1, 2, 3],
+            monitor: "new".into(),
+            x: 362,
+            y: 245,
+        }
+        .apply(&mut rules);
+        for (rule, screen) in rules.iter().zip(["new", "active", "mouse", "all", "other"]) {
+            assert_eq!(rule.screen, screen);
+        }
+        for rule in &rules[..4] {
+            assert_eq!(
+                (rule.position.as_str(), rule.x, rule.y),
+                ("top-left", 362, 245)
+            );
+        }
+        assert_eq!(rules[4].x, Config::default().x);
+    }
     #[test]
     fn grouped_lists_preserve_per_window_settings() {
         let a = Config {

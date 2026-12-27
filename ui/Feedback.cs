@@ -56,10 +56,10 @@ sealed partial class SettingsWindow
             FeedbackOutcome.Timeout => "发送超时，未确认是否送达。草稿已保留。",
             _ => "未确认送达。请检查网络后重试，或将草稿另存为文本。"
         };
-        if (outcome is FeedbackOutcome.Sent or FeedbackOutcome.Duplicate)
+        if (FeedbackReport.Acknowledged(outcome))
         {
             lastSubmittedPreview = content;
-            if (outcome == FeedbackOutcome.Sent) savedFeedbackDraft = draft;
+            savedFeedbackDraft = draft;
         }
         if (draft != CurrentDraft) feedbackNotice += " 当前编辑的内容尚未发送。";
         if (page == Logs) Render();

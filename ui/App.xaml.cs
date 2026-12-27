@@ -612,6 +612,8 @@ sealed partial class SettingsWindow : Window
             return root.GetProperty("result").Clone();
         }catch(OperationCanceledException){
             App.TraceEvent(cmd,"timeout");
+            if(!CoreCallPolicy.CanTerminateTree(cmd))
+                throw new TimeoutException("后台操作可能仍在进行，请稍后检查状态并重新读取配置。");
             if(!p.HasExited)try{p.Kill(true);}catch(InvalidOperationException){}
             throw new TimeoutException("响应超时。请在机架上核对状态后再操作。");
         }catch(Exception ex){if(cmd!="states")App.TraceEvent(cmd,$"failed {ex.GetType().Name} elapsed_ms={elapsed.ElapsedMilliseconds}");throw;
@@ -733,7 +735,7 @@ sealed partial class SettingsWindow : Window
     }
     Rule Preview(Rule r){
         var demo=r.Copy();
-        if(r.style=="list")demo.rules=all.Where(x=>x!=r&&x.style=="list"&&x.screen==r.screen&&x.position==r.position&&x.x==r.x&&x.y==r.y).Select(x=>x.Copy()).ToArray();
+        if(r.style=="list")demo.rules=all.Where(x=>x!=r&&r.SharesListSurface(x)).Select(x=>x.Copy()).ToArray();
         foreach(var row in demo.rules.Prepend(demo)){
             row.apps=row.toggleKey=row.muteKey=row.liveKey=row.holdMuteKey=row.holdLiveKey=row.trackId=row.song="";
             row.host=LocalKey;

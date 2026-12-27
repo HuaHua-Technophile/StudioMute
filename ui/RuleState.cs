@@ -11,6 +11,13 @@ internal static class StartupResult
     internal static bool Inactive(int code) => (code & 16)!=0;
 }
 
+internal static class CoreCallPolicy
+{
+    // The UI deadline limits how long we wait for a reply. Some commands own
+    // the listener handoff and must finish even if the window stops waiting.
+    internal static bool CanTerminateTree(string command) => command is not ("save" or "ensure");
+}
+
 sealed class Rule
 {
     // A missing ID denotes an older single-rule file. It must be stable across
@@ -70,6 +77,14 @@ sealed class Rule
     }
 
     static (string screen,string position,int x,int y) LocationOf(Rule r)=>(r.screen,r.position,r.x,r.y);
+
+    // Keep in sync with can_group in core/src/desktop/overlay.rs. A preview
+    // suppresses every supplied rule ID, including those on separate surfaces.
+    internal bool SharesListSurface(Rule other) =>
+        style=="list" && other.style=="list" && LocationOf(this)==LocationOf(other) &&
+        excludeCapture==other.excludeCapture && topmost==other.topmost && through==other.through &&
+        draggable==other.draggable && size==other.size && radius==other.radius &&
+        opacity==other.opacity && animate==other.animate;
 
     // Validate the entire batch before mutating any editor object. Reordered or
     // removed draft rules must not receive a different rule's drag location.

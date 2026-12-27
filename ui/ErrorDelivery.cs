@@ -133,7 +133,7 @@ internal static class ErrorDelivery
             string.Join("\n", batch.Select(item => item.Description));
         if (!Enabled(folder) || cancel.IsCancellationRequested) return null;
         var outcome = await send(VersionText, body, cancel).ConfigureAwait(false);
-        if (outcome is FeedbackOutcome.Sent or FeedbackOutcome.Duplicate)
+        if (FeedbackReport.Acknowledged(outcome))
             foreach(var item in batch)
                 if(File.GetLastWriteTimeUtc(item.Path)==item.Time) File.Delete(item.Path);
         return outcome;

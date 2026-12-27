@@ -45,6 +45,24 @@ try
         exportDir.Delete();
     }
 
+    Require(!CoreCallPolicy.CanTerminateTree("ensure") && !CoreCallPolicy.CanTerminateTree("save") &&
+        CoreCallPolicy.CanTerminateTree("tracks"), "settings timeout preserves resident and save handoff");
+    foreach(var outcome in Enum.GetValues<FeedbackOutcome>())
+        Require(FeedbackReport.Acknowledged(outcome)==(outcome is FeedbackOutcome.Sent or FeedbackOutcome.Duplicate),
+            "only confirmed reports resolve a feedback draft");
+    var shared=new Rule {style="list", id="main"};
+    var neighbor=shared.Copy();
+    neighbor.id="other";neighbor.color="#123456";
+    Require(shared.SharesListSurface(neighbor), "separate row color shares list window");
+    foreach(Action<Rule> edit in new Action<Rule>[] {
+        r=>r.size++,r=>r.radius++,r=>r.opacity--,r=>r.animate=true,
+        r=>r.draggable=true,r=>r.topmost=false,r=>r.through=false,r=>r.excludeCapture=true,
+        r=>r.position="bottom-left",r=>r.screen="all",r=>r.x++,r=>r.y++,r=>r.style="icon"})
+    {
+        var separate=neighbor.Copy();
+        edit(separate);
+        Require(!shared.SharesListSurface(separate), "preview does not suppress a separate list window");
+    }
     var manual=new Rule{track=2,enabled=true};
     Require(!manual.ChangeManualScope(2, [], "all") && manual.enabled, "unchanged manual target");
     Require(manual.ChangeManualScope(2, [4], "all") && !manual.enabled, "new channel disarms rule");

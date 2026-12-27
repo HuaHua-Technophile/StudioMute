@@ -37,17 +37,22 @@ try {
         # deflated x64 entry, then verify its SHA256 before deploying anything.
         $part = Join-Path $work 'midi.part'
         Invoke-WebRequest -Uri $url -TimeoutSec 90 -Headers @{ Range='bytes=233676-1673457' } -OutFile $part
-        if ((Get-Item $part).Length -eq 1439782) {
-            $src = [IO.File]::OpenRead($part)
-            $zip = [IO.Compression.DeflateStream]::new($src,[IO.Compression.CompressionMode]::Decompress)
-            $out = [IO.File]::Create($dll)
+        if ((Get-Item -LiteralPath $part).Length -eq 1439782) {
+            $src = $zip = $out = $null
             try {
+                $src = [IO.File]::OpenRead($part)
+                $zip = [IO.Compression.DeflateStream]::new($src,[IO.Compression.CompressionMode]::Decompress)
+                $out = [IO.File]::Create($dll)
                 $buffer = [byte[]]::new(65536)
                 while (($read=$zip.Read($buffer,0,$buffer.Length)) -gt 0) {
                     if ($out.Length + $read -gt 7177544) { throw 'Unexpected SDK DLL size.' }
                     $out.Write($buffer,0,$read)
                 }
-            } finally { $out.Dispose();$zip.Dispose();$src.Dispose() }
+            } finally {
+                if ($out) { $out.Dispose() }
+                if ($zip) { $zip.Dispose() }
+                if ($src) { $src.Dispose() }
+            }
         } else { $Package = $part }
     }
     if ($Package) {

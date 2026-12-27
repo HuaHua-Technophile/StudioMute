@@ -20,7 +20,7 @@ try {
     $bin = Convert-Path "$env:LOCALAPPDATA\Microsoft\WinGet\Packages\BrechtSanders.WinLibs.POSIX.MSVCRT_*\mingw64\bin" -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($bin) { $env:Path = "$bin;$env:Path" }
     $env:CARGO_ENCODED_RUSTFLAGS = (@("--remap-path-prefix=$HOME=/home/builder","--remap-path-prefix=$PSScriptRoot=/src/StudioMute") -join [char]31)
-    Push-Location "$PSScriptRoot\core"
+    Push-Location -LiteralPath "$PSScriptRoot\core"
     try {
         cargo test --locked
         if ($LASTEXITCODE) { throw "Rust tests failed" }

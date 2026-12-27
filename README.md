@@ -3,7 +3,7 @@
 <a name="studiomute-062"></a>
 <div align="center">
 
-# StudioMute 0.9.16
+# StudioMute 0.9.17
 
 </div>
 
@@ -155,7 +155,7 @@ Windows x64 local release validation covered native loopback with an emulated su
 
 Startup is off by default and is managed per machine and Windows account. The settings app reads the actual registrations. Opening the app or saving hotkeys never opts you in.
 
-Open **控制面板** → **开机自启动** (available before choosing a computer), select a method and role, and click **应用**. Use **快捷键与浮窗** on the controller after saving a binding. The optional **仅检查 MIDI 端口** login action only checks availability. No StudioMute login task is required on a DAW-only computer. Install the full settings directory there to manage startup locally. Keep the software in a stable location. Select **无** before moving or uninstalling it.
+Open **控制面板** → **开机自启动** (available before choosing a computer), select a method and role, and click **应用**. Use **快捷键与浮窗** on the controller after saving a binding. The optional **仅检查 MIDI 端口** login action only checks availability. Studio One can open without StudioMute. To verify the active song over SSH, run **StudioMute - 仅启动后台** from the Start menu on the host. This reuses the tray process or starts it without Settings. With no rules it stays idle and answers project queries. This does not register a login task. Install the full settings directory there to manage startup locally. Keep the software in a stable location. Select **无** before moving or uninstalling it.
 
 - **无** removes StudioMute login registrations without closing the current listener.
 - **注册表** uses the current account's Run key.

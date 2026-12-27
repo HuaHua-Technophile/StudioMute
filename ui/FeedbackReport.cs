@@ -6,6 +6,8 @@ namespace StudioMute;
 // be interpolated into the report, even if a future logger starts printing PII.
 internal static class FeedbackReport
 {
+    internal static bool Acknowledged(FeedbackOutcome outcome) =>
+        outcome is FeedbackOutcome.Sent or FeedbackOutcome.Duplicate;
     internal const int MaxBytes = 64 * 1024;
     internal const int MaxLines = 50;
     internal sealed record LogTail(string[] Lines, string? Notice);
