@@ -381,11 +381,24 @@ sealed partial class SettingsWindow
     FrameworkElement TrackList(string host,Snapshot project){
         var state=trackDisclosures.GetValue(project,static _=>new TrackDisclosure());
         var rows=Col();
-        if(!string.IsNullOrWhiteSpace(project.note))rows.Children.Add(Note(project.note));
-        if(!project.verified)rows.Children.Add(Note("未确认当前工程；远程校验需在机架电脑的桌面会话中启动 StudioMute 后台。"));
-        else if(project.bankSize>8)rows.Children.Add(Note("当前分组超过 8 个通道，无法自动校验。请在 Studio One 中调整分组后重新读取。"));
-        else if(project.tracks.Length==0)rows.Children.Add(Note("没有可选音轨。请保存工程后重新读取。"));
-        else if(!project.tracks.Any(t=>t.index is >=1 and <=8))rows.Children.Add(Note("当前分组没有可绑定的通道。请在 Studio One 中检查隐藏设置。"));
+        string? blocked=!project.verified
+            ? host==LocalKey
+                ?"请在 Studio One 打开并保存目标工程，然后重新检查。"
+                :$"请在 {HostName(host)} 打开 StudioMute，保留托盘后台。确认 Studio One 已打开并保存目标工程，再回到这里重新检查。"
+            :project.bankSize>8?"当前控制器分组超过 8 个通道。请在 Studio One 调整分组并保存工程。"
+            :!project.tracks.Any(t=>t.index is >=1 and <=8)?"没有可绑定的通道。请检查隐藏设置并保存工程。":null;
+        if(blocked!=null){
+            var heading=!project.verified?$"尚未确认当前工程 · 最近保存的是「{project.song}」":$"暂时无法绑定 · {project.song}";
+            var retry=Btn("重新检查",()=>_=Run("tracks",new Rule{host=host}),true);
+            rows.Children.Add(Split(Col(Text(heading,16,true),Note(blocked)),retry));
+            if(project.tracks.Length>0){
+                var detail=string.Join(Environment.NewLine,project.tracks.Select(t=>$"{t.index:00}   {t.name}   ·   {t.input} → {t.output}"));
+                rows.Children.Add(new Expander{Header="查看已保存的音轨（只读）",HorizontalAlignment=HorizontalAlignment.Stretch,
+                    Content=new ScrollViewer{MaxHeight=195,Content=Note(detail)}});
+            }
+            return rows;
+        }
+        rows.Children.Add(Note("按输入和输出选择要控制的音轨。更改通道顺序后请保存工程并刷新。"));
         var target=editingRule!=null&&editingRule.host.Equals(host,StringComparison.OrdinalIgnoreCase)?editingRule:null;
         if(target!=null)rows.Children.Add(Note($"正在编辑「{target.label}」。选择其他音轨会替换原绑定，清除附加通道并停用此规则。"));
         // Do not construct hundreds of disabled WinUI button rows for hidden
@@ -402,14 +415,15 @@ sealed partial class SettingsWindow
                 target.enabled=false;
                 ConfirmTarget(target);Mark();EditBinding(target);
             });
+            if(IsStarter)bind.Style=(Style)Application.Current.Resources["AccentButtonStyle"];
             bind.IsEnabled=!same&&project.verified&&project.bankSize<=8&&tr.index is >=1 and <=8&&!string.IsNullOrWhiteSpace(tr.id)&&!string.IsNullOrWhiteSpace(project.song)&&(target!=null||all.Count<32)&&loadError==null;
             var source=string.IsNullOrWhiteSpace(tr.input)?"未识别输入":tr.input;
             var output=string.IsNullOrWhiteSpace(tr.output)?"未识别输出":tr.output;
             AutomationProperties.SetName(bind,$"{action} {HostName(host)} {num} {tr.name}");
             AutomationProperties.SetHelpText(bind,$"{num} {tr.name}，输入 {source}，输出 {output}，{(target==null?"新规则":target.label)}");
-            var labels=Col(Text($"{num}   {tr.name}",15,true),Note($"{source} → {output}"));
+            var labels=Col(InlineSection($"{num}   {TruncateLabel(tr.name,22)}",Note($"{source} → {output}")));
             if(chosen.Length>0)labels.Children.Add(Note($"已绑定 {string.Join("、",chosen.Select(r=>r.label))}"));
-            rows.Children.Add(Split(labels,Row(chosen.Length==1?Badge(all.IndexOf(chosen[0])):Tag(tr.muted?"保存时静音":"保存时开启"),bind)));
+            rows.Children.Add(Split(labels,chosen.Length==1?Row(Badge(all.IndexOf(chosen[0])),bind):bind));
         }
         var unavailable=project.tracks.Where(t=>t.index is <1 or >8).ToArray();
         if(unavailable.Length>0){
@@ -422,7 +436,7 @@ sealed partial class SettingsWindow
                 Content=new ScrollViewer{MaxHeight=210,Content=details}
             });
         }
-        return Foldout($"工程快照 · {project.song}",rows,state.Open,v=>state.Open=v,$"工程快照 {HostName(host)} {project.song}");
+        return Foldout($"选择音轨 · {project.song}",rows,state.Open,v=>state.Open=v,$"工程快照 {HostName(host)} {project.song}");
     }
 
     // Mirror the aliases and foreground scope in desktop/input.rs. The core
@@ -791,11 +805,22 @@ sealed partial class SettingsWindow
         var displays=Choice("显示器",names,Array.IndexOf(ids,r.screen),i=>{r.screen=ids[i];Mark();Describe();},140);
         bool applying=false;
         Button undo=null!;
+        var presets=Row();
+        presets.Spacing=2;
+        var choices=new List<(Button button,string mode,string style)>();
+        void UpdatePresets(){
+            undo.Visibility=CanUndo()?Visibility.Visible:Visibility.Collapsed;
+            foreach(var choice in choices){
+                bool on=r.mode==choice.mode&&r.style==choice.style;
+                choice.button.Style=on?(Style)Application.Current.Resources["AccentButtonStyle"]:null;
+                AutomationProperties.SetHelpText(choice.button,on?"已选中":"应用此预设");
+            }
+        }
         void ChangeSelection(string nextMode,string nextStyle){
             if(applying||r.mode==nextMode&&r.style==nextStyle)return;
             (r.mode,r.style)=(nextMode,nextStyle);
             previousOverlay=null;
-            undo.IsEnabled=false;
+            UpdatePresets();
             Mark();Describe();
         }
         var mode=Choice("显示时机",["静音时常驻","开启时常驻","始终显示","操作后短暂显示","仅异常时显示","不显示"],Array.IndexOf(Modes,r.mode),i=>ChangeSelection(Modes[i],r.style));
@@ -810,19 +835,43 @@ sealed partial class SettingsWindow
                 mode.SelectedIndex=Array.IndexOf(Modes,r.mode);
                 style.SelectedIndex=Array.IndexOf(Styles,r.style);
             }finally{applying=false;}
-            undo.IsEnabled=CanUndo();
+            UpdatePresets();
             Mark();Describe();
         }
         undo=Btn("撤销预设",()=>{
             if(CanUndo()&&previousOverlay is {} p)SetPreset(p.beforeMode,p.beforeStyle,true);
         });
-        undo.IsEnabled=CanUndo();
-        var presets=Row(Btn("静音常驻",()=>SetPreset("muted","pill")),
-            Btn("操作后提示",()=>SetPreset("brief","pill")),Btn("边缘提醒",()=>SetPreset("muted","edge")),undo);
+        static void CompactIcon(Button button,string label,string glyph){
+            button.Content=Icon(glyph,15);
+            button.Width=button.Height=32;
+            button.Padding=new Thickness(0);
+            AutomationProperties.SetName(button,label);
+            ToolTipService.SetToolTip(button,label);
+        }
+        CompactIcon(undo,"撤销预设","\uE7A7");
+        void Preset(string name,string trigger,string shape,CornerRadius corners){
+            var button=Btn(name,()=>SetPreset(trigger,shape));
+            button.CornerRadius=corners;
+            button.Padding=new Thickness(9,4,9,4);
+            button.FontSize=13;
+            button.Height=32;
+            choices.Add((button,trigger,shape));
+            presets.Children.Add(button);
+        }
+        Preset("静音常驻","muted","pill",new CornerRadius(6,0,0,6));
+        Preset("操作后提示","brief","pill",new CornerRadius(0));
+        Preset("边缘提醒","muted","edge",new CornerRadius(0,6,6,0));
+        UpdatePresets();
+        var refresh=Btn("刷新显示器",()=>_=Discover());
+        CompactIcon(refresh,"刷新显示器","\uE72C");
+        var actions=Row(presets,undo,PreviewButton());
+        actions.Spacing=7;
+        var screen=Split(displays,refresh);
+        screen.ColumnSpacing=5;
         boxes[2].ValueChanged+=(_,_)=>{if(r.style=="edge")anchor.Text=$"四周边框 · {r.size/4} px";};
         Describe();
-        area.Children.Add(PageBar(InlineSection("浮窗预览",hint,"\uE8B9"),presets,
-            Split(displays,Row(mode,style)),Split(duration,PreviewButtons())));
+        area.Children.Add(PageBar(Split(Text("浮窗预览",17,true),actions),
+            Split(screen,Row(mode,style)),duration,hint));
         var metrics=new Grid{ColumnSpacing=12,RowSpacing=8};
         for(int i=0;i<2;i++){metrics.ColumnDefinitions.Add(new());metrics.RowDefinitions.Add(new(){Height=GridLength.Auto});}
         for(int i=0;i<boxes.Length;i++){Grid.SetColumn(boxes[i],i%2);Grid.SetRow(boxes[i],i/2);metrics.Children.Add(boxes[i]);}

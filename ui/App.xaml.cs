@@ -993,7 +993,9 @@ sealed partial class SettingsWindow : Window
                 projects[r.host]=snap;
                 if(targetChosen&&device==r.host&&ActiveRule.host==r.host&&TargetBound(ActiveRule))
                     shortcutRule=ActiveRule;
-                result.Text=$"已读取 {snap.tracks.Length} 条工程记录，显示的是最后保存时的快照。";
+                result.Text=!snap.verified?"暂时无法选择音轨，请按上方提示确认工程。":
+                    snap.bankSize>8||snap.tracks.Length==0?"请核对控制器分组和工程。":
+                    "选中音轨后可设置快捷键，再点击「启用并保存」。";
                 Render();
                 return;
             }

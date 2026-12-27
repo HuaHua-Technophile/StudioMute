@@ -3,7 +3,7 @@
 <a name="studiomute-062"></a>
 <div align="center">
 
-# StudioMute 0.9.9
+# StudioMute 0.9.10
 
 </div>
 
@@ -54,7 +54,7 @@ Choose a verified channel by its input and output. The first binding is an inact
 ## Editing and troubleshooting
 
 - **采用建议** fills a shortcut that is unused in your rules. Saving checks Windows registration. If registration fails, Settings takes you to the conflicting field. **选取应用** lists applications with windows in your session.
-- **状态浮窗** offers presets for muted, brief and edge indicators. **撤销预设** restores the previous combination. The display and position are independent. Appearance preferences save automatically.
+- **状态浮窗** offers presets for muted, brief and edge indicators. The undo arrow (**撤销预设**) restores the previous combination. The display and position are independent. Appearance preferences save automatically.
 - If another settings window changed the rules, use **重新读取规则** to reload them. Unsaved edits require explicit discard. Returning all rule values to their original settings removes the save prompt.
 - Use **检查状态** on a saved, enabled rule for a read-only check. The suggested step depends on the host, project and MIDI feedback. **反馈此问题** opens a local draft for review. It preserves existing text and does not send an issue.
 
@@ -80,7 +80,7 @@ Choose a background color and adjust **背景透明度**. Set it to 0% for a sol
 
 ### Overlay preview
 
-In **状态浮窗**, click **预览浮窗** to display one temporary preview. Edits update the preview and restart its five-second timeout. Click **停止预览** or leave the page to end it. Previewing does not send MIDI or save the draft. The overlay's optional capture exclusion is independent of the settings window.
+In **状态浮窗**, click **预览** to display one temporary preview. Edits update the preview and restart its five-second timeout. Click **停止** or leave the page to end it. Previewing does not send MIDI or save the draft. The overlay's optional capture exclusion is independent of the settings window.
 
 Use `pwsh -NoProfile -File tests/OverlayPreview/verify.ps1 -Exe dist/studiomute-core.exe` on an interactive Windows desktop to check replacement, cancellation and expiry with an isolated local profile.
 

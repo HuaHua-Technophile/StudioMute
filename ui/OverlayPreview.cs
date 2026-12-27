@@ -9,7 +9,7 @@ sealed partial class SettingsWindow
     // from a second window must never resurrect a superseded preview.
     string? previewToken;
     Rule? previewRule;
-    Button? stopPreviewButton;
+    Button? previewButton;
     readonly DispatcherTimer previewExpiry = new(){Interval=TimeSpan.FromSeconds(5)};
     readonly DispatcherTimer previewChanges = new(){Interval=TimeSpan.FromMilliseconds(45)};
     readonly DispatcherTimer previewWatch = new(){Interval=TimeSpan.FromMilliseconds(500)};
@@ -39,12 +39,21 @@ sealed partial class SettingsWindow
         };
     }
 
-    FrameworkElement PreviewButtons(){
-        stopPreviewButton=Btn("停止预览",()=>{EndPreview();result.Text="已停止预览。";});
-        stopPreviewButton.Visibility=previewToken==null?Visibility.Collapsed:Visibility.Visible;
-        var play=Btn("预览浮窗",StartPreview,true);
-        ToolTipService.SetToolTip(play,"预览 5 秒。调整会实时更新，离开本页会停止，不会改变静音状态。");
-        return Row(Btn("刷新显示器",()=>_=Discover()),stopPreviewButton,play);
+    void SyncPreviewButton(){
+        if(previewButton==null)return;
+        bool active=previewToken!=null;
+        string title=active?"停止预览":"预览浮窗";
+        previewButton.Content=Row(Icon(active?"\uE71A":"\uE768",13),Text(active?"停止":"预览"));
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(previewButton,title);
+        ToolTipService.SetToolTip(previewButton,active?title:"预览 5 秒，调整时实时更新，不改变静音状态。");
+    }
+    Button PreviewButton(){
+        previewButton=Btn("",()=>{
+            if(previewToken==null)StartPreview();
+            else{EndPreview();result.Text="已停止预览。";}
+        },true);
+        SyncPreviewButton();
+        return previewButton;
     }
 
     void StartPreview(){
@@ -54,7 +63,7 @@ sealed partial class SettingsWindow
         previewToken??=Guid.NewGuid().ToString("N");
         previewStart=previewToken;
         previewExpiry.Stop();
-        stopPreviewButton!.Visibility=Visibility.Visible;
+        SyncPreviewButton();
         previewPending=true;
         PumpPreview();
     }
@@ -73,7 +82,7 @@ sealed partial class SettingsWindow
         previewPending=false;
         previewRule=null;
         previewStart=previewToken=null;
-        if(!closing && stopPreviewButton!=null)stopPreviewButton.Visibility=Visibility.Collapsed;
+        if(!closing)SyncPreviewButton();
         if(!closing&&result.Text==LivePreviewHint)result.Text="预览已结束。";
         if(notify&&token!=null&&stateReader.Connected)_=StopPreviewAsync(token);
     }
