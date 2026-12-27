@@ -81,7 +81,29 @@ sealed partial class SettingsWindow
             box.PlaceholderText=prompt;
             result.Text="已取消设备操作。";
         }
-        var refresh=ActionButton("刷新设备","\uE72C");
+        var refresh=ActionButton("刷新电脑列表","\uE72C");
+        refresh.Style=(Style)Application.Current.Resources["SubtleButtonStyle"];
+        refresh.HorizontalAlignment=HorizontalAlignment.Left;
+        refresh.Width=34;
+        refresh.Height=32;
+        refresh.Margin=new Thickness(2,0,0,0);
+        refresh.BorderThickness=new Thickness(0);
+        refresh.Content=Icon("\uE72C",14);
+        // Reserve the leading edge, leaving the native clear button and arrow alone.
+        static TextBox? Editor(DependencyObject parent){
+            for(int i=0;i<VisualTreeHelper.GetChildrenCount(parent);i++){
+                var child=VisualTreeHelper.GetChild(parent,i);
+                if(child is TextBox editor)return editor;
+                if(Editor(child) is {} found)return found;
+            }
+            return null;
+        }
+        box.Loaded+=(_,_)=>{
+            if(Editor(box) is not {} input)return;
+            var pad=input.Padding;
+            input.Padding=new Thickness(40,pad.Top,pad.Right,pad.Bottom);
+        };
+        frame.Children.Add(refresh);
 
         bool Current()=>!closing&&page==Desk&&box==setupDevice&&box.IsLoaded;
         var refreshIcon=refresh.Content;
@@ -136,7 +158,7 @@ sealed partial class SettingsWindow
             Dismiss();
             box.Text=selected;
         }
-        ToolTipService.SetToolTip(refresh,"刷新设备列表");
+        ToolTipService.SetToolTip(refresh,"刷新电脑列表，重新读取 SSH 别名并查找局域网中的 StudioMute");
 
         void Populate(){
             var text=draftHost.Trim();
@@ -256,18 +278,23 @@ sealed partial class SettingsWindow
             box.Focus(FocusState.Programmatic);
             Show(true);
         };
-        var actions=Row(refresh);
+        var actions=Row();
         actions.Spacing=6;
         {
             var host=device;
             void Option(string title,string glyph,Action action){
                 var option=ActionLabel(Btn(title,()=>{if(Current()&&!busy)action();}),glyph);
+                if(title=="读取工程通道")ToolTipService.SetToolTip(option,"读取这台电脑当前工程中已保存的通道、输入和输出");
+                if(title=="检查机架环境")ToolTipService.SetToolTip(option,"检查 Studio One、StudioMute 后台、MIDI 服务和端口配置");
                 actions.Children.Add(option);
             }
             if(!first){
-                var status=ActionLabel(Btn("刷新状态",()=>{if(Current()&&!busy)_=RefreshStates();}),"\uE72C");
-                ToolTipService.SetToolTip(status,"刷新已保存控制的静音状态");
-                refreshers.Add(()=>status.IsEnabled=!dirty&&loadError==null&&configVersion!=null);
+                var status=ActionLabel(Btn("刷新静音状态",()=>{if(Current()&&!busy)_=RefreshStates();}),"\uE72C");
+                ToolTipService.SetToolTip(status,"从后台读取所有已启用规则的静音反馈，不会切换声音");
+                refreshers.Add(()=>{
+                    status.Visibility=all.Any(r=>r.enabled)?Visibility.Visible:Visibility.Collapsed;
+                    status.IsEnabled=!dirty&&loadError==null&&configVersion!=null;
+                });
                 actions.Children.Add(status);
             }
             void ForTarget(string task,Action<string> action){
@@ -278,7 +305,7 @@ sealed partial class SettingsWindow
                 FocusSetup();
             }
             Option("读取工程通道","\uE8FD",()=>ForTarget("读取工程通道",h=>{editingAddress=false;SelectTarget(h,true);}));
-            Option("探测设备","\uE9D9",()=>ForTarget("探测",h=>{
+            Option("检查机架环境","\uE9D9",()=>ForTarget("检查机架环境",h=>{
                 if(!targetChosen||editingAddress){editingAddress=false;SelectTarget(h);}
                 _=Run("probe",new Rule{host=h});
             }));

@@ -326,7 +326,7 @@ sealed partial class SettingsWindow
             var info=deviceInfo.GetValueOrDefault(host);
             bool localStudio=local&&HasStudioOne(info);
             if(!projects.ContainsKey(host)&&info!=null){
-                if(local&&!localStudio)panel.Children.Add(Note("本机未检测到 Studio One。请选择机架电脑，或安装后点「探测设备」。"));
+                if(local&&!localStudio)panel.Children.Add(Note("本机未检测到 Studio One。请选择机架电脑，或安装后点「检查机架环境」。"));
                 else if(!local)panel.Children.Add(Note(info));
             }
             if(localStudio){
