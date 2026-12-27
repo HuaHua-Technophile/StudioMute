@@ -63,14 +63,13 @@ try
         edit(separate);
         Require(!shared.SharesListSurface(separate), "preview does not suppress a separate list window");
     }
-    var manual=new Rule{track=2,enabled=true};
-    Require(!manual.ChangeManualScope(2, [], "all") && manual.enabled, "unchanged manual target");
-    Require(manual.ChangeManualScope(2, [4], "all") && !manual.enabled, "new channel disarms rule");
-    manual.enabled=true;
-    Require(manual.ChangeManualScope(2, [4], "exclusive") && !manual.enabled, "changed routing disarms rule");
-    manual.enabled=true;
-    Require(manual.ChangeManualScope(4, [4], "exclusive") && !manual.enabled &&
-        manual.group=="all" && manual.tracks.Length==0, "primary cannot be an extra channel");
+    var linked=new Rule{song="Project",track=2,trackId="A",tracks=[4],trackIds=["B"]};
+    Require(linked.MatchesChannels((i,id)=>i==2?id=="A":i==4&&id=="B"),"all channel identities match");
+    Require(!linked.MatchesChannels((i,id)=>i==2),"reject changed extra channel");
+    linked.trackIds=["A"];
+    Require(!linked.HasChannelIds(),"duplicate channel");
+    linked.trackIds=[];
+    Require(!linked.HasChannelIds()&&!new Rule().HasChannelIds(),"missing channel identity");
 
     Rule[] baseline=[new(){id="a"},new(){id="b"}];
     Rule[] remote=[baseline[0].Copy(), baseline[1].Copy()];
@@ -167,7 +166,7 @@ try
     Require(Compose(true, absent, absent).Contains("暂无记录"), "empty report");
     var portable = FeedbackReport.Compose("", new Version(1,2,3), true, 26100, false, absent, absent);
     Require(portable.Contains("便携版") && portable.Contains("请补充"), "empty draft");
-    Console.WriteLine("PASS: startup flags, manual routing, atomic position merge, draft consent, atomic export, bounded log reads, category allowlist and privacy.");
+    Console.WriteLine("PASS: startup flags, channel identity validation, atomic position merge, draft consent, atomic export, bounded log reads, category allowlist and privacy.");
 }
 finally
 {

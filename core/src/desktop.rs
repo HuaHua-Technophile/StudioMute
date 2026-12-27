@@ -392,6 +392,9 @@ fn stale_write_is_rejected_before_listener_shutdown() {
 
 pub fn save(c: &Config, expected: Option<&str>) -> Answer {
     c.validate()?;
+    for row in c.bindings_ref().filter(|r| r.enabled) {
+        row.require_bound()?;
+    }
     let _save = Claim::take("Save")?;
     let rules = c.bindings();
     let p = path()?;

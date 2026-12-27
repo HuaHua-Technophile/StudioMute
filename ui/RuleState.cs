@@ -32,6 +32,7 @@ sealed class Rule
     public int[] tracks {get;set;}=[];
     public string song {get;set;}="";
     public string trackId {get;set;}="";
+    public string[] trackIds {get;set;}=[];
     public string group {get;set;}="all";
     public string toggleKey {get;set;}="";
     public string muteKey {get;set;}="";
@@ -62,19 +63,13 @@ sealed class Rule
     public Rule Copy()=>JsonSerializer.Deserialize<Rule>(JsonSerializer.Serialize(this))!;
     public IEnumerable<string> Keys()=>[toggleKey,muteKey,liveKey,holdMuteKey,holdLiveKey];
 
-    // A confirmation covers the whole mapping, including the exclusive action.
-    // Do not let a changed route inherit permission to send MIDI to the old one.
-    internal bool ChangeManualScope(int primary, IEnumerable<int> extra, string action)
-    {
-        var channels=extra.Where(t=>t!=primary).Distinct().Order().ToArray();
-        if(channels.Length==0)action="all";
-        if(primary==track && action==group && tracks.SequenceEqual(channels))return false;
-        track=primary;
-        tracks=channels;
-        group=action;
-        enabled=false;
-        return true;
-    }
+    internal bool HasChannelIds()=>!string.IsNullOrWhiteSpace(song)&&!string.IsNullOrWhiteSpace(trackId)&&
+        trackIds!=null&&tracks!=null&&trackIds.Length==tracks.Length&&
+        !trackIds.Any(string.IsNullOrWhiteSpace)&&
+        trackIds.Prepend(trackId).Distinct(StringComparer.OrdinalIgnoreCase).Count()==trackIds.Length+1;
+
+    internal bool MatchesChannels(Func<int,string,bool> matches)=>
+        HasChannelIds()&&matches(track,trackId)&&tracks.Zip(trackIds,matches).All(ok=>ok);
 
     static (string screen,string position,int x,int y) LocationOf(Rule r)=>(r.screen,r.position,r.x,r.y);
 

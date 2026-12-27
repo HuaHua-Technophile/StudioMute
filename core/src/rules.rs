@@ -31,7 +31,17 @@ impl Snapshot {
 }
 static HELD: LazyLock<Mutex<HashMap<String, Snapshot>>> = LazyLock::new(Default::default);
 fn key(c: &Config) -> String {
-    json!([c.host, c.id, c.song, c.track, c.tracks, c.group, c.track_id]).to_string()
+    json!([
+        c.host,
+        c.id,
+        c.song,
+        c.track,
+        c.tracks,
+        c.group,
+        c.track_id,
+        c.track_ids
+    ])
+    .to_string()
 }
 fn channels(c: &Config) -> u16 {
     std::iter::once(&c.track)
@@ -93,14 +103,7 @@ pub(crate) fn cached_state(c: &Config) -> String {
         .unwrap_or_else(|| "UNKNOWN".into())
 }
 fn request(c: &Config, t: u8, op: &str) -> Answer {
-    if !c.song.is_empty() {
-        return remote::bound_control(&c.host, &c.song, &c.track_id, t, op);
-    }
-    if c.host.eq_ignore_ascii_case("local") {
-        midi::control(t, op)
-    } else {
-        remote::control(&c.host, t, op)
-    }
+    remote::bound_control(c, t, op)
 }
 fn read_all(c: &Config, targets: &[u8]) -> Result<Vec<bool>, String> {
     targets
@@ -237,6 +240,7 @@ fn execute(c: &Config, op: &str, still_held: &dyn Fn() -> bool) -> Answer {
     if !c.enabled {
         return Ok("DISABLED".into());
     }
+    c.require_bound()?;
     let gate = GATES
         .lock()
         .map_err(err)?
@@ -412,6 +416,23 @@ mod tests {
         assert_eq!(cached_state(&group), "MIXED");
         cache_state(&group, "LIVE");
         assert_eq!(cached_state(&one), "UNKNOWN");
+    }
+    #[test]
+    fn changed_secondary_cannot_inherit_feedback_or_hold_key() {
+        let a = Config {
+            host: "cache-uid-test".into(),
+            track_id: "A".into(),
+            song: "Mix".into(),
+            tracks: vec![3],
+            track_ids: vec!["B".into()],
+            ..Config::default()
+        };
+        let mut b = a.clone();
+        b.track_ids[0] = "C".into();
+        cache_state(&a, "MUTED");
+        assert!(!a.same_target(&b));
+        assert_ne!(key(&a), key(&b));
+        assert_eq!(cached_state(&b), "UNKNOWN");
     }
     #[test]
     fn mixed_conflicts_only_when_uniform_group_covers_all_members() {

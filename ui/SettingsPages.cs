@@ -85,15 +85,15 @@ sealed partial class SettingsWindow
     FrameworkElement RuleCard(Rule r){
         int idx=all.IndexOf(r);
         bool exclusive=r.group=="exclusive";
-        string binding=r.song.Length>0?r.song+"   ·   按通道标识校验":"手动绑定";
-        string link=r.tracks.Length==0?"":exclusive?"   ·   互斥":"   ·   联动";
+        bool bound=TargetBound(r);
+
         var label=Text(r.label,20,true);
-        var target=Note($"{Channels(r)}{link}   ·   {binding}");
+        var target=Note(bound?ControlSummary(r):"旧版只保存了编号。请重新选择工程中的通道后启用。");
         var inspect=Btn("检查状态",()=>_=CheckRuleAsync(r));
         var toggle=Btn(exclusive?"轮换通道":"切换静音",()=>_=Run("toggle",r),true);
         var mute=Btn(r.tracks.Length==0?"静音":"全部静音",()=>_=Run("mute",r));
         var live=Btn(exclusive?"开启主通道":r.tracks.Length==0?"恢复声音":"全部恢复",()=>_=Run("live",r));
-        var edit=Btn("编辑绑定",()=>EditBinding(r));
+        var edit=Btn("编辑控制",()=>EditBinding(r));
         if(focusCard==r){focusCard=null;FocusOnRender(edit);}
         var popup=Btn("浮窗",()=>EditRule(r,Overlay));
         var hint=Note("");
@@ -110,19 +110,19 @@ sealed partial class SettingsWindow
             toggle.IsEnabled=enabled&&(known||r.tracks.Length==0);
             mute.IsEnabled=live.IsEnabled=enabled&&known;
             hint.Text=loadError!=null?"请先修复配置。":
-                dirty?"保存后可控制新目标，原快捷键可能仍在生效。":
+                dirty?"修改待保存。原快捷键可能仍在生效。":
                 !r.enabled?"":
                 !connected?"等待后台反馈。若长时间未更新，请检查设备和机架。":
-                status=="DISABLED"?"后台已停用此绑定，请核对配置。":
+                status=="DISABLED"?"后台未启用这组控制。请检查设置后重新应用。":
                 known?"":
                 r.tracks.Length>0?"未收到全部通道的反馈，请在机架中核对各通道。":
-                "静音状态未确认。请先核对机架，切换静音可能会开启声音。";
+                "还不知道通道是否静音。请先点「检查状态」，直接切换可能开启声音。";
             hint.Visibility=hint.Text.Length==0?Visibility.Collapsed:Visibility.Visible;
         });
-        var actions=Row(Badge(idx),popup,edit);
+        var actions=Row(bound?Badge(idx):Tag("需要重选通道"),popup,edit);
         var controls=Split(Row(toggle,mute,live),inspect);
-        controls.Visibility=r.enabled?Visibility.Visible:Visibility.Collapsed;
-        var row=Col(Split(label,actions),Split(target,ConnectionAction(r)),
+        controls.Visibility=bound&&r.enabled?Visibility.Visible:Visibility.Collapsed;
+        var row=Col(Split(label,actions),Split(target,bound?ConnectionAction(r):Btn("重新选择通道",()=>ChooseChannels(r),true)),
             controls,hint,GuidancePanel(r),ShortcutPanel(r));
         row.Spacing=7;
         return row;
@@ -167,32 +167,72 @@ sealed partial class SettingsWindow
             return $"{track.index:00} · {TruncateLabel(name,59)}";
         return label;
     }
-    void CreateDeviceRule(string host,Track? track=null,Snapshot? project=null){
-        // Reuse the initial unsaved, disabled rule when selecting the first target.
+    string ControlSummary(Rule rule){
+        var group=rule.tracks.Length==0?"":rule.group=="exclusive"?" · 互斥切换":" · 联动静音";
+        var snapshot=projects.GetValueOrDefault(rule.host);
+        if(snapshot?.verified!=true||snapshot.song!=rule.song)return $"{rule.song} · {Channels(rule)}{group}";
+        var indices=rule.tracks.Prepend(rule.track).ToArray();
+        var names=rule.trackIds.Prepend(rule.trackId).Select((id,i)=>{
+            var track=snapshot.tracks.FirstOrDefault(t=>t.id==id&&t.index==indices[i]);
+            return track==null?$"{indices[i]:00}（请重新核对）":$"{indices[i]:00} {TruncateLabel(track.name??"",18)}";
+        });
+        return $"{rule.song} · {string.Join("、",names)}{group}";
+    }
+    void ChooseChannels(Rule rule){
+        if(closing||busy||confirming||!all.Contains(rule))return;
+        selected=all.IndexOf(rule);
+        targetChosen=true;
+        device=rule.host;
+        draftHost="";
+        editingAddress=false;
+        editingRule=rule;
+        focusBinding=null;
+        shortcutRule=null;
+        projects.Remove(device);
+        scroll.ChangeView(null,0,null,true);
+        _=Run("tracks",new Rule{host=device});
+    }
+
+    void ApplyChannels(string host,Snapshot project,Rule? target,Track[] selection,string group){
+        if(closing||confirming||busy||loadError!=null||selection.Length==0||
+           !targetChosen||!device.Equals(host,StringComparison.OrdinalIgnoreCase)||
+           !projects.TryGetValue(host,out var current)||!ReferenceEquals(current,project)||
+           !project.verified||project.bankSize>8)return;
+        if(target!=null&&(!ReferenceEquals(target,editingRule)||!all.Contains(target)||
+            !target.host.Equals(host,StringComparison.OrdinalIgnoreCase)||
+            target.song.Length>0&&target.song!=project.song))return;
+        var main=selection[0];
+        bool fresh=target==null;
         Rule r;
-        if(IsStarter){
+        if(target!=null)r=target;
+        else if(IsStarter){
             firstDraft=r=ActiveRule;
             r.id=Guid.NewGuid().ToString("D");
-            // Only an unbound first draft inherits the selected computer.
             r.host=host;
-            ClearTrack(r);
-            confirmedTargets.Remove(r);
-            r.enabled=false;
         }else{
-            if(loadError!=null){result.Text=loadError;return;}
-            if(all.Count>=32){result.Text="最多可添加 32 个通道绑定。";return;}
-            r=new Rule{host=host,enabled=false,id=Guid.NewGuid().ToString("D"),
-                label=$"绑定 {all.Count+1}",toggleKey=""};
+            if(all.Count>=32){result.Text="最多可添加 32 组控制。";return;}
+            r=new Rule{host=host,enabled=false,id=Guid.NewGuid().ToString("D")};
             all.Add(r);
         }
-        if(track!=null&&project!=null){
-            r.label=TrackLabel(track,project);
-            r.track=track.index;r.trackId=track.id;r.song=project.song;
-            ConfirmTarget(r);
-        }
+        if(fresh||string.IsNullOrWhiteSpace(r.label))
+            r.label=TruncateLabel(string.Join(" + ",selection.Select(t=>TrackLabel(t,project))),64);
+        r.track=main.index;
+        r.trackId=main.id;
+        r.tracks=selection.Skip(1).Select(t=>t.index).ToArray();
+        r.trackIds=selection.Skip(1).Select(t=>t.id).ToArray();
+        r.song=project.song;
+        r.group=selection.Length>1?group:"all";
+        var applied=trackDisclosures.GetValue(project,static _=>new TrackDisclosure());
+        applied.Target=r;
+        applied.Open=false;
+        applied.Group=r.group;
+        r.enabled=false;
+        ConfirmTarget(r);
         Mark();
         EditBinding(r);
+        result.Text="已选好通道，尚未保存。请核对名称和快捷键，再启用控制。";
     }
+
     // Let WinUI animate the content and chevron and expose the native
     // ExpandCollapse pattern. Toggling does not rebuild the settings page.
     static StackPanel Foldout(string title,StackPanel content,bool expanded,Action<bool> store,string? accessible=null){
@@ -311,9 +351,7 @@ sealed partial class SettingsWindow
         }
         area.Children.Add(startupCard);
     }
-    static void ClearTrack(Rule r){
-        r.song="";r.trackId="";r.tracks=[];r.group="all";
-    }
+
     static Grid InlineField(string label,FrameworkElement field){
         var row=new Grid{ColumnSpacing=ControlGap};
         row.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
@@ -333,10 +371,11 @@ sealed partial class SettingsWindow
         ToolTipService.SetToolTip(name,"用于控制面板和浮窗，不会修改 Studio One 中的通道名称。");
         var enable=new CheckBox{Content="启用控制",IsChecked=r.enabled};
         ToolTipService.SetToolTip(enable,"启用后，面板和快捷键可控制所选通道。勾选本身不会静音。");
+        bool bound=TargetBound(r);
+        enable.IsEnabled=bound;
+        if(!bound)enable.IsChecked=false;
         enable.Click+=(_,_)=>{
-            if(enable.IsChecked==true&&!r.enabled&&!confirmedTargets.Contains(r)&&r.trackId.Length==0){
-                enable.IsChecked=false;result.Text="请先核对并确认主通道。";return;
-            }
+            if(!TargetBound(r)){enable.IsChecked=false;return;}
             r.enabled=enable.IsChecked==true;Mark();
         };
         if(focusBinding==r){focusBinding=null;FocusOnRender(name);}
@@ -347,72 +386,15 @@ sealed partial class SettingsWindow
         var clone=Btn("复制",()=>{selected=all.IndexOf(r);CopyBinding();});clone.IsEnabled=all.Count<32;
         var remove=Btn("移除",()=>{selected=all.IndexOf(r);RemoveRule();});
         enable.VerticalAlignment=VerticalAlignment.Bottom;
-        var snapshot=projects.GetValueOrDefault(r.host);
-        bool verified=snapshot is {verified:true,bankSize:>=0 and <=8};
-        var strips=verified?snapshot!.tracks.Where(x=>x.index is >=1 and <=8).OrderBy(x=>x.index).ToArray():Array.Empty<Track>();
-        string Caption(int number){
-            var strip=strips.FirstOrDefault(x=>x.index==number);
-            if(strip==null)return verified?$"{number:00} · 当前工程无此通道":$"位置 {number:00} · 未核验";
-            var label=string.IsNullOrWhiteSpace(strip.name)?"未命名":strip.name;
-            return $"{number:00} · {label}（{strip.input} → {strip.output}）";
-        }
-        var current=strips.FirstOrDefault(x=>x.index==r.track&&x.id==r.trackId);
-        string detail=r.trackId.Length>0?$"绑定工程：{r.song} · {(current!=null&&snapshot!.song==r.song?Caption(r.track):Channels(r))}":
-            verified?$"按位置控制 · 当前工程：{snapshot!.song}":"按位置控制 · 未绑定工程";
-        var content=Col(Split(InlineSection("Studio One 对应通道控制",Note(detail)),Row(clone,remove,done)),
+        string detail=bound?ControlSummary(r):"旧版只记录了位置，请在工程中重选通道。";
+        var content=Col(Split(InlineSection("通道控制",Note(detail)),Row(clone,remove,done)),
             Split(InlineField("显示名称",name),enable));
-        void EditManual(int primary,IEnumerable<int> extra,string action){
-            if(!r.ChangeManualScope(primary,extra,action))return;
-            confirmedTargets.Remove(r);
-            Mark();
-            Render();
-            result.Text="绑定范围已更改。请核对全部通道和联动方式，重新确认后启用控制。";
-        }
-        if(r.trackId.Length>0){
-            content.Children.Add(Split(Note("切换工程或通道不匹配时停止控制。"),Btn("改为按位置控制",()=>{
-                ClearTrack(r);confirmedTargets.Remove(r);r.enabled=false;Mark();Render();
-                if(!verified)_=Run("tracks",new Rule{host=r.host});
-            })));
-        }else{
-            // Never turn a sparse bank into a dense list of channel numbers.
-            var numbers=verified?strips.Select(x=>x.index).ToArray():Enumerable.Range(1,8).ToArray();
-            bool valid=numbers.Contains(r.track)&&r.tracks.All(numbers.Contains);
-            var manual=new ComboBox{Header=verified?"主通道":"控制器位置",ItemsSource=numbers.Select(Caption).ToArray(),
-                SelectedIndex=Array.IndexOf(numbers,r.track),MinWidth=120,PlaceholderText="请选择主通道",
-                HorizontalAlignment=HorizontalAlignment.Stretch};
-            manual.SelectionChanged+=(_,_)=>{
-                if(manual.SelectedIndex>=0&&manual.SelectedIndex<numbers.Length)
-                    EditManual(numbers[manual.SelectedIndex],r.tracks,r.group);
-            };
-            var group=Choice("联动方式",["同时控制","互斥切换"],r.group=="exclusive"?1:0,
-                i=>EditManual(r.track,r.tracks,i==1?"exclusive":"all"),120);
-            group.IsEnabled=r.tracks.Length>0;
-            var extras=new List<FrameworkElement>();
-            foreach(var n in numbers.Concat(r.tracks).Distinct().Where(t=>t!=r.track)){
-                var caption=Caption(n);
-                var check=Check(caption,r.tracks.Contains(n),v=>{
-                    EditManual(r.track,v?r.tracks.Append(n):r.tracks.Where(t=>t!=n),r.group);
-                });
-                check.MinWidth=50;
-                ToolTipService.SetToolTip(check,caption);
-                AutomationProperties.SetName(check,$"附加通道 {caption}");
-                extras.Add(check);
-            }
-            content.Children.Add(Note(verified
-                ?"名称来自已保存的工程。按位置控制只认编号，切换工程或重排后请重新核对。"
-                :"01–08 是控制器的 8 个位置，不代表工程有 8 个通道。请核对分组，或刷新读取工程。"));
-            content.Children.Add(FormColumns(235,manual,group));
-            if(extras.Count>0){
-                content.Children.Add(Note("附加通道（可选）"));
-                content.Children.Add(FormColumns(220,extras.ToArray()));
-            }
-            if(!valid)content.Children.Add(Note("当前分组没有部分已选通道，请重新选择主通道或取消无效的附加通道。"));
-            var confirm=Btn(confirmedTargets.Contains(r)?"再次确认手动通道":"确认手动通道",()=>{
-                ConfirmTarget(r);Mark();Render();
-                result.Text=$"已确认 {HostName(r.host)} · {Channels(r)} · {(r.group=="exclusive"?"互斥切换":"同时控制")}。可启用控制。";
-            });confirm.IsEnabled=valid&&loadError==null;content.Children.Add(confirm);
-        }
-        // Single fresh draft only. Choosing a strip must never register a
+        var change=Btn(bound?"更改通道":"重新选择通道",()=>ChooseChannels(r),!bound);
+        content.Children.Add(Split(Note(!bound?"重新选择会保留显示名称和快捷键。":
+            r.tracks.Length==0?"仅在工程和通道匹配时生效。":
+            r.group=="exclusive"?$"轮换时只打开一个通道。恢复声音时只打开主通道 {r.track:00}。":
+            "一起静音，一起恢复声音。"),change));
+        // Single fresh draft only. Choosing channels must never register a
         // shortcut by itself or silently commit other edits.
         var activate=Btn("启用并保存",()=>{
             if(busy||closing||confirming||(configVersion!=null&&firstDraft!=r)||loadError!=null||
@@ -428,14 +410,14 @@ sealed partial class SettingsWindow
             bool quick=(configVersion==null||firstDraft==r)&&all.Count==1&&confirmedTargets.Contains(r)&&!r.enabled;
             activate.Visibility=quick?Visibility.Visible:Visibility.Collapsed;
             var keys=ShortcutSummary(r);
-            hint.Text=!confirmedTargets.Contains(r)&&r.trackId.Length==0?"确认主通道，或刷新工程后选择通道。":
+            hint.Text=!bound?"重选前，快捷键不会控制声音。":
                 quick?(keys.Length==0?"点击「启用并保存」。快捷键可选。":keys):
                 !r.enabled?"核对目标后勾选「启用控制」，再保存。":
                 keys.Length==0?"保存后可使用控制面板。":keys;
         }
         refreshers.Add(UpdateNextStep);
 
-        if(TargetBound(r)){
+        if(bound){
             if(shortcutRule!=r)content.Children.Add(ConnectionAction(r));
             content.Children.Add(ShortcutPanel(r));
         }
@@ -444,7 +426,12 @@ sealed partial class SettingsWindow
     }
     // A fresh read opens the new snapshot. Ordinary re-renders retain its
     // disclosure state without holding on to obsolete song data.
-    sealed class TrackDisclosure { public bool Open=true; }
+    sealed class TrackDisclosure {
+        public bool Open=true;
+        public Rule? Target;
+        public readonly List<Track> Selected=[];
+        public string Group="all";
+    }
     readonly System.Runtime.CompilerServices.ConditionalWeakTable<Snapshot,TrackDisclosure> trackDisclosures=new();
     FrameworkElement TrackList(string host,Snapshot project){
         var state=trackDisclosures.GetValue(project,static _=>new TrackDisclosure());
@@ -466,48 +453,88 @@ sealed partial class SettingsWindow
             }
             return rows;
         }
-        rows.Children.Add(Note("按输入和输出选择通道。要切换工程，请在 Studio One 中打开并保存其他工程，再点刷新。"));
         var target=editingRule!=null&&editingRule.host.Equals(host,StringComparison.OrdinalIgnoreCase)?editingRule:null;
         if(target!=null&&target.song.Length>0&&target.song!=project.song){
-            rows.Children.Add(Note($"当前工程与「{target.song}」不同。选择通道将新增绑定，原绑定保持不变。"));
+            rows.Children.Add(Note($"工程已切换。新建控制不会替换「{target.song}」的通道。"));
             target=null;
         }
-        if(target!=null)rows.Children.Add(Note($"正在编辑「{target.label}」。选择其他通道会替换原绑定，清除附加通道并停用此绑定。"));
-        // Do not construct hundreds of disabled WinUI button rows for hidden
-        // tracks. Keep routing details available separately for inspection.
-        foreach(var tr in project.tracks.Where(t=>t.index is >=1 and <=8).OrderBy(t=>t.index)){
-            var chosen=all.Where(r=>r.host.Equals(host,StringComparison.OrdinalIgnoreCase)&&r.song==project.song&&r.trackId==tr.id&&r.track==tr.index).ToArray();
-            bool same=target!=null&&chosen.Contains(target);
-            var num=tr.index.ToString("00");
-            var action=same?"已绑定":target!=null?"绑定此通道":IsStarter?"选择通道":"新增绑定";
-            var bind=Btn(action,()=>{
-                state.Open=false;
-                if(target==null){CreateDeviceRule(host,tr,project);return;}
-                ClearTrack(target);target.track=tr.index;target.trackId=tr.id;target.song=project.song;
-                target.enabled=false;
-                ConfirmTarget(target);Mark();EditBinding(target);
+        var tracks=project.tracks.Where(t=>t.index is >=1 and <=8).OrderBy(t=>t.index).ToArray();
+        if(!ReferenceEquals(state.Target,target)){
+            state.Target=target;
+            state.Open=target!=null;
+            state.Selected.Clear();
+            state.Group=target?.group??"all";
+            if(target!=null&&TargetBound(target)){
+                foreach(var id in target.trackIds.Prepend(target.trackId)){
+                    var track=tracks.FirstOrDefault(t=>t.id==id);
+                    if(track!=null)state.Selected.Add(track);
+                }
+            }
+        }
+        var picked=state.Selected;
+        rows.Children.Add(Note(target==null?"勾选一个或多个通道，再点「创建控制」。":
+            $"正在修改「{target.label}」。勾选需要的通道，点击「更新通道」后再保存。"));
+        var status=Note("");
+        AutomationProperties.SetLiveSetting(status,Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
+        var controls=Col();
+        var apply=Btn(target==null?"创建控制":"更新通道",()=>{
+            if(picked.Count==0)return;
+            state.Open=false;
+            ApplyChannels(host,project,target,picked.ToArray(),state.Group);
+        },true);
+        void SyncSelection(bool rebuild=true){
+            var count=picked.Count;
+            string group=count>1?state.Group:"all";
+            bool identical=target!=null&&target.song==project.song&&target.group==group&&
+                picked.Select(t=>t.id).SequenceEqual(target.trackIds.Prepend(target.trackId))&&
+                picked.Select(t=>t.index).SequenceEqual(target.tracks.Prepend(target.track));
+            apply.IsEnabled=count>0&&!identical&&(target!=null||IsStarter||all.Count<32);
+            if(rebuild)controls.Children.Clear();
+            controls.Visibility=count>1?Visibility.Visible:Visibility.Collapsed;
+            if(rebuild&&count>1){
+                var ordered=picked.OrderBy(t=>t.index).ToArray();
+                var behavior=Choice("控制方式",["联动静音","互斥切换"],state.Group=="exclusive"?1:0,i=>{
+                    state.Group=i==1?"exclusive":"all";
+                    SyncSelection(false);
+                });
+                var primary=Choice("主通道",ordered.Select(t=>$"{t.index:00} · {t.name}").ToArray(),
+                    Array.IndexOf(ordered,picked[0]),i=>{
+                        var next=ordered[i];
+                        picked.Remove(next);picked.Insert(0,next);
+                        SyncSelection(false);
+                    });
+                AutomationProperties.SetName(behavior,"控制方式");
+                AutomationProperties.SetName(primary,"主通道");
+                controls.Children.Add(FormColumns(175,behavior,primary));
+            }
+            status.Text=identical?"所选通道和控制方式未改变。":
+                count==0?"尚未选择通道。":
+                target==null&&!IsStarter&&all.Count>=32?"最多可添加 32 组控制。":
+                count==1?$"已选 {picked[0].index:00} · {picked[0].name}":
+                group=="exclusive"?$"按 {string.Join(" → ",picked.Select(t=>t.index.ToString("00")))} 轮换，每次只开一个通道。":
+                $"已选 {count} 个通道，将一起静音和恢复。";
+        }
+        foreach(var tr in tracks){
+            string num=tr.index.ToString("00");
+            string channelName=string.IsNullOrWhiteSpace(tr.name)?"未命名":TruncateLabel(tr.name,64);
+            var check=Check($"{num}   {channelName}",picked.Contains(tr),value=>{
+                if(value){if(!picked.Contains(tr))picked.Add(tr);}
+                else picked.Remove(tr);
+                SyncSelection();
             });
-            if(IsStarter)bind.Style=(Style)Application.Current.Resources["AccentButtonStyle"];
-            bind.IsEnabled=!same&&project.verified&&project.bankSize<=8&&tr.index is >=1 and <=8&&!string.IsNullOrWhiteSpace(tr.id)&&!string.IsNullOrWhiteSpace(project.song)&&(target!=null||all.Count<32)&&loadError==null;
+            check.IsEnabled=!string.IsNullOrWhiteSpace(tr.id);
             var source=string.IsNullOrWhiteSpace(tr.input)?"未识别输入":tr.input;
             var output=string.IsNullOrWhiteSpace(tr.output)?"未识别输出":tr.output;
-            AutomationProperties.SetName(bind,$"{action} {HostName(host)} {num} {tr.name}");
-            AutomationProperties.SetHelpText(bind,$"{num} {tr.name}，输入 {source}，输出 {output}，{(target==null?"新绑定":target.label)}");
-            var channelName=Text(TruncateLabel(tr.name,64),15,true);
-            channelName.TextTrimming=TextTrimming.CharacterEllipsis;
-            channelName.TextWrapping=TextWrapping.NoWrap;
-            ToolTipService.SetToolTip(channelName,tr.name);
-            var channel=new Grid{ColumnSpacing=4};
-            channel.ColumnDefinitions.Add(new(){Width=new GridLength(24)});
-            channel.ColumnDefinitions.Add(new());
-            channel.Children.Add(Text(num,14,true));
-            Grid.SetColumn(channelName,1);
-            channel.Children.Add(channelName);
-            var labels=Col(FormColumns(150,channel,Note($"{source} → {output}")));
-            labels.Spacing=3;
-            if(chosen.Length>0)labels.Children.Add(Note($"已绑定 {string.Join("、",chosen.Select(r=>r.label))}"));
-            rows.Children.Add(Split(labels,chosen.Length==1?Row(Badge(all.IndexOf(chosen[0])),bind):bind));
+            AutomationProperties.SetName(check,$"选择通道 {num} {channelName}");
+            AutomationProperties.SetHelpText(check,$"输入 {source}，输出 {output}");
+            check.Content=FormColumns(150,Text($"{num}   {channelName}",15,true),Note($"{source} → {output}"));
+            check.HorizontalAlignment=HorizontalAlignment.Stretch;
+            check.HorizontalContentAlignment=HorizontalAlignment.Stretch;
+            rows.Children.Add(check);
         }
+        SyncSelection();
+        rows.Children.Add(controls);
+        rows.Children.Add(Split(status,apply));
         var unavailable=project.tracks.Where(t=>t.index is <1 or >8).ToArray();
         if(unavailable.Length>0){
             var lines=unavailable.Select(t=>$"{(t.index==0?"隐藏":t.index.ToString("00"))}   {t.name}   ·   {t.input} → {t.output}");

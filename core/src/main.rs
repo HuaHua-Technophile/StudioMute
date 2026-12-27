@@ -38,6 +38,7 @@ struct Config {
     group: String,
     song: String,
     track_id: String,
+    track_ids: Vec<String>,
     advertise: bool,
     style: String,
     live_color: String,
@@ -78,6 +79,7 @@ impl Default for Config {
             group: "all".into(),
             song: String::new(),
             track_id: String::new(),
+            track_ids: Vec::new(),
             advertise: false,
             style: "pill".into(),
             live_color: "#117D60".into(),
@@ -108,6 +110,7 @@ impl Config {
             && self.tracks == b.tracks
             && self.song == b.song
             && self.track_id == b.track_id
+            && self.track_ids == b.track_ids
             && self.group == b.group
             && (self.id == b.id || self.id.is_empty())
     }
@@ -184,10 +187,43 @@ impl Config {
                 return Err("请选择 1–8 中不重复的通道".into());
             }
         }
-        if self.track_id.is_empty() != self.song.is_empty()
-            || (!self.track_id.is_empty() && !self.tracks.is_empty())
-        {
-            return Err("工程标识绑定需要单独的音轨和工程".into());
+        if self.song.is_empty() && self.track_id.is_empty() && self.track_ids.is_empty() {
+            // Pre-UID rows are readable (and can still be previewed), never actionable.
+            return Ok(());
+        }
+        if self.song.trim().is_empty() || self.track_ids.len() != self.tracks.len() {
+            return Err("每个通道都需要对应的工程通道标识，请重新选择。".into());
+        }
+        let mut ids = std::collections::HashSet::new();
+        for (_, id) in self.members() {
+            if id.trim().is_empty() || !safe_string(id, 256) || !ids.insert(id.to_ascii_uppercase())
+            {
+                return Err("通道标识为空、重复或无效，请重新选择。".into());
+            }
+        }
+        Ok(())
+    }
+    fn members(&self) -> impl Iterator<Item = (u8, &str)> {
+        std::iter::once((self.track, self.track_id.as_str())).chain(
+            self.tracks
+                .iter()
+                .copied()
+                .zip(self.track_ids.iter().map(String::as_str)),
+        )
+    }
+    fn disable_legacy(&mut self) {
+        if self.track_id.is_empty() {
+            self.enabled = false;
+        }
+        for row in &mut self.rules {
+            if row.track_id.is_empty() {
+                row.enabled = false;
+            }
+        }
+    }
+    fn require_bound(&self) -> Result<(), String> {
+        if self.song.is_empty() || self.track_id.is_empty() {
+            return Err("请从 Studio One 当前工程重新选择通道，按编号控制已停用。".into());
         }
         Ok(())
     }
@@ -344,7 +380,9 @@ fn config_bytes(p: &std::path::Path) -> Result<Option<Vec<u8>>, String> {
 }
 fn read_config() -> Result<Config, String> {
     let bytes = config_bytes(&path()?)?.ok_or("尚未保存通道绑定")?;
-    config_packet(packet(&bytes)?, true)
+    let mut c = config_packet(packet(&bytes)?, true)?;
+    c.disable_legacy();
+    Ok(c)
 }
 fn err(e: impl ToString) -> String {
     e.to_string()
@@ -373,40 +411,15 @@ fn reply(r: Result<Value, String>, report_resident: bool) {
 fn agent(line: &str) -> Result<Value, String> {
     let v = packet(line.as_bytes())?;
     let map = v.as_object().ok_or("invalid request")?;
-    if let Some(op) = map.get("op") {
-        let allowed: &[&str] = match op.as_str() {
-            Some("tracks") => &["op"],
-            Some("bound") => &["op", "song", "id", "track", "intent"],
-            _ => return Err("unknown request".into()),
-        };
-        if map.keys().any(|k| !allowed.contains(&k.as_str())) {
-            return Err("ambiguous request".into());
-        }
+    let allowed: &[&str] = match v["op"].as_str() {
+        Some("tracks") => &["op"],
+        Some("bound") => &["op", "song", "id", "track", "intent", "members"],
+        _ => return Err("仅支持按工程通道标识控制，请更新 StudioMute。".into()),
+    };
+    if map.keys().any(|k| !allowed.contains(&k.as_str())) {
+        return Err("ambiguous request".into());
     }
-    if !map.contains_key("op")
-        && (map.keys().any(|k| k != "track" && k != "action")
-            || !matches!(
-                v["action"].as_str(),
-                Some("toggle" | "status" | "live" | "mute")
-            ))
-    {
-        return Err("invalid action".into());
-    }
-    if let Some(r) = remote::agent_query(&v) {
-        return r;
-    }
-    let t = v["track"]
-        .as_u64()
-        .filter(|t| (1..=8).contains(t))
-        .ok_or("invalid track")?;
-    action(
-        &Config {
-            track: t as u8,
-            ..Default::default()
-        },
-        v["action"].as_str().unwrap_or(""),
-    )
-    .map(Value::String)
+    remote::agent_query(&v)
 }
 fn run(cmd: &str) -> Result<Value, String> {
     match cmd {
@@ -605,6 +618,50 @@ mod tests {
         assert!(c.validate().is_err());
     }
 
+    #[test]
+    fn grouped_identity_cannot_fall_back_to_numbers() {
+        let valid = json!({"host":"local","track":3,"trackId":"C","tracks":[1,2],
+            "trackIds":["A","B"],"song":"Mixer","group":"exclusive"});
+        let c = decode_request("save", &valid.to_string()).unwrap().0;
+        assert_eq!(
+            c.members().collect::<Vec<_>>(),
+            [(3, "C"), (1, "A"), (2, "B")]
+        );
+        assert_eq!(
+            serde_json::to_value(&c).unwrap()["trackIds"],
+            valid["trackIds"]
+        );
+        for ids in [
+            json!([]),
+            json!(["A"]),
+            json!(["A", "A"]),
+            json!(["A", "C"]),
+            json!(["A", ""]),
+            json!(["A", " "]),
+            json!(["a", "A"]),
+            json!(["A", "B", "C"]),
+        ] {
+            let mut wrong = valid.clone();
+            wrong["trackIds"] = ids;
+            assert!(decode_request("save", &wrong.to_string()).is_err());
+        }
+    }
+    #[test]
+    fn legacy_position_only_profile_loads_disabled_and_rejects_actions() {
+        let mut c: Config = serde_json::from_value(json!({"host":"local","track":1,"tracks":[2],
+            "rules":[{"id":"old","host":"local","track":3},
+                     {"id":"good","host":"local","track":4,"song":"Mixer","trackId":"D"}]}))
+        .unwrap();
+        assert!(c.validate().is_ok());
+        assert!(action(&c, "mute").is_err());
+        assert!(agent(r#"{"track":2,"action":"toggle"}"#).is_err());
+        c.disable_legacy();
+        assert_eq!(
+            c.bindings_ref().map(|r| r.enabled).collect::<Vec<_>>(),
+            [false, false, true]
+        );
+        assert_eq!(action(&c, "toggle").as_deref(), Ok("DISABLED"));
+    }
     #[test]
     fn reject_invalid() {
         assert!(agent(r#"{"track":257,"action":"toggle"}"#).is_err());

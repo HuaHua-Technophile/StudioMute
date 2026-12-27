@@ -333,10 +333,6 @@ fn new_agent(host: &str) -> Result<Link, String> {
     cmd.arg(AGENT);
     Link::start(cmd)
 }
-pub fn control(host: &str, track: u8, action: &str) -> Result<String, String> {
-    validate(track, action)?;
-    decode(exchange(host, json!({"track":track,"action":action}))?)
-}
 fn query(host: &str, payload: Value) -> Result<Value, String> {
     let reply = exchange(host, payload)?;
     if reply["ok"] != true {
@@ -349,22 +345,32 @@ fn query(host: &str, payload: Value) -> Result<Value, String> {
 }
 /// A v0.3 agent treats payloads containing track/action as raw commands. Never
 /// include an "action" property in a guarded request, even for compatibility.
-pub fn bound_control(
-    host: &str,
-    song: &str,
-    track_id: &str,
-    track: u8,
-    action: &str,
-) -> Result<String, String> {
+fn bound_packet(c: &crate::Config, track: u8, action: &str) -> Result<Value, String> {
     validate(track, action)?;
-    if host.eq_ignore_ascii_case("local") {
-        let slot = tracks::resolve(song, track_id, track)?;
+    c.validate_target()?;
+    c.require_bound()?;
+    let id = c
+        .members()
+        .find(|(n, _)| *n == track)
+        .ok_or("通道未包含在所选分组中")?
+        .1;
+    let mut packet = json!({"op":"bound","song":c.song,"id":id,"track":track,"intent":action});
+    // Older agents reject the new member list. Never downgrade to a raw command.
+    if !c.tracks.is_empty() {
+        packet["members"] = json!(c.members().collect::<Vec<_>>());
+    }
+    Ok(packet)
+}
+
+pub fn bound_control(c: &crate::Config, track: u8, action: &str) -> Result<String, String> {
+    if c.host.eq_ignore_ascii_case("local") {
+        validate(track, action)?;
+        c.require_bound()?;
+        c.validate_target()?;
+        let slot = tracks::resolve(c, track)?;
         return crate::midi::control(slot, action);
     }
-    decode(exchange(
-        host,
-        json!({"op":"bound","song":song,"id":track_id,"track":track,"intent":action}),
-    )?)
+    decode(exchange(&c.host, bound_packet(c, track, action)?)?)
 }
 
 pub fn tracks(host: &str) -> Result<Value, String> {
@@ -375,30 +381,56 @@ pub fn tracks(host: &str) -> Result<Value, String> {
     }
 }
 /// No caller-supplied paths or commands are accepted.
-pub fn agent_query(v: &Value) -> Option<Result<Value, String>> {
-    if v.get("op").is_none() {
-        // A raw MIDI request does not require a listener. If a title is available,
-        // use it to invalidate stale feedback without guessing from the recent list.
-        tracks::observe(v["action"] == "status");
-        return None;
-    }
-    match v.get("op")?.as_str() {
-        Some("tracks") => Some(tracks::snapshot()),
-        Some("bound") => Some((|| {
-            let song = v["song"].as_str().ok_or("缺少工程名称")?;
-            let id = v["id"].as_str().ok_or("缺少通道标识")?;
-            let n = v["track"]
-                .as_u64()
-                .filter(|n| (1..=8).contains(n))
-                .ok_or("无效通道")?;
-            let action = v["intent"].as_str().ok_or("缺少动作")?;
-            if song.is_empty() || id.is_empty() {
-                return Err("缺少工程名称".into());
+fn decode_bound(v: &Value) -> Result<(crate::Config, u8, &str), String> {
+    let song = v["song"].as_str().ok_or("缺少工程名称")?;
+    let id = v["id"].as_str().ok_or("缺少通道标识")?;
+    let slot = v["track"]
+        .as_u64()
+        .filter(|n| (1..=8).contains(n))
+        .ok_or("无效通道")? as u8;
+    let intent = v["intent"].as_str().ok_or("缺少动作")?;
+    validate(slot, intent)?;
+    let mut c = crate::Config {
+        song: song.into(),
+        track: slot,
+        track_id: id.into(),
+        ..Default::default()
+    };
+    if let Some(value) = v.get("members") {
+        let members = value
+            .as_array()
+            .filter(|rows| (2..=8).contains(&rows.len()))
+            .ok_or("分组成员无效")?;
+        let mut found = false;
+        for member in members {
+            let (number, uid): (u8, String) =
+                serde_json::from_value(member.clone()).map_err(|_| "通道标识无效")?;
+            if number == slot {
+                if found || uid != id {
+                    return Err("目标通道与分组不一致".into());
+                }
+                found = true;
+            } else {
+                c.tracks.push(number);
+                c.track_ids.push(uid);
             }
-            bound_control("local", song, id, n as u8, action).map(Value::String)
-        })()),
-
-        _ => Some(Err("未知查询".into())),
+        }
+        if !found {
+            return Err("目标通道未列入分组".into());
+        }
+    }
+    c.validate_target()?;
+    c.require_bound()?;
+    Ok((c, slot, intent))
+}
+pub fn agent_query(v: &Value) -> Result<Value, String> {
+    match v["op"].as_str() {
+        Some("tracks") => tracks::snapshot(),
+        Some("bound") => {
+            let (c, n, action) = decode_bound(v)?;
+            bound_control(&c, n, action).map(Value::String)
+        }
+        _ => Err("未知查询".into()),
     }
 }
 pub fn advertise() {
@@ -477,6 +509,45 @@ mod tests {
         }
         for h in ["studio-lan", "192.168.0.2", "fd00::1"] {
             assert!(valid_host(h));
+        }
+    }
+    #[test]
+    fn bound_wire_carries_the_whole_group_for_each_member() {
+        let mut c = crate::Config {
+            song: "Mix".into(),
+            track: 7,
+            track_id: "A".into(),
+            ..Default::default()
+        };
+        let single = bound_packet(&c, 7, "toggle").unwrap();
+        assert!(single.get("members").is_none());
+        assert!(single.get("action").is_none());
+        assert_eq!(decode_bound(&single).unwrap().1, 7);
+        c.tracks = vec![3, 5];
+        c.track_ids = vec!["B".into(), "C".into()];
+        for (slot, id) in c.members() {
+            let p = bound_packet(&c, slot, "mute").unwrap();
+            assert_eq!(p["id"], id);
+            assert_eq!(p["members"], json!([[7, "A"], [3, "B"], [5, "C"]]));
+            assert!(p.get("action").is_none());
+            let (decoded, selected, action) = decode_bound(&p).unwrap();
+            assert_eq!((selected, action), (slot, "mute"));
+            assert!(c.members().all(|x| decoded.members().any(|y| x == y)));
+        }
+        assert!(bound_packet(&c, 2, "mute").is_err());
+        let mut p = bound_packet(&c, 3, "status").unwrap();
+        for bad in [
+            json!([]),
+            json!([[7, "A"], [5, "C"]]),
+            json!([[3, "B"], [3, "B"]]),
+            json!([[7, "B"], [3, "B"]]),
+            json!([[3, "C"], [7, "A"]]),
+            json!([[3, "B"], [9, "A"]]),
+            json!([[3, "B"], [5]]),
+            json!(null),
+        ] {
+            p["members"] = bad;
+            assert!(decode_bound(&p).is_err());
         }
     }
     #[test]

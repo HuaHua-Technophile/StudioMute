@@ -123,10 +123,10 @@ fn contrast(c: u32) -> u32 {
 fn state_info<'a>(s: &str, c: &'a Config) -> (&'static str, &'a str) {
     match s {
         "MUTED" => ("已静音", &c.color),
-        "LIVE" => ("已开启", &c.live_color),
+        "LIVE" => ("未静音", &c.live_color),
         "MIXED" => ("部分静音", &c.warn_color),
-        "DISABLED" => ("已停用", &c.warn_color),
-        _ => ("状态未知", &c.warn_color),
+        "DISABLED" => ("控制未启用", &c.warn_color),
+        _ => ("静音状态未知", &c.warn_color),
     }
 }
 fn visible(c: &Config, state: &str, until: Option<Instant>) -> bool {

@@ -6,33 +6,23 @@ namespace StudioMute;
 
 sealed partial class SettingsWindow
 {
-    bool TargetBound(Rule r)=>r.trackId.Length!=0||confirmedTargets.Contains(r);
+    static bool TargetBound(Rule r)=>r.HasChannelIds();
 
     async Task VerifyShortcutTarget(Rule r){
-        // Checking the saved draft must never send a MIDI command or enable a listener.
-        if(!TargetBound(r))throw new InvalidOperationException("请先在控制面板选择通道或确认手动通道。");
-        if(r.trackId.Length==0){
-            var fields=(await Call("probe",r)).ToString().Split(" · ");
-            if(fields.Length<4||!fields[1].StartsWith("Studio One ",StringComparison.Ordinal)||
-               !fields[1].Contains(" 运行中",StringComparison.Ordinal))
-                throw new InvalidOperationException("请先在目标电脑打开 Studio One。");
-            if(r.host!=LocalKey&&!fields.Contains("已安装控制核心"))
-                throw new InvalidOperationException("请在机架电脑安装 StudioMute 控制核心。");
-            return;
-        }
+        if(!TargetBound(r))throw new InvalidOperationException("请从当前工程重新选择通道。");
         var snapshot=(await Call("tracks",r)).Deserialize<Snapshot>(json)
             ??throw new InvalidOperationException("未读取到工程。");
         CheckSnapshot(snapshot);
         if(!snapshot.verified)
             throw new InvalidOperationException("无法确认当前工程。请打开已保存的工程，并在机架电脑上运行 StudioMute 后台。");
         if(snapshot.bankSize>8||snapshot.song!=r.song||
-           !snapshot.tracks.Any(track=>track.index==r.track&&track.id==r.trackId))
+           !r.MatchesChannels((index,id)=>snapshot.tracks.Any(track=>track.index==index&&track.id==id)))
             throw new InvalidOperationException("工程或通道已变化，请返回控制面板重新绑定。");
     }
 
     Rule? shortcutRule;
     FrameworkElement ConnectionAction(Rule rule){
-        if(!TargetBound(rule))return Note("请先确认目标通道。");
+        if(!TargetBound(rule))return Note("请从当前工程重新选择通道。");
         if(shortcutRule==rule)return new Border{Visibility=Visibility.Collapsed};
         var connect=Btn("连接并设置快捷键",()=>{
             selected=all.IndexOf(rule);
@@ -78,12 +68,13 @@ sealed partial class SettingsWindow
         var prior=configVersion==null?Array.Empty<Rule>():ParseRules(configVersion);
         for(int i=0;i<all.Count;i++){
             var rule=all[i];
-            if(!rule.Keys().Any(k=>k.Length>0)&&(!rule.enabled||rule.trackId.Length==0))continue;
+            if(!rule.HasChannelIds()&&!rule.enabled)continue;
+            if(!rule.Keys().Any(k=>k.Length>0)&&!rule.enabled)continue;
             var old=rule.id.Length==0?prior.ElementAtOrDefault(i):prior.FirstOrDefault(x=>x.id==rule.id);
             // Unrelated edits and disabling a rule must still work offline.
             if(old!=null&&old.Keys().SequenceEqual(rule.Keys())&&old.apps==rule.apps){
                 bool sameTarget=old.host==rule.host&&old.track==rule.track&&old.song==rule.song&&
-                    old.trackId==rule.trackId&&old.group==rule.group&&old.tracks.SequenceEqual(rule.tracks);
+                    old.trackId==rule.trackId&&old.trackIds.SequenceEqual(rule.trackIds)&&old.group==rule.group&&old.tracks.SequenceEqual(rule.tracks);
                 if(!rule.enabled||old.enabled&&sameTarget)continue;
             }
             try{await VerifyShortcutTarget(rule);}

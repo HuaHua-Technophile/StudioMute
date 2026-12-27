@@ -364,7 +364,6 @@ fn song_name(path: &Path) -> std::borrow::Cow<'_, str> {
 // In an SSH process the DAW PID may stay identical when the user changes songs.
 // Hold on to the last confirmed title across temporary IPC failures.
 static WINDOW: Mutex<Option<String>> = Mutex::new(None);
-static OBSERVED: Mutex<Option<Instant>> = Mutex::new(None);
 fn title() -> R<String> {
     let name = crate::interactive_title()?;
     if name.starts_with(TITLE_PREFIX) {
@@ -375,15 +374,6 @@ fn title() -> R<String> {
         *previous = Some(name.clone());
     }
     Ok(name)
-}
-pub(super) fn observe(status: bool) {
-    if let Ok(mut checked) = OBSERVED.lock() {
-        if status && checked.is_some_and(|t| t.elapsed() < Duration::from_millis(500)) {
-            return;
-        }
-        *checked = Some(Instant::now());
-    }
-    let _ = title();
 }
 pub(super) fn snapshot() -> R<Value> {
     let title = title().ok();
@@ -421,21 +411,28 @@ fn target(saved: &Snapshot, track_id: &str, track: u8) -> R<u8> {
     }
     Ok(track)
 }
-pub(super) fn resolve(song: &str, track_id: &str, track: u8) -> R<u8> {
-    if song.is_empty() && track_id.is_empty() {
-        return if (1..=8).contains(&track) {
-            Ok(track)
-        } else {
-            Err("无效通道".into())
-        };
+// Require all selected slots to still match one snapshot, even when only
+// one lamp is about to change. The whole check is repeated before each send.
+fn group_target(saved: &Snapshot, c: &crate::Config, track: u8) -> R<u8> {
+    let mut matched = false;
+    for (slot, id) in c.members() {
+        target(saved, id, slot)?;
+        matched |= slot == track;
     }
+    if matched {
+        Ok(track)
+    } else {
+        Err("通道未包含在所选分组中".into())
+    }
+}
+pub(super) fn resolve(c: &crate::Config, track: u8) -> R<u8> {
     let title = title()?;
     let index = recent(false)?;
     let (p, verified) = index.choose(Some(&title))?;
-    if !verified || song_name(p) != song {
+    if !verified || song_name(p) != c.song {
         return Err("当前工程与绑定不一致，已取消控制".into());
     }
-    target(cached(p)?.as_ref(), track_id, track)
+    group_target(cached(p)?.as_ref(), c, track)
 }
 
 #[cfg(test)]
@@ -466,6 +463,24 @@ mod tests {
             r#"<MixerConsole><ChannelShowHidePreset x:id="RemoteBank"><List x:id="visible">{ids}</List></ChannelShowHidePreset></MixerConsole>"#
         );
         parse(&mix, &console)
+    }
+    #[test]
+    fn stale_secondary_prevents_acting_on_even_the_primary() {
+        let s = fixture(&[A, B]).unwrap();
+        let mut c = crate::Config {
+            track: 2,
+            track_id: B.into(),
+            song: "Mix".into(),
+            tracks: vec![1],
+            track_ids: vec![A.into()],
+            ..Default::default()
+        };
+        assert_eq!(group_target(&s, &c, 1), Ok(1));
+        assert_eq!(group_target(&s, &c, 2), Ok(2));
+        assert!(group_target(&s, &c, 3).is_err());
+        assert!(group_target(&fixture(&[B, A]).unwrap(), &c, 1).is_err());
+        c.track_ids[0] = "stale".into();
+        assert!(group_target(&s, &c, 2).is_err());
     }
     #[test]
     fn reject_ambiguous_channel_ids() {

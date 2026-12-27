@@ -286,10 +286,7 @@ sealed partial class SettingsWindow
                     FocusSetup();
                 }
             }
-            Option("手动绑定","\uE710",()=>ForTarget("手动绑定",h=>{
-                if(!targetChosen||editingAddress){editingAddress=false;SelectTarget(h);}
-                CreateDeviceRule(h);
-            }),first||all.Count<32);
+            Option("读取工程通道","\uE710",()=>ForTarget("读取工程通道",h=>{editingAddress=false;SelectTarget(h,true);}));
             Option("探测设备","\uE9D9",()=>ForTarget("探测",h=>{
                 if(!targetChosen||editingAddress){editingAddress=false;SelectTarget(h);}
                 _=Run("probe",new Rule{host=h});

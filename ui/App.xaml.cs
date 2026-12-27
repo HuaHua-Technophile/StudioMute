@@ -161,8 +161,9 @@ sealed partial class SettingsWindow : Window
                r.Keys().Any(k=>k==null)||r.apps==null||r.song==null||r.trackId==null||r.screen==null||
                !Positions.Contains(r.position)||!Styles.Contains(r.style)||!Modes.Contains(r.mode)||
                r.group is not ("all" or "exclusive")||r.group=="exclusive"&&r.tracks.Length==0||
-               (r.trackId.Length==0)!=(r.song.Length==0)||r.trackId.Length>0&&r.tracks.Length>0)
+               r.trackIds==null||(!r.HasChannelIds()&&(r.trackId.Length!=0||r.song.Length!=0||r.trackIds.Length!=0)))
                 throw new FormatException("绑定字段、通道或标识无效。");
+            if(!r.HasChannelIds())r.enabled=false;
             ValidateVisuals(r);
             r.host=Canonical(r.host);
         }
@@ -340,9 +341,6 @@ sealed partial class SettingsWindow : Window
             Rule[] list=configVersion!=null?ParseRules(configVersion):[new(){enabled=false}];
             advertise=list[0].advertise;list[0].advertise=false;
             all.AddRange(list);
-            // Saving discovery alone also writes a disabled placeholder. Its channel was never confirmed.
-            foreach(var r in all)
-                if(r.enabled && r.trackId.Length==0) confirmedTargets.Add(r);
         }catch(Exception ex){
             all.Clear();all.Add(new(){enabled=false});
             loadError="配置读取失败，请先备份并修复配置。"+ex.Message;
@@ -659,7 +657,7 @@ sealed partial class SettingsWindow : Window
             var status=!all[index].enabled?"DISABLED":dirty||index>=states.Length?"UNKNOWN":states[index];
             if(status==last)return;
             last=status;
-            ((TextBlock)tag.Child).Text=status switch{"MUTED"=>"●  已静音","LIVE"=>"●  已开启","DISABLED"=>"已停用","MIXED"=>"◐  部分静音",_=>"○  未确认"};
+            ((TextBlock)tag.Child).Text=status switch{"MUTED"=>"●  已静音","LIVE"=>"●  未静音","DISABLED"=>"控制未启用","MIXED"=>"◐  部分静音",_=>"○  静音状态未知"};
             tag.Background=new SolidColorBrush(status switch{
                 "MUTED"=>Windows.UI.Color.FromArgb(63,234,65,88),
                 "LIVE"=>Windows.UI.Color.FromArgb(65,29,182,126),
@@ -729,7 +727,7 @@ sealed partial class SettingsWindow : Window
         if(IsStarter)return Split(chooser,Btn("选择通道",()=>{Go(Desk);FocusSetup();}));
         chooser.VerticalAlignment=VerticalAlignment.Center;
         var remove=Btn("移除",RemoveRule);
-        return Split(chooser,Row(Btn("编辑绑定",GoBinding),Btn("新增绑定",()=>{Go(Desk);FocusSetup();}),Btn("复制",CopyBinding),remove));
+        return Split(chooser,Row(Btn("编辑控制",GoBinding),Btn("新增绑定",()=>{Go(Desk);FocusSetup();}),Btn("复制",CopyBinding),remove));
     }
     static bool ColorValid(string? s)=>s is {Length:7} && s[0]=='#'&&s.AsSpan(1).IndexOfAnyExcept("0123456789abcdefABCDEF".AsSpan())<0;
     static void ValidateVisuals(Rule r){
@@ -757,7 +755,7 @@ sealed partial class SettingsWindow : Window
                     (!ColorValid(r.color)||!ColorValid(r.warnColor)||!ColorValid(r.liveColor)
                         ?"请用 #RRGGBB 格式填写浮窗颜色。":ex.Message));
             }
-            if(r.enabled&&r.trackId.Length==0&&!confirmedTargets.Contains(r))throw new RuleIssue(i,Desk,prefix+"请确认目标通道。");
+            if(r.enabled&&!r.HasChannelIds())throw new RuleIssue(i,Desk,prefix+"请从当前工程重新选择通道。");
             if(string.IsNullOrWhiteSpace(r.host))throw new RuleIssue(i,Desk,prefix+"请选择电脑。");
             if(r.group=="exclusive"&&r.tracks.Length==0)throw new RuleIssue(i,Desk,prefix+"互斥切换至少需要两个通道。");
         }
@@ -772,6 +770,7 @@ sealed partial class SettingsWindow : Window
         if(r.style=="list")demo.rules=all.Where(x=>x!=r&&r.SharesListSurface(x)).Select(x=>x.Copy()).ToArray();
         foreach(var row in demo.rules.Prepend(demo)){
             row.apps=row.toggleKey=row.muteKey=row.liveKey=row.holdMuteKey=row.holdLiveKey=row.trackId=row.song="";
+            row.trackIds=[];
             row.host=LocalKey;
             row.enabled=true;
             row.advertise=false;
@@ -877,7 +876,6 @@ sealed partial class SettingsWindow : Window
             advertise=rows[0].advertise;rows[0].advertise=false;
             all.Clear();all.AddRange(rows);
             selected=Math.Max(0,all.FindIndex(r=>r.id==id));
-            foreach(var r in all)if(r.enabled&&r.trackId.Length==0)confirmedTargets.Add(r);
             editingRule=null;firstDraft=null;configVersion=current;dirty=false;loadError=null;
             device=ActiveRule.host;targetChosen=SingleBoundHost();
             Render();
@@ -1019,7 +1017,7 @@ sealed partial class SettingsWindow : Window
                     shortcutRule=ActiveRule;
                 result.Text=!snap.verified?"暂时无法选择通道，请按上方提示确认工程。":
                     snap.bankSize>8||snap.tracks.Length==0?"请核对控制器分组和工程。":
-                    "选择通道，按需设置快捷键，再启用并保存。";
+                    "勾选要控制的通道。选中多个后，可联动静音或互斥切换。";
                 Render();
                 return;
             }

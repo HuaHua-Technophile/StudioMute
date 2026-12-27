@@ -258,7 +258,8 @@ fn target(c: &Config) -> Value {
         c.tracks,
         c.group,
         c.song,
-        c.track_id
+        c.track_id,
+        c.track_ids
     ])
 }
 fn matches_target(rule: &Config, requested: &Value) -> bool {
@@ -412,6 +413,7 @@ fn only_drag_coordinates_can_differ_from_loaded_settings() {
                 Value::Bool(b) => json!(!b),
                 Value::Number(n) => json!(n.as_i64().unwrap() + 1),
                 Value::Array(_) if name == "tracks" => json!([3]),
+                Value::Array(_) if name == "trackIds" => json!(["different"]),
                 _ => panic!("missing fixture for {name}"),
             };
             let mut changed = initial.clone();
