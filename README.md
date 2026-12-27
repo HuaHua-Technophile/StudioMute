@@ -3,7 +3,7 @@
 <a name="studiomute-062"></a>
 <div align="center">
 
-# StudioMute 0.9.18
+# StudioMute 0.9.19
 
 </div>
 
@@ -39,11 +39,11 @@ Use a Windows system with .NET 10 x64 and Windows App Runtime 1.8 x64 for the se
 
 For remote use, configure the OpenSSH server on the host and the OpenSSH client on the controller. Verify the host fingerprint and test public-key sign-in from the controller first. Discovery alone does not authorize control. No SSH setup is needed if both roles are on one PC.
 
-Choose a verified channel by its input and output. The first binding is an inactive draft. Review its shortcut, then choose **启用并保存**. Test mute and restore on a non-live session. Reopening Settings from the tray or a shortcut brings the existing window forward and retains unsaved changes.
+A channel binding links a computer and one or more mixer channels to optional shortcuts and an indicator. **显示名称** is the label in StudioMute and does not rename a Studio One channel. **启用控制** lets the panel and assigned keys control that binding. Choose a verified channel by its input and output. The first binding is an inactive draft. Review its shortcut, then choose **启用并保存**. Test mute and restore on a non-live session. Reopening Settings from the tray or a shortcut brings the existing window forward and retains unsaved changes.
 
 ### Detailed setup
 
-1. Open StudioMute from the Start menu or run the portable `StudioMute.Settings.exe`. The first launch leaves the computer unselected. Saved rules on a single host preselect that computer. **当前工程** identifies the song open at the last verified read. Use **选择通道** to bind a mixer channel. Open and save the desired song in Studio One, then refresh. Create a separate rule for each song and channel. Give songs distinct filenames to avoid ambiguous matches in the recent list. In **控制面板**, select **本机** or a configured SSH host under **机架电脑**. Open the picker to discover LAN devices. Browsing and filtering do not initiate SSH. Selecting a remote host or submitting an address starts a read-only SSH request. Use **更多操作** for manual binding or device diagnostics. Local detection runs on startup. Refresh reads explicit Host entries in your .ssh/config. Wildcard entries and Include files are not enumerated.
+1. Open StudioMute from the Start menu or run the portable `StudioMute.Settings.exe`. The first launch leaves the computer unselected. Saved rules on a single host preselect that computer. **当前工程** identifies the song open at the last verified read. Use **选择通道** to bind a mixer channel. Open and save the desired song in Studio One, then refresh. Choose another computer in the top picker to create a separate binding. Existing bindings stay with their original computer. Create a separate binding for each song and channel. Give songs distinct filenames to avoid ambiguous matches in the recent list. In **控制面板**, select **本机** or a configured SSH host under **机架电脑**. Open the picker to discover LAN devices. Browsing and filtering do not initiate SSH. Selecting a remote host or submitting an address starts a read-only SSH request. Use **更多操作** for manual binding or device diagnostics. Local detection runs on startup. Refresh reads explicit Host entries in your .ssh/config. Wildcard entries and Include files are not enumerated.
 2. Select **Studio One host** during installation on the DAW machine (or use **配置持久端口** in the local UI). Existing bindings in the current account under PreSonus/Studio One*/MusicDevices.settings trigger the migration step. This requires administrator approval. Verify the persistent ports before binding any controller.
 3. In Studio One, add **KORG nanoKONTROL 2** under External Devices. Select **StudioMute B** for both Receive From and Send To. The controller owns A. If another control surface already drives this bank, check its placement before making changes. Never change a working performance setup mid-show.
 4. Choose channel 01–08 in the active remote bank. Verify the actual M button in a test song. Display labels have no effect on routing. Recheck after reordering, hiding tracks, changing banks or songs. Select the host to read the saved song, inspect its routing and bind one channel by its UID.
@@ -55,7 +55,7 @@ Choose a verified channel by its input and output. The first binding is an inact
 
 - **采用建议** fills a shortcut that is unused in your rules. Saving checks Windows registration. If registration fails, Settings takes you to the conflicting field. **选取应用** lists applications with windows in your session.
 - **状态浮窗** lets you choose when and where to display the indicator, its style and its size. Use **预览** to check your changes before saving.
-- If another settings window changed the rules, use **重新读取规则** to reload them. Unsaved edits require explicit discard. Returning all rule values to their original settings removes the save prompt.
+- If another settings window changed the rules, use **重新读取绑定** to reload them. Unsaved edits require explicit discard. Returning all rule values to their original settings removes the save prompt.
 - Use **检查状态** on a saved, enabled rule for a read-only check. The suggested step depends on the host, project and MIDI feedback. **反馈此问题** opens a local draft for review. It preserves existing text and does not send an issue.
 
 ## Feedback and diagnostics

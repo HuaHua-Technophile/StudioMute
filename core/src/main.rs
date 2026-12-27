@@ -113,19 +113,19 @@ impl Config {
     }
     fn validate(&self) -> Result<(), String> {
         if self.rules.len() >= 32 || self.rules.iter().any(|r| !r.rules.is_empty()) {
-            return Err("最多 32 条规则，不能嵌套".into());
+            return Err("最多可添加 32 个通道绑定，不能嵌套".into());
         }
         let mut ids = std::collections::HashSet::new();
         for c in self.bindings_ref() {
             if !ids.insert(&c.id) {
-                return Err("重复的规则标识".into());
+                return Err("重复的绑定标识".into());
             }
             c.validate_target()?;
             if c.label.trim().is_empty()
                 || c.label.chars().count() > 64
                 || c.label.chars().any(char::is_control)
             {
-                return Err("请填写有效的规则名称".into());
+                return Err("请填写有效的显示名称".into());
             }
             if !matches!(
                 c.style.as_str(),
@@ -343,7 +343,7 @@ fn config_bytes(p: &std::path::Path) -> Result<Option<Vec<u8>>, String> {
     Ok(Some(bytes))
 }
 fn read_config() -> Result<Config, String> {
-    let bytes = config_bytes(&path()?)?.ok_or("尚未保存控制规则")?;
+    let bytes = config_bytes(&path()?)?.ok_or("尚未保存通道绑定")?;
     config_packet(packet(&bytes)?, true)
 }
 fn err(e: impl ToString) -> String {
@@ -451,7 +451,7 @@ fn run(cmd: &str) -> Result<Value, String> {
                 return ipc::call(pid, &c, cmd).map(Value::String);
             }
             if require_resident || (cmd != "status" && desktop::resident_present()) {
-                return Err("未找到相符的后台规则，请重新保存并启用".into());
+                return Err("未找到相符的后台绑定，请重新保存并启用".into());
             }
             let r = action(&c, cmd);
             if cmd != "status" {

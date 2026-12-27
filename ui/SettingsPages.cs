@@ -113,7 +113,7 @@ sealed partial class SettingsWindow
                 dirty?"保存后可控制新目标，原快捷键可能仍在生效。":
                 !r.enabled?"":
                 !connected?"等待后台反馈。若长时间未更新，请检查设备和机架。":
-                status=="DISABLED"?"后台已停用此规则，请核对配置。":
+                status=="DISABLED"?"后台已停用此绑定，请核对配置。":
                 known?"":
                 r.tracks.Length>0?"未收到全部通道的反馈，请在机架中核对各通道。":
                 "静音状态未确认。请先核对机架，切换静音可能会开启声音。";
@@ -128,7 +128,7 @@ sealed partial class SettingsWindow
         return row;
     }
 
-    readonly Dictionary<string,bool> deviceExpanded=new(StringComparer.OrdinalIgnoreCase);
+
     readonly Dictionary<string,bool> deviceToolsExpanded=new(StringComparer.OrdinalIgnoreCase);
     readonly HashSet<Rule> confirmedTargets=[];
     Rule? editingRule;
@@ -146,7 +146,7 @@ sealed partial class SettingsWindow
         editingAddress=false;
         draftHost="";
         device=ActiveRule.host;
-        deviceExpanded[device]=true;
+
         Go(Desk);
     }
     void EditBinding(Rule r){
@@ -157,13 +157,6 @@ sealed partial class SettingsWindow
     void ConfirmTarget(Rule r){
         confirmedTargets.Add(r);
         shortcutRule=r;
-    }
-    void ChangeTarget(Rule r,string host){
-        r.host=host;
-        ClearTrack(r);
-        confirmedTargets.Remove(r);
-        r.enabled=false;
-        Mark();
     }
     string TrackLabel(Track track,Snapshot project){
         var name=track.name?.Trim();
@@ -180,12 +173,16 @@ sealed partial class SettingsWindow
         if(IsStarter){
             firstDraft=r=ActiveRule;
             r.id=Guid.NewGuid().ToString("D");
-            ChangeTarget(r,host);
+            // Only an unbound first draft inherits the selected computer.
+            r.host=host;
+            ClearTrack(r);
+            confirmedTargets.Remove(r);
+            r.enabled=false;
         }else{
             if(loadError!=null){result.Text=loadError;return;}
-            if(all.Count>=32){result.Text="最多可创建 32 条控制规则。";return;}
+            if(all.Count>=32){result.Text="最多可添加 32 个通道绑定。";return;}
             r=new Rule{host=host,enabled=false,id=Guid.NewGuid().ToString("D"),
-                label=$"规则 {all.Count+1}",toggleKey=""};
+                label=$"绑定 {all.Count+1}",toggleKey=""};
             all.Add(r);
         }
         if(track!=null&&project!=null){
@@ -224,7 +221,8 @@ sealed partial class SettingsWindow
         shortcutRule=null;
         device=host;
         targetChosen=true;
-        deviceExpanded[host]=true;
+        int match=all.FindIndex(row=>row.host.Equals(host,StringComparison.OrdinalIgnoreCase));
+        if(match>=0&&!ActiveRule.host.Equals(host,StringComparison.OrdinalIgnoreCase))selected=match;
         draftHost="";
         if(read)projects.Remove(host);
         Render();
@@ -241,6 +239,7 @@ sealed partial class SettingsWindow
         line.Children.Add(title);
         line.Children.Add(picker);
         var panel=Col(line);
+        if(!first&&!targetChosen)panel.Children.Add(Note("选择机架电脑，查看这台电脑已绑定的通道。"));
         if(targetChosen&&editingRule==null&&!projects.ContainsKey(device)&&!deviceInfo.ContainsKey(device))
             panel.Children.Add(Note("点击刷新读取当前工程。更换工程请先在 Studio One 中打开并保存。"));
         if(targetChosen){
@@ -273,17 +272,10 @@ sealed partial class SettingsWindow
         bool first=IsStarter;
         area.Children.Add(TargetPicker(first));
 
-        if(!first){
-            foreach(var group in all.GroupBy(r=>r.host,StringComparer.OrdinalIgnoreCase).OrderByDescending(g=>g.Any(r=>r.enabled))){
-                var host=group.Key;
-                var body=Col();
-                foreach(var rule in group){
-                    if(body.Children.Count!=0)
-                        body.Children.Add(new Border{Height=1,Background=navLine,Margin=new Thickness(0,2,0,2)});
-                    body.Children.Add(ReferenceEquals(rule,editingRule)?BindingEditor(rule):RuleCard(rule));
-                }
-                area.Children.Add(PageBar(Foldout(HostName(host),body,deviceExpanded.GetValueOrDefault(host,true),
-                    v=>deviceExpanded[host]=v)));
+        if(!first&&targetChosen){
+            foreach(var binding in all.Where(item=>item.host.Equals(device,StringComparison.OrdinalIgnoreCase))){
+                var body=ReferenceEquals(binding,editingRule)?BindingEditor(binding):RuleCard(binding);
+                area.Children.Add(PageBar(body));
             }
         }
         AddStartupCard();
@@ -321,16 +313,25 @@ sealed partial class SettingsWindow
     static void ClearTrack(Rule r){
         r.song="";r.trackId="";r.tracks=[];r.group="all";
     }
+    static Grid InlineField(string label,FrameworkElement field){
+        var row=new Grid{ColumnSpacing=ControlGap};
+        row.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
+        row.ColumnDefinitions.Add(new());
+        row.Children.Add(Text(label));
+        Grid.SetColumn(field,1);
+        row.Children.Add(field);
+        return row;
+    }
     static string DefaultRuleName(Rule r)=>TruncateLabel(r.song,48)+$" · 通道 {r.track:00}";
     FrameworkElement BindingEditor(Rule r){
-        var targets=DevicesList();
-        var choice=Choice("目标电脑",targets.Select(HostName).ToArray(),Array.FindIndex(targets,h=>h.Equals(r.host,StringComparison.OrdinalIgnoreCase)),i=>{
-            if(r.host.Equals(targets[i],StringComparison.OrdinalIgnoreCase))return;
-            ChangeTarget(r,targets[i]);EditBinding(r);
-        },150);
-        var name=Input("规则名称",r.label,100,v=>{r.label=v;Mark();},64);
-        if(r.trackId.Length>0)name.PlaceholderText=DefaultRuleName(r);
-        var enable=new CheckBox{Content="启用规则",IsChecked=r.enabled};
+        var name=Input("显示名称",r.label,100,v=>{r.label=v;Mark();},64);
+        name.Header=null;
+        AutomationProperties.SetName(name,"显示名称");
+
+        name.PlaceholderText=r.trackId.Length>0?DefaultRuleName(r):"例如：变声人声、直播伴奏";
+        ToolTipService.SetToolTip(name,"用于控制面板和浮窗，不会修改 Studio One 中的通道名称。");
+        var enable=new CheckBox{Content="启用控制",IsChecked=r.enabled};
+        ToolTipService.SetToolTip(enable,"启用后，面板和快捷键可控制所选通道。勾选本身不会静音。");
         enable.Click+=(_,_)=>{
             if(enable.IsChecked==true&&!r.enabled&&!confirmedTargets.Contains(r)&&r.trackId.Length==0){
                 enable.IsChecked=false;result.Text="请先核对并确认主通道。";return;
@@ -338,21 +339,21 @@ sealed partial class SettingsWindow
             r.enabled=enable.IsChecked==true;Mark();
         };
         if(focusBinding==r){focusBinding=null;FocusOnRender(name);}
-        var done=Btn("返回规则",()=>{editingRule=null;focusCard=r;Render();});
-        done.Content=Row(Icon("\uE72B",14),Text("返回规则"));
-        AutomationProperties.SetName(done,"返回规则");
-        ToolTipService.SetToolTip(done,"返回规则列表，保留未保存的编辑");
-        var clone=Btn("复制",()=>{selected=all.IndexOf(r);AddRule(true);});clone.IsEnabled=all.Count<32;
+        var done=Btn("返回列表",()=>{editingRule=null;focusCard=r;Render();});
+        done.Content=Row(Icon("\uE72B",14),Text("返回列表"));
+        AutomationProperties.SetName(done,"返回列表");
+        ToolTipService.SetToolTip(done,"返回控制面板，保留未保存的编辑");
+        var clone=Btn("复制",()=>{selected=all.IndexOf(r);CopyBinding();});clone.IsEnabled=all.Count<32;
         var remove=Btn("移除",()=>{selected=all.IndexOf(r);RemoveRule();});remove.IsEnabled=all.Count>1;
         enable.VerticalAlignment=VerticalAlignment.Bottom;
-        var content=Col(Split(Text("编辑绑定",17,true),Row(clone,remove,done)),
-            FormColumns(220,Split(name,enable),choice));
+        var content=Col(Split(Text("通道控制",17,true),Row(clone,remove,done)),
+            Split(InlineField("显示名称",name),enable));
         void EditManual(int primary,IEnumerable<int> extra,string action){
             if(!r.ChangeManualScope(primary,extra,action))return;
             confirmedTargets.Remove(r);
             Mark();
             Render();
-            result.Text="绑定范围已更改。请核对全部通道和联动方式，重新确认后启用规则。";
+            result.Text="绑定范围已更改。请核对全部通道和联动方式，重新确认后启用控制。";
         }
         var manual=Choice("主通道",Enumerable.Range(1,8).Select(i=>$"通道 {i:00}").ToArray(),r.track-1,i=>{
             if(r.track!=i+1)EditManual(i+1,r.tracks,r.group);
@@ -370,9 +371,9 @@ sealed partial class SettingsWindow
             extras.Add(check);
         }
         if(r.trackId.Length>0){
-            content.Children.Add(InlineSection("绑定工程",Text(r.song,16,true)));
-            content.Children.Add(Note("切换工程请在 Studio One 中打开并保存，再刷新机架电脑。不同工程请分别添加规则。"));
-            content.Children.Add(Split(Note(Channels(r)+" · 仅在工程和通道匹配时控制"),Btn("改为手动选择通道",()=>{
+            var route=InlineSection("绑定工程",Note($"{r.song}   ·   {Channels(r)}"));
+            ToolTipService.SetToolTip(route,"只控制此工程中已核对的通道。更换工程请先在 Studio One 打开并保存，再刷新。");
+            content.Children.Add(FormColumns(235,route,Btn("改为手动选择通道",()=>{
                 ClearTrack(r);confirmedTargets.Remove(r);r.enabled=false;Mark();Render();
             })));
         }else{
@@ -382,7 +383,7 @@ sealed partial class SettingsWindow
             content.Children.Add(FormColumns(64,extras.ToArray()));
             var confirm=Btn(confirmedTargets.Contains(r)?"再次确认手动通道":"确认手动通道",()=>{
                 ConfirmTarget(r);Mark();Render();
-                result.Text=$"已确认 {HostName(r.host)} · {Channels(r)} · {(r.group=="exclusive"?"互斥切换":"同时控制")}。可启用规则。";
+                result.Text=$"已确认 {HostName(r.host)} · {Channels(r)} · {(r.group=="exclusive"?"互斥切换":"同时控制")}。可启用控制。";
             });confirm.IsEnabled=loadError==null;content.Children.Add(confirm);
         }
         // Single fresh draft only. Choosing a strip must never register a
@@ -395,7 +396,7 @@ sealed partial class SettingsWindow
             Mark();
             _=Run("save");
         },true);
-        ToolTipService.SetToolTip(activate,"保存并启用首条规则。未设置快捷键时可使用面板控制。");
+        ToolTipService.SetToolTip(activate,"保存绑定并启用通道控制。未设置快捷键时可使用面板控制。");
         var hint=Note("");
         void UpdateNextStep(){
             bool quick=(configVersion==null||firstDraft==r)&&all.Count==1&&confirmedTargets.Contains(r)&&!r.enabled;
@@ -403,7 +404,7 @@ sealed partial class SettingsWindow
             var keys=ShortcutSummary(r);
             hint.Text=!confirmedTargets.Contains(r)&&r.trackId.Length==0?"确认主通道，或刷新工程后选择通道。":
                 quick?(keys.Length==0?"点击「启用并保存」。快捷键可选。":keys):
-                !r.enabled?"核对目标后勾选「启用规则」，再保存。":
+                !r.enabled?"核对目标后勾选「启用控制」，再保存。":
                 keys.Length==0?"保存后可使用控制面板。":keys;
         }
         refreshers.Add(UpdateNextStep);
@@ -442,10 +443,10 @@ sealed partial class SettingsWindow
         rows.Children.Add(Note("按输入和输出选择通道。要切换工程，请在 Studio One 中打开并保存其他工程，再点刷新。"));
         var target=editingRule!=null&&editingRule.host.Equals(host,StringComparison.OrdinalIgnoreCase)?editingRule:null;
         if(target!=null&&target.song.Length>0&&target.song!=project.song){
-            rows.Children.Add(Note($"当前工程与「{target.song}」不同。选择通道将新增规则，原绑定保持不变。"));
+            rows.Children.Add(Note($"当前工程与「{target.song}」不同。选择通道将新增绑定，原绑定保持不变。"));
             target=null;
         }
-        if(target!=null)rows.Children.Add(Note($"正在编辑「{target.label}」。选择其他通道会替换原绑定，清除附加通道并停用此规则。"));
+        if(target!=null)rows.Children.Add(Note($"正在编辑「{target.label}」。选择其他通道会替换原绑定，清除附加通道并停用此绑定。"));
         // Do not construct hundreds of disabled WinUI button rows for hidden
         // tracks. Keep routing details available separately for inspection.
         foreach(var tr in project.tracks.Where(t=>t.index is >=1 and <=8).OrderBy(t=>t.index)){
@@ -465,7 +466,7 @@ sealed partial class SettingsWindow
             var source=string.IsNullOrWhiteSpace(tr.input)?"未识别输入":tr.input;
             var output=string.IsNullOrWhiteSpace(tr.output)?"未识别输出":tr.output;
             AutomationProperties.SetName(bind,$"{action} {HostName(host)} {num} {tr.name}");
-            AutomationProperties.SetHelpText(bind,$"{num} {tr.name}，输入 {source}，输出 {output}，{(target==null?"新规则":target.label)}");
+            AutomationProperties.SetHelpText(bind,$"{num} {tr.name}，输入 {source}，输出 {output}，{(target==null?"新绑定":target.label)}");
             var channelName=Text(TruncateLabel(tr.name,64),15,true);
             channelName.TextTrimming=TextTrimming.CharacterEllipsis;
             channelName.TextWrapping=TextWrapping.NoWrap;
@@ -512,7 +513,7 @@ sealed partial class SettingsWindow
     bool FocusShortcutConflict(string error){
         // Rust reports either a Windows registration conflict or two overlapping rules.
         var match=System.Text.RegularExpressions.Regex.Match(error,
-            @"快捷键冲突 ([^（：\r\n]{1,128})(?:（规则 (\d+)）|：规则 \d+ 和 (\d+))");
+            @"快捷键冲突 ([^（：\r\n]{1,128})(?:（(?:绑定|规则) (\d+)）|：(?:绑定|规则) \d+ 和 (\d+))");
         if(!match.Success)return false;
         bool external=match.Groups[2].Success;
         if(!int.TryParse(match.Groups[external?2:3].Value,out var number)||number<1||number>all.Count)return false;
@@ -523,7 +524,7 @@ sealed partial class SettingsWindow
         selected=number-1;
         focusedConflict=(rule,index,key,external);
         shortcutRule=rule;
-        deviceExpanded[rule.host]=true;
+        device=rule.host;targetChosen=true;draftHost="";editingAddress=false;
         Go(Desk);
         return true;
     }
@@ -853,7 +854,7 @@ sealed partial class SettingsWindow
             }
             if(edge)anchor.Text=$"四周边框 · {r.size/4} px";
             string target=!SpecialScreens.Contains(r.screen)&&!screens.Contains(r.screen)?"未检测到指定显示器，暂用主屏。":"";
-            string status=r.mode=="off"?"仅预览，保存后不显示。":!r.enabled?"规则已停用，仍可预览。":"预览不会切换静音。";
+            string status=r.mode=="off"?"仅预览，保存后不显示。":!r.enabled?"控制已停用，仍可预览。":"预览不会切换静音。";
             hint.Text=target+status+(r.style switch{
                 "list"=>"合并列表需保持屏幕、位置、偏移、字号、圆角、不透明度、动画和交互设置一致。",
                 "edge"=>"边框自动穿透鼠标，无法拖动。",_=>""

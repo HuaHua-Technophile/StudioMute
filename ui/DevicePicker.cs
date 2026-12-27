@@ -304,7 +304,7 @@ sealed partial class SettingsWindow
                     draftHost="";
                     device=first?LocalKey:ActiveRule.host;
                     projects.Remove(host);deviceInfo.Remove(host);Render();
-                    result.Text="已从已保存的电脑中移除。SSH 配置和现有规则仍然保留。";
+                    result.Text="已从已保存的电脑中移除。SSH 配置和现有绑定仍然保留。";
                 });
             }
             more.Flyout=menu;

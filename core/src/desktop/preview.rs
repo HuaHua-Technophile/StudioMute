@@ -37,7 +37,7 @@ impl Request {
         let rules = match operation.as_str() {
             "preview-stop" | "preview-state" => vec![],
             "preview" | "preview-update" => {
-                let c = config_packet(fields.remove("rule").ok_or("缺少预览规则")?, true)?;
+                let c = config_packet(fields.remove("rule").ok_or("缺少预览绑定")?, true)?;
                 c.validate()?;
                 c.bindings()
             }

@@ -127,7 +127,7 @@ internal static class FeedbackReport
             [_, "timeout"] => "命令超时",
             ["probe" or "discover" or "hosts", "failed", ..] => "设备探测失败",
             ["tracks", "failed", ..] => "音轨读取失败",
-            ["save", "failed", ..] => "规则保存失败",
+            ["save", "failed", ..] => "绑定保存失败",
             ["ensure", "failed", ..] => "后台连接失败",
             [_, "failed", ..] => "命令失败",
             [_, "ok", ..] => "命令成功",

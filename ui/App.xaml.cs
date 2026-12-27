@@ -148,9 +148,9 @@ sealed partial class SettingsWindow : Window
         catch(DirectoryNotFoundException){return null;}
     }
     static Rule[] ParseRules(string text){
-        var root=JsonSerializer.Deserialize<Rule>(text,fileJson)??throw new FormatException("规则为空。");
+        var root=JsonSerializer.Deserialize<Rule>(text,fileJson)??throw new FormatException("绑定为空。");
         if(root.rules==null||root.rules.Length>=32||root.rules.Any(r=>r?.rules?.Length!=0))
-            throw new FormatException("规则数超限或配置中出现空值或嵌套规则。");
+            throw new FormatException("通道绑定数量超限或配置格式无效。");
         var rows=root.rules.Prepend(root).ToArray();
         root.rules=[];
         var ids=new HashSet<string>(StringComparer.Ordinal);
@@ -162,7 +162,7 @@ sealed partial class SettingsWindow : Window
                !Positions.Contains(r.position)||!Styles.Contains(r.style)||!Modes.Contains(r.mode)||
                r.group is not ("all" or "exclusive")||r.group=="exclusive"&&r.tracks.Length==0||
                (r.trackId.Length==0)!=(r.song.Length==0)||r.trackId.Length>0&&r.tracks.Length>0)
-                throw new FormatException("规则字段、通道或标识无效。");
+                throw new FormatException("绑定字段、通道或标识无效。");
             ValidateVisuals(r);
             r.host=Canonical(r.host);
         }
@@ -213,7 +213,7 @@ sealed partial class SettingsWindow : Window
         AutomationProperties.SetLiveSetting(result,Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
         save=Btn("保存更改",PrimaryAction,true);
         revert=Btn("撤销更改",RevertRules);
-        ToolTipService.SetToolTip(revert,"重新读取已保存的规则，不影响外观和启动设置");
+        ToolTipService.SetToolTip(revert,"重新读取已保存的绑定，不影响外观和启动设置");
         SetDisconnected(false);
         ruleActions=Row(revert,save);
         var statusLine=Split(new ScrollViewer{MaxHeight=74,Content=result,VerticalAlignment=VerticalAlignment.Center},Row(connectionWarning,ruleActions));
@@ -229,11 +229,11 @@ sealed partial class SettingsWindow : Window
         nav.SelectionChanged+=(_,args)=>{
             if(args.SelectedItem is NavigationViewItem {Tag:int index}){
                 if(index is Desk or Overlay)
-                    result.Text=loadError??(dirty?"修改尚未生效。按 Ctrl+S 保存全部规则。":
-                        needsReload?"规则已更改，请重新读取。":
+                    result.Text=loadError??(dirty?"修改尚未生效。按 Ctrl+S 保存全部绑定。":
+                        needsReload?"绑定已更改，请重新读取。":
                         index==Desk?"关闭设置后，后台仍会运行。":
-                        configVersion==null?"浮窗可先预览，绑定并启用规则后生效。":
-                        "切换规则不会改变机架的静音状态。");
+                        configVersion==null?"浮窗可先预览，绑定通道并启用后生效。":
+                        "切换绑定不会改变机架的静音状态。");
                 if(page==Overlay && index!=Overlay)EndPreview();
                 page=index;Render();scroll.ChangeView(null,0,null,true);
             }
@@ -284,7 +284,7 @@ sealed partial class SettingsWindow : Window
                 needsReload=exists;
                 UpdateRuleActions();
                 if(page is Desk or Overlay)
-                    result.Text=needsReload?"其他窗口已保存规则，可直接重新读取。":"尚未保存规则。";
+                    result.Text=needsReload?"其他窗口已保存绑定，可直接重新读取。":"尚未保存绑定。";
             }
         };
         var launch=EnsureListener();
@@ -317,7 +317,7 @@ sealed partial class SettingsWindow : Window
             if(closing)return;
             SetDisconnected(false);
             if(loadError==null && !dirty && page==Desk)
-                result.Text=status=="IDLE"&&configVersion!=null?"后台待命。检查快捷键后可重新应用规则。":
+                result.Text=status=="IDLE"&&configVersion!=null?"后台待命。检查快捷键后可重新应用绑定。":
                     configVersion==null?"输入地址后按 Enter 连接。":"关闭窗口后后台继续运行。完全退出请右键托盘图标。";
         }catch(Exception ex){
             if(!closing){SetDisconnected(true);result.Text="后台启动失败。"+ex.Message;}
@@ -356,7 +356,7 @@ sealed partial class SettingsWindow : Window
             personal=new();
         }
         personal.hosts=(personal.hosts??[]).Where(s=>!string.IsNullOrWhiteSpace(s)).Select(Canonical).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        result.Text=loadError??preferenceError??"选择规则后可编辑音轨、快捷键与浮窗。";
+        result.Text=loadError??preferenceError??"选择已绑定的通道，可修改快捷键和浮窗。";
         device=ActiveRule.host;targetChosen=SingleBoundHost();
     }
 
@@ -400,7 +400,7 @@ sealed partial class SettingsWindow : Window
             epoch++;states=[];dirty=true;
             UpdateRuleActions();
         }
-        result.Text=loadError??"修改尚未生效。按 Ctrl+S 保存全部规则。";RefreshBadges();
+        result.Text=loadError??"修改尚未生效。按 Ctrl+S 保存全部绑定。";RefreshBadges();
     }
     // Compare the in-memory edit with the version actually opened, not a
     // newer file written by another window. Never commit or enable on undo.
@@ -440,12 +440,12 @@ sealed partial class SettingsWindow : Window
         UpdateRuleActions();
         if(page==About)result.Text="关闭设置后，后台仍会运行。要完全退出，请右键单击托盘图标。";
         if(page==Appearance && !appearancePending)result.Text=preferenceError??AppearanceHint;
-        else if(page!=Appearance && result.Text==AppearanceHint)result.Text=loadError??"选择规则后可编辑音轨、快捷键与浮窗。";
+        else if(page!=Appearance && result.Text==AppearanceHint)result.Text=loadError??"选择已绑定的通道，可修改快捷键和浮窗。";
         if(loadError!=null&&page is Desk or Overlay){
             // Never expose the fallback Rule as an editable target. Keep
             // diagnostics and the option to turn off login startup accessible.
-            area.Children.Add(Card("未加载规则","\uE7BA",
-                Text(loadError),Note("请先备份并修复配置文件，再点击「重新读取规则」。"),
+            area.Children.Add(Card("未加载绑定","\uE7BA",
+                Text(loadError),Note("请先备份并修复配置文件，再点击「重新读取绑定」。"),
                 Btn("查看反馈与日志",()=>Go(Logs))));
             if(page==Desk)AddStartupCard();
             return;
@@ -526,12 +526,12 @@ sealed partial class SettingsWindow : Window
         if(startupApply!=null)startupApply.IsEnabled=!startupBusy&&!needsRules&&(changed||startupWarning.Length>0);
         startupHint.Text=startupBusy?"正在处理…":
             startupWarning.Length>0&&(!changed||appliedMode<0)?startupWarning:
-            needsRules?"使用快捷键与浮窗前，请先保存规则。":
+            needsRules?"使用快捷键与浮窗前，请先绑定通道并保存。":
             mode==3?"服务模式需要管理员权限。":
             mode>0&&startupRole.SelectedIndex==1?"仅检查端口，不加载快捷键。":
             changed&&mode==0?"应用后取消自启，当前会话不受影响。":
             changed?"应用后于下次登录生效。":
-            mode==0&&configVersion==null?"默认关闭。使用快捷键与浮窗前，请先保存规则。":"";
+            mode==0&&configVersion==null?"默认关闭。使用快捷键与浮窗前，请先绑定通道并保存。":"";
         startupHint.Visibility=startupHint.Text.Length==0?Visibility.Collapsed:Visibility.Visible;
     }
     async Task StartupSettings(bool apply){
@@ -546,7 +546,7 @@ sealed partial class SettingsWindow : Window
             if(apply){
                 if(mode<0||mode>=StartupIds.Length)throw new InvalidOperationException("请选择启动方式。");
                 if(mode!=0&&role=="serve"){
-                    if(loadError!=null||dirty||!File.Exists(Config))throw new InvalidOperationException("请先保存有效规则再设置启动后台。");
+                    if(loadError!=null||dirty||!File.Exists(Config))throw new InvalidOperationException("请先绑定通道并保存，再设置后台自启。");
                     SyncPositions();
                 }
 
@@ -670,38 +670,39 @@ sealed partial class SettingsWindow : Window
     }
     static string TruncateLabel(string value,int count)=>
         string.Concat(value.EnumerateRunes().Take(count).Select(rune=>rune.ToString()));
-    void AddRule(bool clone=false){
-        if(all.Count>=32){result.Text="最多可创建 32 条控制规则。";return;}
-        var r=clone?ActiveRule.Copy():new Rule{host=ActiveRule.host,enabled=false};
+    void CopyBinding(){
+        if(all.Count>=32){result.Text="最多可添加 32 个通道绑定。";return;}
+        var r=ActiveRule.Copy();
+        r.enabled=false;
         r.id=Guid.NewGuid().ToString("D");
-        r.label=clone?TruncateLabel(ActiveRule.label,61)+" 副本":"规则 "+(all.Count+1);
+        r.label=TruncateLabel(ActiveRule.label,61)+" 副本";
         r.toggleKey=r.muteKey=r.liveKey=r.holdMuteKey=r.holdLiveKey="";
-        if(clone&&confirmedTargets.Contains(ActiveRule))confirmedTargets.Add(r);
+        if(confirmedTargets.Contains(ActiveRule))confirmedTargets.Add(r);
         all.Add(r);selected=all.Count-1;Mark();GoBinding();
     }
     async void RemoveRule(){
         if(all.Count<=1)return;
         var target=ActiveRule;
         try{
-            var answer=await new ContentDialog{XamlRoot=nav.XamlRoot,Title="移除规则",Content="将从编辑列表移除「"+target.label+"」。保存后生效。",CloseButtonText="取消",PrimaryButtonText="移除",DefaultButton=ContentDialogButton.Close}.ShowAsync();
+            var answer=await new ContentDialog{XamlRoot=nav.XamlRoot,Title="移除通道绑定",Content="保存后将停止控制「"+target.label+"」，不会删除 Studio One 中的通道。",CloseButtonText="取消",PrimaryButtonText="移除",DefaultButton=ContentDialogButton.Close}.ShowAsync();
             if(closing||answer!=ContentDialogResult.Primary||all.Count<=1||!all.Remove(target))return;
             selected=Math.Max(0,selected-1);refreshers.Clear();Mark();Render();
         }catch(Exception ex){if(!closing)result.Text="移除未完成。"+ex.Message;}
     }
     Grid RuleSelector(){
-        var chooser=Choice(null!,all.Select((r,i)=>IsStarter?"第一条规则 · 待绑定":
+        var chooser=Choice(null!,all.Select((r,i)=>IsStarter?"尚未绑定通道":
             $"{i+1:00}   {r.label}   ·   {HostName(r.host)}   ·   {Channels(r)}").ToArray(),selected,i=>{if(i!=selected){selected=i;Render();}});
-        AutomationProperties.SetName(chooser,"当前规则");
+        AutomationProperties.SetName(chooser,"当前绑定");
         ToolTipService.SetToolTip(chooser,IsStarter?"尚未选择设备和通道":$"{ActiveRule.label} · {HostName(ActiveRule.host)} · {Channels(ActiveRule)}");
         if(IsStarter)return Split(chooser,Btn("选择通道",()=>{Go(Desk);FocusSetup();}));
         chooser.VerticalAlignment=VerticalAlignment.Center;
         var remove=Btn("移除",RemoveRule);remove.IsEnabled=all.Count>1;
-        return Split(chooser,Row(Btn("编辑绑定",GoBinding),Btn("+ 新增",()=>AddRule()),Btn("复制",()=>AddRule(true)),remove));
+        return Split(chooser,Row(Btn("编辑绑定",GoBinding),Btn("新增绑定",()=>{Go(Desk);FocusSetup();}),Btn("复制",CopyBinding),remove));
     }
     static bool ColorValid(string? s)=>s is {Length:7} && s[0]=='#'&&s.AsSpan(1).IndexOfAnyExcept("0123456789abcdefABCDEF".AsSpan())<0;
     static void ValidateVisuals(Rule r){
         if(string.IsNullOrWhiteSpace(r.label)||r.label.Contains('\0')||!ColorValid(r.color)||!ColorValid(r.warnColor)||!ColorValid(r.liveColor))
-            throw new FormatException("请填写规则名称，并为三种状态使用 #RRGGBB 颜色。");
+            throw new FormatException("请填写显示名称，并为三种状态使用 #RRGGBB 颜色。");
         if(r.size is <12 or >64||r.opacity is <20 or >100||r.x is <0 or >8192||r.y is <0 or >8192||r.radius is <0 or >128||r.duration is <300 or >60000)
             throw new FormatException("浮窗参数超出允许范围。");
     }
@@ -715,11 +716,11 @@ sealed partial class SettingsWindow : Window
         for(int i=0;i<all.Count;i++){
             var r=all[i];
             if(r.trackId.Length>0&&string.IsNullOrWhiteSpace(r.label))r.label=DefaultRuleName(r);
-            var prefix=$"规则 {i+1}「{TruncateLabel(r.label,20)}」";
+            var prefix=$"绑定 {i+1}「{TruncateLabel(r.label,20)}」";
             try{ValidateVisuals(r);}
             catch(FormatException ex){
                 if(string.IsNullOrWhiteSpace(r.label)||r.label.Contains('\0'))
-                    throw new RuleIssue(i,Desk,$"请填写第 {i+1} 条规则的名称。");
+                    throw new RuleIssue(i,Desk,$"请为第 {i+1} 个绑定填写显示名称。");
                 throw new RuleIssue(i,Overlay,prefix+
                     (!ColorValid(r.color)||!ColorValid(r.warnColor)||!ColorValid(r.liveColor)
                         ?"请用 #RRGGBB 格式填写浮窗颜色。":ex.Message));
@@ -757,11 +758,11 @@ sealed partial class SettingsWindow : Window
         return PrimaryStep.None;
     }
     (string title,string hint) PrimaryLabel()=>NextStep() switch{
-        PrimaryStep.Save=>("保存更改","保存全部规则和发现开关 (Ctrl+S)"),
-        PrimaryStep.Reload=>("重新读取规则","加载磁盘中的最新规则，不会发送控制指令"),
-        PrimaryStep.Return=>("返回控制面板","定位到当前规则"),
+        PrimaryStep.Save=>("保存更改","保存全部绑定和发现开关 (Ctrl+S)"),
+        PrimaryStep.Reload=>("重新读取绑定","加载磁盘中的最新绑定，不会发送控制指令"),
+        PrimaryStep.Return=>("返回控制面板","定位到当前绑定"),
         PrimaryStep.None=>("",""),
-        _=>("重新应用","重新注册已保存的快捷键，不更改规则的启用状态")
+        _=>("重新应用","重新注册已保存的快捷键，不更改绑定的启用状态")
     };
     void PrimaryAction(){
         if(closing||busy||confirming)return;
@@ -769,7 +770,7 @@ sealed partial class SettingsWindow : Window
             case PrimaryStep.Reload: _=ReloadRules(false);break;
             case PrimaryStep.Return:
                 device=ActiveRule.host;targetChosen=SingleBoundHost();
-                deviceExpanded[device]=true;
+                targetChosen=true;editingAddress=false;draftHost="";
                 editingRule=null;focusCard=ActiveRule;
                 Go(Desk);
                 break;
@@ -798,10 +799,10 @@ sealed partial class SettingsWindow : Window
             }
             var dialog=new ContentDialog{
                 XamlRoot=nav.XamlRoot,
-                Title=draft?"反馈草稿尚未发送或保存":"规则尚未保存",
+                Title=draft?"反馈草稿尚未发送或保存":"通道绑定尚未保存",
                 Content=draft
-                    ? "关闭会丢失本机草稿。"+(dirty?"未保存的规则修改也会丢失。":"")
-                    : "关闭后，后台会继续使用上次保存的规则。",
+                    ? "关闭会丢失本机草稿。"+(dirty?"未保存的绑定更改也会丢失。":"")
+                    : "关闭后，后台会继续使用上次保存的绑定。",
                 PrimaryButtonText=draft?"查看草稿":"保存并关闭",
                 SecondaryButtonText="放弃并关闭",CloseButtonText="继续编辑",
                 DefaultButton=ContentDialogButton.Close
@@ -824,8 +825,8 @@ sealed partial class SettingsWindow : Window
         confirming=true;
         try{
             var answer=await new ContentDialog{
-                XamlRoot=nav.XamlRoot,Title="撤销全部规则修改",
-                Content="重新读取已保存的规则和局域网发现开关。外观、已添加的设备和启动设置会保留。",
+                XamlRoot=nav.XamlRoot,Title="撤销所有绑定更改",
+                Content="重新读取已保存的绑定和局域网发现开关。外观、已添加的设备和启动设置会保留。",
                 PrimaryButtonText="撤销更改",CloseButtonText="继续编辑",DefaultButton=ContentDialogButton.Close
             }.ShowAsync();
             if(closing||answer!=ContentDialogResult.Primary)return;
@@ -850,11 +851,11 @@ sealed partial class SettingsWindow : Window
             Render();
             if(current!=null)await RefreshStates();else SetDisconnected(false);
             if(!closing&&!dirty){
-                result.Text=discard?"已撤销未保存的规则修改。":"已读取最新规则。";
+                result.Text=discard?"已撤销未保存的绑定更改。":"已读取最新绑定。";
                 if(current!=null&&states.Length!=all.Count)
                     result.Text+=" 后台尚未同步，请回到控制面板核对后重新应用。";
             }
-        }catch(Exception ex){if(!closing)result.Text="无法重新读取规则。"+ex.Message;}
+        }catch(Exception ex){if(!closing)result.Text="无法重新读取绑定。"+ex.Message;}
     }
     bool Begin(bool showResult=true){
         if(busy||closing)return false;
@@ -920,7 +921,7 @@ sealed partial class SettingsWindow : Window
             needsReload=checkingConfig;
             if(needsReload){
                 if(page is Desk or Overlay)
-                    result.Text="规则已更改或暂时无法读取。请点击「重新读取规则」。";
+                    result.Text="绑定已更改或暂时无法读取。请点击「重新读取绑定」。";
             }else if(explicitRequest&&page==Desk)result.Text="后台状态读取失败。"+ex.Message;
         }}
         finally{
@@ -945,12 +946,12 @@ sealed partial class SettingsWindow : Window
             }
             if(cmd is "mute" or "live" or "toggle"){
                 if(loadError!=null||dirty||configVersion==null||!File.Exists(Config))throw new Exception("请先保存并启用，再控制通道。");
-                if(!r.enabled)throw new Exception("此规则已停用。");
+                if(!r.enabled)throw new Exception("该通道的控制已停用。");
                 SyncPositions();
                 var before=await stateReader.ReadAsync(ResolveStates,true);
                 if(closing)return;
                 if(before==null||before.Length!=all.Count||before[all.IndexOf(r)]=="DISABLED")
-                    throw new InvalidOperationException("后台规则与界面不一致，请重新保存并启用。");
+                    throw new InvalidOperationException("后台绑定与界面不一致，请重新保存并启用。");
                 SyncPositions();
             }
             if(cmd=="provision"){
@@ -1014,7 +1015,7 @@ sealed partial class SettingsWindow : Window
                 payload.rules=[];
                 if(!rows.Zip(requested).All(pair=>JsonSerializer.Serialize(pair.First)==JsonSerializer.Serialize(pair.Second))
                     || rows.Length!=requested.Length)
-                    throw new IOException("保存后规则已改变，请重新打开设置。");
+                    throw new IOException("保存后绑定已改变，请重新打开设置。");
                 for(int i=0;i<rows.Length;i++)all[i].id=rows[i].id;
                 configVersion=saved;firstDraft=null;needsReload=false;ClearRuleGuidance();
                 editingRule=null;projects.Clear();
@@ -1026,7 +1027,7 @@ sealed partial class SettingsWindow : Window
                 "MIXED"=>$"{r.label}  ·  部分通道已静音。",
                 "READY"=>"端口已就绪，尚未确认通道状态。",
                 "UNKNOWN"=>"未收到状态反馈，请核对机架。",
-                _=>cmd=="save"?(all.Any(x=>x.enabled)?$"已保存，{all.Count(x=>x.enabled)} 条规则启用。":"已保存，当前未启用控制规则。"):response};
+                _=>cmd=="save"?(all.Any(x=>x.enabled)?$"已保存，{all.Count(x=>x.enabled)} 个通道绑定已启用。":"已保存，尚未启用通道控制。"):response};
         }catch(Exception ex){
             if(closing)return;
             if(cmd is "mute" or "live" or "toggle" or "save")DropStates();

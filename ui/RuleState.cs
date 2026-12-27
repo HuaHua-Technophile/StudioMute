@@ -90,7 +90,7 @@ sealed class Rule
     // removed draft rules must not receive a different rule's drag location.
     internal static void MergePositions(Rule[] before, Rule[] after, IReadOnlyList<Rule> editor)
     {
-        const string changed="规则已在其他窗口更改，请重新打开设置。";
+        const string changed="通道绑定已在其他窗口更改，请重新打开设置。";
         if(before.Length!=after.Length)throw new IOException(changed);
         var updates=new List<(Rule target,Rule incoming)>();
         for(int i=0;i<after.Length;i++){

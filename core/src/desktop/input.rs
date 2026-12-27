@@ -207,7 +207,7 @@ impl Keys {
                 };
                 if let Some(prev) = keys.0.iter().find(|k| k.conflict(&next)) {
                     return Err(format!(
-                        "快捷键冲突 {spec}：规则 {} 和 {}",
+                        "快捷键冲突 {spec}：绑定 {} 和 {}",
                         prev.rule + 1,
                         rule + 1
                     ));
@@ -235,7 +235,7 @@ impl Keys {
                     "holdMute" => &c.hold_mute_key,
                     _ => &c.hold_live_key,
                 };
-                return Err(format!("快捷键冲突 {spec}（规则 {}）", k.rule + 1));
+                return Err(format!("快捷键冲突 {spec}（绑定 {}）", k.rule + 1));
             }
             k.registered = true;
         }

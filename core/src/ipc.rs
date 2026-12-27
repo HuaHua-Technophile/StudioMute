@@ -495,11 +495,11 @@ fn serve_one(f: &mut File, c: Option<&Config>, previews: &desktop::preview::Send
         return if op == "states" {
             Ok("[]".into())
         } else {
-            Err("请先保存并启用规则".into())
+            Err("请先保存并启用控制".into())
         };
     };
     if !same_bindings(c, &read_config()?) {
-        return Err("磁盘规则已变化，请重新载入并保存".into());
+        return Err("磁盘绑定已变化，请重新载入并保存".into());
     }
     match op {
         "states" => {

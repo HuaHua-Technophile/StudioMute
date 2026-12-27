@@ -4,12 +4,12 @@ namespace StudioMute;
 // fixed categories may cross from diagnostics into a public feedback draft.
 internal sealed record StatusGuidance(string Title, string NextStep)
 {
-    internal static readonly StatusGuidance Listener = new("后台尚未载入规则",
-        "点击「重新应用」载入已保存的规则，再检查状态。");
+    internal static readonly StatusGuidance Listener = new("后台尚未载入绑定",
+        "点击「重新应用」载入已保存的绑定，再检查状态。");
     internal static readonly StatusGuidance Disconnected = new("后台连接未确认",
         "请稍后再检查。若仍未连接，请重新打开设置，确认使用同一个安装目录。");
-    internal static readonly StatusGuidance Changed = new("当前规则与磁盘配置不一致",
-        "请重新读取规则，核对已保存的目标。");
+    internal static readonly StatusGuidance Changed = new("当前绑定与已保存的设置不一致",
+        "请重新读取绑定，核对已保存的目标。");
     internal static readonly StatusGuidance NoHost = new("Studio One 未运行",
         "在机架电脑上打开 Studio One 和目标工程，再检查状态。");
     internal static readonly StatusGuidance Binding = new("当前工程或通道需要核对",
@@ -30,10 +30,10 @@ internal sealed record StatusGuidance(string Title, string NextStep)
         if (message.Contains("Studio One 未运行")) return NoHost;
         if (message.Contains("只运行一个 Studio One"))
             return new("检测到多个 Studio One 实例", "确认使用的工程，保留一个 Studio One 实例后再检查。");
-        if (message.Contains("磁盘规则") || message.Contains("目标已变化")) return Changed;
+        if (message.Contains("磁盘绑定") || message.Contains("磁盘规则") || message.Contains("目标已变化")) return Changed;
         if (message.Contains("后台未") || message.Contains("后台进程") || message.Contains("后台身份") ||
             message.Contains("后台响应") || message.Contains("客户端与后台")) return Disconnected;
-        if (message.Contains("后台规则") || message.Contains("保存并启用规则")) return Listener;
+        if (message.Contains("后台绑定") || message.Contains("后台规则") || message.Contains("保存并启用规则") || message.Contains("保存并启用控制")) return Listener;
         if (remote && (message.Contains("SSH") || message.Contains("连接超时") || message.Contains("机架端响应"))) return Ssh;
         if (message.Contains("MIDI 端口") || message.Contains("StudioMute A/B")) return Port;
         if (message.Contains("机架电脑登录用户的桌面"))

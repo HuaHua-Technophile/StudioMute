@@ -111,7 +111,7 @@ try
     string secret = @"C:\Users\Private\demo.song 192.0.2.1 ssh.example.test F8 private_token";
     var offline=StatusGuidance.FromError("Studio One 未运行，未发送控制指令",false);
     Require(offline==StatusGuidance.NoHost, "DAW offline");
-    Require(StatusGuidance.FromError("未找到相符的后台规则",true)==StatusGuidance.Listener, "resident mismatch");
+    Require(StatusGuidance.FromError("未找到相符的后台绑定",true)==StatusGuidance.Listener, "resident mismatch");
     foreach(var message in new[]{"后台未启动","后台未响应或正在处理请求","后台身份已改变","后台进程已退出或权限不符"})
         Require(StatusGuidance.FromError(message,true)==StatusGuidance.Disconnected, "disconnected resident");
     Require(StatusGuidance.FromError("通道 04 尚无实时反馈，SSH 连接失败",true)==StatusGuidance.Ssh, "do not probe again after transport error");
@@ -157,7 +157,7 @@ try
     foreach (var forbidden in secret.Split(' ').Concat(["991122", "2026-01-01", "1700000000000", "rule=12"]))
         Require(!text.Contains(forbidden), "privacy: " + forbidden);
     foreach (var expected in new[]{"无法切换","1.2.3","安装版","音轨状态未知","收到音轨状态 × 2",
-        "缺少 MIDI 反馈","MIDI 端口未就绪","磨砂渲染异常","背景图片处理异常 × 1","背景合成异常 × 2","规则保存失败","界面未处理异常"})
+        "缺少 MIDI 反馈","MIDI 端口未就绪","磨砂渲染异常","背景图片处理异常 × 1","背景合成异常 × 2","绑定保存失败","界面未处理异常"})
         Require(text.Contains(expected), "missing category: " + expected);
     Require(Compose(false, backend, frontend) == Compose(false, absent, absent), "disabled logs");
     Require(text.Contains("音轨状态未知 → 收到音轨状态 → 收到音轨状态 → 缺少 MIDI 反馈"), "event order");

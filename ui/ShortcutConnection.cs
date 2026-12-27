@@ -37,10 +37,10 @@ sealed partial class SettingsWindow
         var connect=Btn("连接并设置快捷键",()=>{
             selected=all.IndexOf(rule);
             shortcutRule=rule;
-            deviceExpanded[rule.host]=true;
+            device=rule.host;targetChosen=true;draftHost="";editingAddress=false;
             Render();
         });
-        ToolTipService.SetToolTip(connect,"核对机架后，在此规则下设置快捷键。");
+        ToolTipService.SetToolTip(connect,"核对机架后，为该绑定设置快捷键。");
         return connect;
     }
 

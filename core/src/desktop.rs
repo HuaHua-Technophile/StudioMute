@@ -304,7 +304,7 @@ fn tray_action(h: HWND, w: WPARAM, l: LPARAM) {
 fn encode_config(config: &Config) -> Result<Vec<u8>, String> {
     let bytes = serde_json::to_vec_pretty(config).map_err(err)?;
     if bytes.len() as u64 > MAX_FRAME {
-        return Err("保存后的配置过大，请精简规则".into());
+        return Err("保存后的配置过大，请精简绑定".into());
     }
     Ok(bytes)
 }
@@ -374,7 +374,7 @@ fn check_revision(previous: Option<&[u8]>, expected: Option<&str>) -> Result<(),
         Some(bytes) => sha256(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes))? == expected,
     };
     if !matches {
-        return Err("规则已在其他窗口更改，未覆盖。请撤销更改或重新打开设置后再编辑。".into());
+        return Err("通道绑定已在其他窗口更改，未覆盖。请撤销更改或重新打开设置后再编辑。".into());
     }
     Ok(())
 }
