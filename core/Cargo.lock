@@ -332,7 +332,7 @@ dependencies = [
 
 [[package]]
 name = "studiomute-core"
-version = "0.9.35"
+version = "0.9.36"
 dependencies = [
  "base64",
  "mdns-sd",

@@ -921,13 +921,8 @@ sealed partial class SettingsWindow
             clear.Width=clear.Height=32;clear.Padding=new Thickness(0);
             AutomationProperties.SetName(more,titleText+"的更多按键");
             AutomationProperties.SetHelpText(more,titleText+"的鼠标侧键与 Tab 选项");
-            var row=new Grid{ColumnSpacing=10};
-            row.ColumnDefinitions.Add(new(){Width=new GridLength(74)});
-            row.ColumnDefinitions.Add(new());
-            row.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
             var actions=Row(more,clear);actions.Spacing=4;
-            Grid.SetColumn(field,1);Grid.SetColumn(actions,2);
-            row.Children.Add(Text(titleText,14,true));row.Children.Add(field);row.Children.Add(actions);
+            var row=ShortcutRow(titleText,field,actions);
             rows.Add(row);
             layout.Children.Add(row);
         }
@@ -951,14 +946,30 @@ sealed partial class SettingsWindow
         layout.SizeChanged+=(_,e)=>ArrangeKeys(e.NewSize.Width);
         list.Children.Add(layout);
         CheckBindings();
+        var apps=Input("生效范围",r.apps,100,v=>{r.apps=v;Mark();CheckBindings();},500);
+        apps.Header=null;
+        apps.PlaceholderText="留空全局生效，或输入 game.exe, obs64.exe";
+        const string help="仅在指定应用位于前台时生效，多个程序名用逗号分隔。留空全局生效。限定后按键仍会传给前台应用。";
+        AutomationProperties.SetName(apps,"生效范围");
+        AutomationProperties.SetHelpText(apps,help);
+        ToolTipService.SetToolTip(apps,help);
+        list.Children.Add(ShortcutRow("生效范围",apps,ApplicationPicker(apps)));
+        list.Spacing=6;
         var editor=Col(list,Note("按住操作依赖实时反馈，断线后请检查通道。单键可能影响打字。"));
-        editor.Spacing=7;list.Spacing=6;
-        var apps=Input("前台应用",r.apps,230,v=>{r.apps=v;Mark();CheckBindings();},500);
-        apps.PlaceholderText="例如 game.exe, obs64.exe";
-        var scope=Col(Split(apps,ApplicationPicker(apps)),
-            Note("留空时全局生效。多个程序名用逗号分隔，限定后按键仍会传给前台应用。"));
-        editor.Children.Add(Foldout("生效范围",scope,r.apps.Length>0,_=>{}));
+        editor.Spacing=7;
         return editor;
+    }
+    static Grid ShortcutRow(string title,FrameworkElement field,FrameworkElement actions){
+        var row=new Grid{ColumnSpacing=10};
+        row.ColumnDefinitions.Add(new(){Width=new GridLength(74)});
+        row.ColumnDefinitions.Add(new());
+        row.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
+        Grid.SetColumn(field,1);
+        Grid.SetColumn(actions,2);
+        row.Children.Add(Text(title,14,true));
+        row.Children.Add(field);
+        row.Children.Add(actions);
+        return row;
     }
     NumberBox Num(string title,int value,int min,int max,Action<int> setter){
         var field=new NumberBox{Header=title,Minimum=min,Maximum=max,Value=Math.Clamp(value,min,max),SpinButtonPlacementMode=NumberBoxSpinButtonPlacementMode.Inline,MinWidth=125,SmallChange=1};

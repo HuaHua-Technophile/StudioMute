@@ -3,7 +3,7 @@
 <a name="studiomute-062"></a>
 <div align="center">
 
-# StudioMute 0.9.35
+# StudioMute 0.9.36
 
 </div>
 
@@ -55,7 +55,7 @@ A channel binding links a computer and one or more mixer channels to optional sh
 
 - To remove a binding, including the last one, select **编辑 → 移除 → 确认移除** and then **保存更改**. Use **撤销更改** before saving to restore the saved list. The Studio One song and mixer channels are untouched.
 
-- **采用建议** fills a shortcut that is unused in your rules. Saving checks Windows registration. If registration fails, Settings takes you to the conflicting field. **选取应用** lists applications with windows in your session.
+- **采用建议** fills a shortcut that is unused in your rules. Saving checks Windows registration. If registration fails, Settings takes you to the conflicting field. Leave **生效范围** empty for global shortcuts or enter comma-separated executable names. **选取应用** lists applications with windows in your session.
 - **状态浮窗** applies to every rule on this computer. Existing configurations use the overlay settings of the first rule. Multiple controls share a list with separate name and status columns. Choose when and where to display the indicator, its style and its size. Use **预览** to check your changes before saving.
 - If another settings window changed the rules, use **重新读取绑定** to reload them. Unsaved edits require explicit discard. Returning all rule values to their original settings removes the save prompt.
 - Use **检查状态** on a saved, enabled rule for a read-only check. The suggested step depends on the host, project and MIDI feedback. **反馈此问题** opens a local draft for review. It preserves existing text and does not send an issue.
