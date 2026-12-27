@@ -86,7 +86,7 @@ internal static class ErrorDelivery
             (false,"ui-memory") => "设置窗口 · 内存不足",
             (false,"ui-null") => "设置窗口 · 空引用异常",
             (false,"ui-state") => "设置窗口 · 操作状态异常",
-            (false,"ui-render") => "精确磨砂多次重试失败",
+            (false,"ui-render") => "旧版桌面模糊失败",
             _ => null
         };
         return code == null ? null : $"{code} · {version.ToString(3)}";

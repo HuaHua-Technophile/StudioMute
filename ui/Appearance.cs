@@ -9,16 +9,15 @@ namespace StudioMute;
 sealed partial class SettingsWindow
 {
     static readonly string[] ThemeKeys=["default","light","dark","oled"];
-    static readonly string[] SceneKeys=["aurora","ice","sunset","solid","image"];
-    const int AppearanceVersion = 3;
+    static readonly string[] MaterialKeys=["acrylic","mica","solid"];
+    static readonly string[] SceneKeys=["solid","aurora","ice","sunset","image"];
+    const int AppearanceVersion = 4;
     const int MaxFrost = 60;
     const double MinDesktopSigma = 14.5;
     const double MaxSigma = 100;
 
-    // Built-in artwork uses a separate XAML filter. Desktop steps are physical pixels.
-
-    static double TargetSigma(int value) => MaxSigma * Math.Clamp(value, 0, MaxFrost) / MaxFrost;
-    static float InAppBlurAmount(int value) => (float)TargetSigma(value);
+    // This radius is only for artwork created inside the app.
+    static float InAppBlurAmount(int value) => (float)(MaxSigma * Math.Clamp(value, 0, MaxFrost) / MaxFrost);
     static int MigrateFrost(int value, int version)
     {
         if (value <= 0) return 0;
@@ -40,10 +39,21 @@ sealed partial class SettingsWindow
         if(!SceneKeys.Contains(personal.background))personal.background="aurora";
         personal.opacity=Math.Clamp(personal.opacity,0,100);
         personal.blur=Math.Clamp(personal.blur,0,MaxFrost);
-        if(personal.appearanceVersion<AppearanceVersion){
+        if(personal.appearanceVersion<3)
             personal.blur=MigrateFrost(personal.blur,personal.appearanceVersion);
+        if(personal.appearanceVersion<AppearanceVersion){
+            // Legacy "solid" meant no artwork, so its opacity adjusted the
+            // desktop-facing tint instead. Keep opaque windows opaque.
+            if(personal.background=="solid"){
+                personal.material=personal.opacity==100?"solid":"acrylic";
+                personal.tintOpacity=personal.opacity;
+                personal.opacity=65;
+            }
             personal.appearanceVersion=AppearanceVersion;
         }
+        if(!MaterialKeys.Contains(personal.material))personal.material="acrylic";
+        personal.tintOpacity=Math.Clamp(personal.tintOpacity,0,100);
+        personal.tintColor=ColorValid(personal.tintColor)?personal.tintColor.ToUpperInvariant():"";
         personal.imagePath??="";
         if(!LocalImage(personal.imagePath)){
             personal.imagePath="";
@@ -68,7 +78,7 @@ sealed partial class SettingsWindow
         if(!appearancePending)return;
         if(StoreUi()){
             appearancePending=false;
-            App.TraceEvent("appearance",$"theme={personal.theme} scene={personal.background} opacity={personal.opacity} blur={personal.blur}");
+            App.TraceEvent("appearance",$"theme={personal.theme} material={personal.material} scene={personal.background} opacity={personal.opacity} blur={personal.blur}");
             if(page==Appearance)result.Text=AppearanceHint;
         }
     }
@@ -96,6 +106,7 @@ sealed partial class SettingsWindow
             if(closing)return;
             personal.imagePath=path;
             personal.background="image";
+            if(personal.opacity==0)personal.opacity=65;
             UpdateAppearance();
             if(page==Appearance)Render();
         }catch(Exception ex){if(!closing)result.Text="无法载入背景。"+ex.Message;}
@@ -138,46 +149,106 @@ sealed partial class SettingsWindow
         brush.GradientStops.Add(new(){Color=Rgb(right),Offset=1});
         return new Border{Background=brush,Height=36,CornerRadius=new CornerRadius(5)};
     }
+    Action<bool,bool,bool>? refreshMaterialOptions;
+    partial void OnMaterialAvailabilityChanged(bool highContrast,bool acrylicSupported,bool micaSupported){
+        if(page==Appearance&&!closing)refreshMaterialOptions?.Invoke(highContrast,acrylicSupported,micaSupported);
+    }
+    Grid TintControls(){
+        var swatch=new Border{Width=22,Height=22,CornerRadius=new CornerRadius(5),BorderThickness=new Thickness(1),
+            BorderBrush=new SolidColorBrush(Windows.UI.Color.FromArgb(125,140,150,163))};
+        var title=Text("背景颜色");
+        var automatic=Btn("自动",()=>{personal.tintColor="";UpdateAppearance();});
+        var custom=new Button{Content="自定义颜色…"};
+        var value=Note("");
+        void Refresh(){
+            var s=personal.tintColor;
+            automatic.IsEnabled=s.Length>0;
+            value.Text=s.Length==0?"跟随主题":s;
+            swatch.Visibility=s.Length==0?Visibility.Collapsed:Visibility.Visible;
+            if(s.Length>0)swatch.Background=new SolidColorBrush(Ink(Convert.ToUInt32(s[1..],16)));
+        }
+        automatic.Click+=(_,_)=>Refresh();
+        custom.Click+=(_,_)=>{
+            var picker=new ColorPicker{IsAlphaEnabled=false,IsAlphaSliderVisible=false,
+                IsAlphaTextInputVisible=false,IsColorChannelTextInputVisible=false,IsHexInputVisible=true};
+            picker.Color=personal.tintColor.Length==0
+                ?Ink(personal.theme=="oled"?0u:custom.ActualTheme==ElementTheme.Dark?0x101621u:0xF5F8FFu)
+                :Ink(Convert.ToUInt32(personal.tintColor[1..],16));
+            var popup=new Flyout();
+            var apply=Btn("应用颜色",()=>{
+                var c=picker.Color;
+                personal.tintColor=$"#{c.R:X2}{c.G:X2}{c.B:X2}";
+                Refresh();UpdateAppearance();popup.Hide();
+            },true);
+            popup.Content=Col(picker,Split(Note("选择颜色或输入色值"),apply));
+            popup.ShowAt(custom);
+        };
+        Refresh();
+        return Split(title,Row(swatch,value,automatic,custom));
+    }
     void AppearancePage(){
         area.Children.Add(GlassStatus);
-        var notice=Note("");
         area.Children.Add(Card("界面主题","\uE790",
             AppearanceOptions(["跟随系统","浅色","深色","OLED 黑"],Array.IndexOf(ThemeKeys,personal.theme),
-                i=>{personal.theme=ThemeKeys[i];UpdateHint();UpdateAppearance();})));
+                i=>{personal.theme=ThemeKeys[i];UpdateAppearance();})));
         var file=Btn("选择图片…",ChooseImage);
         var imageName=Note("");
         var useImage=Btn("使用上次图片",()=>{
             if(LocalImage(personal.imagePath)){
-                personal.background="image";UpdateAppearance();Render();
+                personal.background="image";
+                if(personal.opacity==0)personal.opacity=65;
+                UpdateAppearance();Render();
             }else ChooseImage();
         });
-        var parameters=Col();
-
-        var frost=MakeSlider("磨砂度",personal.blur,MaxFrost,"",v=>{personal.blur=v;UpdateHint();});
-        var transparency=MakeSlider("背景透明度",100-personal.opacity,100,"%",v=>{personal.opacity=100-v;Sync();});
-        parameters.Children.Add(transparency);parameters.Children.Add(frost);
-        void Sync(){
-            bool solid=personal.background=="solid";
-            frost.Children.OfType<Slider>().Single().IsEnabled=!solid||personal.opacity<100;
-            useImage.Visibility=personal.background!="image"&&personal.imagePath.Length>0?Visibility.Visible:Visibility.Collapsed;
-            imageName.Text=personal.background=="image"?"已选图片 · "+Path.GetFileName(personal.imagePath):"支持本地 JPG、PNG 和 BMP，最大 32 MB";
-            UpdateHint();
+        var notice=Note("");
+        var color=TintControls();
+        var tint=MakeSlider("材质透明度",100-personal.tintOpacity,100,"%",v=>personal.tintOpacity=100-v);
+        var blur=MakeSlider("图片模糊度",personal.blur,MaxFrost,"",v=>personal.blur=v);
+        var opacity=MakeSlider("图片不透明度",personal.opacity,100,"%",v=>{
+            personal.opacity=v;
+            OnMaterialAvailabilityChanged(wasHigh,acrylicAvailable,micaAvailable);
+        });
+        var materials=AppearanceOptions(["亚克力","云母","纯色"],Array.IndexOf(MaterialKeys,personal.material),i=>{
+            personal.material=MaterialKeys[i];UpdateAppearance();
+            OnMaterialAvailabilityChanged(wasHigh,acrylicAvailable,micaAvailable);
+        });
+        var scenes=AppearanceOptions(["无","极光","冰川","晚霞"],Array.IndexOf(SceneKeys,personal.background),
+            i=>{
+                personal.background=SceneKeys[i];
+                if(i!=0&&personal.opacity==0){
+                    personal.opacity=65;UpdateAppearance();Render();return;
+                }
+                UpdateAppearance();
+                OnMaterialAvailabilityChanged(wasHigh,acrylicAvailable,micaAvailable);
+            },[Sample(0x444E60,0x444E60),Sample(0x4FDCC3,0x455DC2),Sample(0xD3F6FF,0x7894B9),Sample(0xFFCA85,0xA34C92)]);
+        var materialCard=Card("窗口材质","\uE7B3",materials,notice,color,tint);
+        var pictureCard=Card("背景图片","\uE91B",scenes,Split(imageName,Row(useImage,file)),opacity,blur);
+        area.Children.Add(materialCard);
+        area.Children.Add(pictureCard);
+        static Visibility Show(bool on)=>on?Visibility.Visible:Visibility.Collapsed;
+        void Sync(bool high,bool acrylic,bool mica){
+            bool art=personal.background!="solid";
+            bool covered=art&&personal.opacity==100;
+            bool useAcrylic=personal.material=="acrylic";
+            pictureCard.Visibility=Show(!high);
+            materials.Visibility=Show(!high);
+            tint.Visibility=Show(!high&&!covered&&useAcrylic&&acrylic);
+            color.Visibility=Show(!high&&!covered&&(personal.material=="solid"||useAcrylic&&acrylic));
+            opacity.Visibility=Show(art);
+            blur.Visibility=Show(art&&personal.opacity>0);
+            useImage.Visibility=Show(personal.background!="image"&&personal.imagePath.Length>0);
+            imageName.Text=personal.background=="image"?"已选图片 · "+Path.GetFileName(personal.imagePath):"本地 JPG、PNG 或 BMP，最大 32 MB";
+            notice.Text=high?"高对比度模式使用系统背景色。":
+                covered?"图片已覆盖窗口材质。降低图片不透明度即可显示材质。":
+                personal.material=="solid"?"使用纯色背景。":
+                useAcrylic?(acrylic?"Windows 提供桌面磨砂，透明度只调整色调浓度。":"亚克力暂不可用，已显示纯色背景。"):
+                mica?"云母根据系统主题和桌面壁纸着色。":"云母暂不可用，已显示纯色背景。";
         }
-        void UpdateHint(){
-            bool solid=personal.background=="solid";
-            notice.Text=personal.opacity==100
-                ?solid?"纯色背景完全不透明。提高背景透明度即可调节桌面磨砂。":"磨砂度只影响窗口背景，不采样桌面。"
-                :personal.blur==0?"磨砂已关闭，透出的桌面保持清晰。"
-                :"精确磨砂在本机采样桌面，设置窗口可能在录屏或共享时隐藏。";
-            if(personal.opacity==0&&!solid)notice.Text+=" 降低透明度可显示所选背景。";
-        }
-        var scenes=AppearanceOptions(["极光","冰川","晚霞","纯色"],Array.IndexOf(SceneKeys,personal.background),
-            i=>{personal.background=SceneKeys[i];UpdateAppearance();Sync();},
-            [Sample(0x4FDCC3,0x455DC2),Sample(0xD3F6FF,0x7894B9),Sample(0xFFCA85,0xA34C92),Sample(0x444E60,0x444E60)]);
-        area.Children.Add(Card("窗口背景","\uE91B",scenes,Split(imageName,Row(useImage,file))));
-        area.Children.Add(Card("透明与磨砂","\uE7B3",parameters,notice));
-
-        Sync();
+        refreshMaterialOptions=Sync;
+        materialCard.Unloaded+=(_,_)=>{
+            if(refreshMaterialOptions==Sync)refreshMaterialOptions=null;
+        };
+        Sync(wasHigh,acrylicAvailable,micaAvailable);
     }
     const string AppearanceHint="外观自动保存，不会启动后台或改变音轨。";
     Grid MakeSlider(string name,int value,int max,string suffix,Action<int> set){

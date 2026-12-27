@@ -61,6 +61,9 @@ sealed class UiSettings
 {
     public string[] hosts {get;set;}=[];
     public string theme {get;set;}="default";
+    public string material {get;set;}="acrylic";
+    public int tintOpacity {get;set;}=55;
+    public string tintColor {get;set;}="";
     public string background {get;set;}="aurora";
     public string imagePath {get;set;}="";
     public int opacity {get;set;}=65;
@@ -186,6 +189,7 @@ sealed partial class SettingsWindow : Window
         AppWindow.Resize(new((int)Math.Min(1120*scale,bounds.Width),(int)Math.Min(836*scale,bounds.Height)));
         ReadSettings();
         NormalizeAppearance();
+        InitPreview();
         nav.PaneHeader=Row(new Image{Width=27,Height=27,Source=new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(new Uri(Path.Combine(AppContext.BaseDirectory,"StudioMute.png")))},Text("StudioMute",18,true));
         foreach(var (title,glyph,_) in Pages)nav.MenuItems.Add(new NavigationViewItem{Content=title,Icon=Icon(glyph),Tag=nav.MenuItems.Count});
         startupMode.SelectionChanged+=(_,_)=>StartupHint();
@@ -222,6 +226,7 @@ sealed partial class SettingsWindow : Window
                         index==Desk?"关闭设置后，后台仍会运行。":
                         configVersion==null?"设置可先预填，确认绑定并启用规则后才会控制声音。":
                         "切换规则不会改变机架的静音状态。");
+                if(page==Overlay && index!=Overlay)EndPreview();
                 page=index;Render();scroll.ChangeView(null,0,null,true);
             }
         };
@@ -285,7 +290,7 @@ sealed partial class SettingsWindow : Window
             UpdatePolling();
             SubmitPendingErrors();
         };
-        Closed+=(_,_)=>{closing=true;reportLifetime.Cancel();appearanceTimer.Stop();poll.Stop();recheckEdits.Stop();stateReader.Dispose();};
+        Closed+=(_,_)=>{closing=true;EndPreview();reportLifetime.Cancel();appearanceTimer.Stop();poll.Stop();recheckEdits.Stop();stateReader.Dispose();};
     }
     void UpdatePolling(){
         bool active=pollReady&&!closing&&Visible&&configVersion!=null&&!dirty&&loadError==null;
@@ -377,6 +382,7 @@ sealed partial class SettingsWindow : Window
     }
     void Mark(){
         if(closing||loadError!=null)return;
+        QueuePreviewUpdate();
         ClearRuleGuidance();
         recheckEdits.Stop();
         recheckEdits.Start();
@@ -417,6 +423,7 @@ sealed partial class SettingsWindow : Window
     void Go(int index){if(index==page)Render();else nav.SelectedItem=nav.MenuItems[index];}
     void Render(){
         if(closing)return;
+        if(previewRule!=null&&(page!=Overlay||previewRule!=ActiveRule))EndPreview();
         area.Children.Clear();refreshers.Clear();
         UpdateRuleActions();
         if(page==About)result.Text="关闭设置后，后台仍会运行。要完全退出，请右键单击托盘图标。";
@@ -909,8 +916,7 @@ sealed partial class SettingsWindow : Window
             while(collecting&&!closing)await Task.Delay(25);
             if(closing)return;
             var r=source??ActiveRule;
-            if(cmd is "save" or "preview")SyncPositions();
-            if(cmd=="preview")ValidateVisuals(r);
+            if(cmd=="save"){EndPreview();SyncPositions();}
             if(cmd is "mute" or "live" or "toggle"){
                 if(loadError!=null||dirty||configVersion==null||!File.Exists(Config))throw new Exception("请先保存并启用，再控制通道。");
                 if(!r.enabled)throw new Exception("此规则已停用。");
@@ -932,7 +938,7 @@ sealed partial class SettingsWindow : Window
                     _=>"请检查 MIDI 服务、同名端口和管理员权限。详情见 %TEMP%\\StudioMute-core.log。"};
                 return;
             }
-            var payload=cmd=="save"?Root():cmd=="preview"?Preview(r):r;
+            var payload=cmd=="save"?Root():r;
             var reply=await Call(cmd,payload,configVersion);
             if(closing)return;
             if(cmd=="tracks"){

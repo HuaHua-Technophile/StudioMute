@@ -3,7 +3,7 @@
 <a name="studiomute-062"></a>
 <div align="center">
 
-# StudioMute 0.8.8
+# StudioMute 0.9.0
 
 </div>
 
@@ -53,27 +53,21 @@ Choose **发送给作者** to send the preview directly to the author's private 
 
 **自动上报脱敏错误** is on by default. Disable it on **反馈与日志** to stop automatic reports and clear pending markers. The setting is shared by the current user's installed app and core. Portable copies use their own data folder. Changing it does not retract previously sent reports.
 
-An unhandled Settings error, persistent desktop frost failure, a panic escaping the resident core or a fatal resident render-loop failure may leave a local version and category marker. The next Settings launch checks the markers and can send a combined summary to the same endpoint. It includes only predefined categories, version numbers, Windows build and installation type. The server sees the connection's network address. No exception text, feedback draft, raw logs, hostnames, file paths, screenshots or audio are included in automatic reports. Each component has one pending slot. Settings discards markers older than seven days on the next check and limits attempts to one per hour. A hard kill, power loss or crash before initialization may not leave a marker.
+An unhandled Settings error, a panic escaping the resident core or a fatal resident render-loop failure may leave a local version and category marker. The next Settings launch checks the markers and can send a combined summary to the same endpoint. It includes only predefined categories, version numbers, Windows build and installation type. The server sees the connection's network address. No exception text, feedback draft, raw logs, hostnames, file paths, screenshots or audio are included in automatic reports. Each component has one pending slot. Settings discards markers older than seven days on the next check and limits attempts to one per hour. A hard kill, power loss or crash before initialization may not leave a marker.
 
 <a name="appearance"></a>
 
 ## 🎨 Appearance
 
-Open **外观设置** to change the settings window and tray theme. Choose system, light, dark or OLED black. The tray reads the saved theme each time it opens. High contrast and assistive settings can use the Windows menu. For deep black select **OLED 黑**, **纯色** and 0% background transparency.
+Open **外观设置** and choose **亚克力** (Acrylic), **云母** (Mica), or **纯色** (solid). Windows composites the material. Acrylic tint opacity is adjustable. Mica uses the system backdrop. Solid is the fallback when transparency or native effects are unavailable. For a black window use OLED black, solid material and no artwork.
 
-Select a built-in scene or use a local JPEG, PNG or BMP (up to 32 MiB, 48 megapixels and 16,384 pixels per side). StudioMute stores a local file path in preferences.json. Keep the original file available. A missing image falls back to the built-in background.
+Use a built-in scene or a local JPEG, PNG or BMP (up to 32 MiB, 48 megapixels and 16,384 pixels per side). Picture opacity and blur affect artwork only. Windows controls desktop blur. Settings neither duplicates the desktop nor excludes its own window from screen capture. Switch to solid if you want an opaque background in a remote session. Appearance saves independently of rule edits.
 
-Transparency changes the window background; at 100% transparency the desktop shows through between the controls. Frost softens the in-app artwork and the desktop visible through the window on supported systems. The **磨砂度** slider targets a linear increase in blur width from 0 to 60.  Older settings are converted to the nearest equivalent strength. With **纯色** at 100% transparency, set **磨砂度** to 0 for an unfiltered desktop or raise it for frosted glass without artwork. Windows accessibility, transparency settings and graphics capabilities may limit these effects. Choose a solid background before sharing a screen if the underlying desktop is private.
+### Overlay preview
 
-Appearance saves automatically, independently of rule edits. Use **状态浮窗** to customize the separate on-screen mute indicator.
+In **状态浮窗**, click **预览浮窗** to display one temporary preview. Edits update the preview and restart its five-second timeout. Click **停止预览** or leave the page to end it. Previewing does not send MIDI or save the draft. The overlay's optional capture exclusion is independent of the settings window.
 
-### Precise desktop frost
-
-Desktop frost uses the GPU automatically. At nonzero frost with a visible desktop it uses DXGI Desktop Duplication on the selected display adapter, a dedicated D3D11 device and a separable HLSL filter. On the desktop path one step corresponds to one physical pixel of Gaussian standard deviation. The app uses a single frame for both passes. Large radii use prefiltered downsampling. Select **纯色**, 100% transparency and compare levels 1–10 over text.
-
-The settings window is excluded from capture to avoid visual feedback, which can hide it in screen sharing or remote sessions. Frames stay on the local GPU, with no recording. If capture fails after three retries, move frost to zero and back to retry. The capture filter targets SDR. Set frost to zero before sharing Settings. Settings keeps blurring at screen edges. When the window spans unrotated displays on the same GPU, each visible region samples its own display. An unavailable adjacent display uses the nearest blurred edge. While waiting for the first frame, Settings shows a theme-colored background. Moving the window updates the sampled region from the GPU cache and periodically refreshes live content. Minimizing, closing Settings or moving the slider to zero releases capture. The tray controller runs independently.
-
-The separate regression harness in tests/FrostLab shares the production capture and shader sources. Build lab.csproj on Windows x64 and run `verify.ps1 -Exe <path-to-lab.exe>` in PowerShell 7 on a dual-monitor system. Repeat with -HighRange. Only the test harness reads a calibration row for comparison with a CPU reference. Numeric results go to %TEMP%/StudioFrostLab.
+Use `pwsh -NoProfile -File tests/OverlayPreview/verify.ps1 -Exe dist/studiomute-core.exe` on an interactive Windows desktop to check replacement, cancellation and expiry with an isolated local profile.
 
 <a name="rules-and-feedback"></a>
 

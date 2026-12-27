@@ -107,6 +107,14 @@ fn same_session(pid: u32) -> bool {
 // An SSH agent needs the interactive Studio One title, but not the keyboard
 // session's rule states or the ability to operate the listener's rules.
 fn allowed_client(exe: &std::path::Path, host: &std::path::Path, op: &str, local: bool) -> bool {
+    if matches!(
+        op,
+        "preview" | "preview-update" | "preview-stop" | "preview-state"
+    ) {
+        return local
+            && exe.parent() == host.parent()
+            && (image_is(exe, "StudioMute.Settings.exe") || image_is(exe, "studiomute-core.exe"));
+    }
     exe.parent() == host.parent()
         && ((image_is(exe, "studiomute-core.exe")
             && (op == "title"
@@ -134,6 +142,18 @@ fn settings_can_only_poll_the_same_install_and_session() {
     use std::path::Path;
     let host = Path::new(r"C:\App\studiomute-core.exe");
     let settings = Path::new(r"C:\App\StudioMute.Settings.exe");
+    for op in ["preview", "preview-update", "preview-stop", "preview-state"] {
+        for source in [settings, host] {
+            assert!(allowed_client(source, host, op, true));
+            assert!(!allowed_client(source, host, op, false));
+        }
+        assert!(!allowed_client(
+            Path::new(r"C:\Other\StudioMute.Settings.exe"),
+            host,
+            op,
+            true
+        ));
+    }
     assert!(allowed_client(settings, host, "states", true));
     assert!(!allowed_client(settings, host, "states", false));
     for op in ["title", "mute", "toggle", "live", "status", "unknown"] {
@@ -210,7 +230,13 @@ fn request(pid: u32, v: Value) -> Answer {
         return Err("后台身份不匹配".into());
     }
     let payload = v.to_string();
-    if payload.len() > FRAME {
+    if payload.len()
+        > if v["op"] == "preview" {
+            MAX_FRAME as usize
+        } else {
+            FRAME
+        }
+    {
         return Err("请求过长".into());
     }
     stream.write_all(payload.as_bytes()).map_err(err)?;
@@ -264,6 +290,24 @@ fn resident_and_server_agree_on_legacy_and_explicit_ids() {
 pub fn call(pid: u32, c: &Config, op: &str) -> Answer {
     request(pid, json!({"op":op,"target":target(c)}))
 }
+pub fn preview(rule: Option<&Config>) -> Answer {
+    let id = match desktop::resident_pid() {
+        Some(id) => id,
+        None if rule.is_none() => return Ok("STOPPED".into()),
+        None => {
+            desktop::ensure_preview_host()?;
+            desktop::resident_pid().ok_or("后台未启动")?
+        }
+    };
+    let token = "00000000000000000000000000000000";
+    let payload = if let Some(rule) = rule {
+        json!({"op":"preview","token":token,"rule":rule})
+    } else {
+        json!({"op":"preview-stop","token":token})
+    };
+    request(id, payload)
+}
+
 pub fn states() -> Result<Value, String> {
     let pid = desktop::resident_pid().ok_or("后台未启动")?;
     serde_json::from_str(&request(pid, json!({"op":"states"}))?).map_err(err)
@@ -406,7 +450,7 @@ fn state_polling_checks_disk_identity_without_cloning_bindings() {
     disk.rules.clear();
     assert!(!same_bindings(&c, &disk));
 }
-fn serve_one(f: &mut File, c: Option<&Config>) -> Answer {
+fn serve_one(f: &mut File, c: Option<&Config>, previews: &desktop::preview::Sender) -> Answer {
     let mut client = 0;
     if unsafe { GetNamedPipeClientProcessId(f.as_raw_handle(), &mut client) } == 0 {
         return Err("缺少客户端进程".into());
@@ -422,7 +466,7 @@ fn serve_one(f: &mut File, c: Option<&Config>) -> Answer {
         return Err("客户端与后台不是同一安装或会话".into());
     }
     let n = readable(f, Duration::from_millis(500))?;
-    if n > FRAME {
+    if n > MAX_FRAME as usize {
         return Err("无效请求".into());
     }
     let mut buf = vec![0; n];
@@ -431,6 +475,18 @@ fn serve_one(f: &mut File, c: Option<&Config>) -> Answer {
     let op = v["op"].as_str().ok_or("无效请求")?;
     if !allowed_client(&image, &host, op, local) {
         return Err("客户端无权在此会话执行该操作".into());
+    }
+    if matches!(
+        op,
+        "preview" | "preview-update" | "preview-stop" | "preview-state"
+    ) {
+        return previews.submit(
+            v,
+            image_is(&image, "StudioMute.Settings.exe").then_some(client),
+        );
+    }
+    if n > FRAME {
+        return Err("无效请求".into());
     }
     if op == "title" {
         return midi::studio().map(|s| s.1);
@@ -463,7 +519,7 @@ fn serve_one(f: &mut File, c: Option<&Config>) -> Answer {
     }
     r
 }
-pub fn listen(c: Option<Config>) -> Result<(), String> {
+pub fn listen(c: Option<Config>, previews: desktop::preview::Sender) -> Result<(), String> {
     let mut file = unsafe {
         let name: Vec<u16> = pipe(std::process::id()).encode_utf16().chain([0]).collect();
         let h = CreateNamedPipeW(
@@ -471,8 +527,8 @@ pub fn listen(c: Option<Config>) -> Result<(), String> {
             PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
             PIPE_REJECT_REMOTE_CLIENTS | PIPE_TYPE_MESSAGE,
             1,
-            16384,
-            16384,
+            FRAME as u32,
+            MAX_FRAME as u32,
             500,
             std::ptr::null(),
         );
@@ -492,7 +548,7 @@ pub fn listen(c: Option<Config>) -> Result<(), String> {
                 if ConnectNamedPipe(h, std::ptr::null_mut()) != 0
                     || GetLastError() == ERROR_PIPE_CONNECTED
                 {
-                    let result = serve_one(&mut file, c.as_ref());
+                    let result = serve_one(&mut file, c.as_ref(), &previews);
                     let reply = serde_json::to_vec(&result).unwrap_or_default();
                     if reply.len() <= FRAME && file.write_all(&reply).is_ok() {
                         let _ = readable(&file, Duration::from_millis(300));

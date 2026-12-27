@@ -9,9 +9,7 @@ use serde_json::{Value, json};
 use std::{
     env,
     io::{self, BufRead},
-    os::windows::process::CommandExt,
     path::PathBuf,
-    process::Command,
 };
 type Answer = Result<String, String>;
 #[derive(Clone, Serialize, Deserialize, Debug)]
@@ -419,10 +417,11 @@ fn run(cmd: &str) -> Result<Value, String> {
         }
         "discover" => return Ok(json!(remote::discover())),
         "states" => return ipc::states(),
+        "preview-stop" => return ipc::preview(None).map(Value::String),
         "screens" => return Ok(json!(desktop::screens())),
         "stop" => return desktop::stop().map(Value::String),
         "ensure" => return desktop::ensure().map(Value::String),
-        "idle" => return desktop::serve(None, false).map(Value::String),
+        "idle" => return desktop::serve(None).map(Value::String),
         "setup" => return midi::setup().map(Value::String),
         "serve" => {
             let c = read_config()?;
@@ -430,32 +429,16 @@ fn run(cmd: &str) -> Result<Value, String> {
             if c.advertise {
                 remote::advertise();
             }
-            return desktop::serve(Some(c), false).map(Value::String);
+            return desktop::serve(Some(c)).map(Value::String);
         }
         _ => {}
     }
     let line = frame(&mut io::stdin().lock())?.ok_or("缺少请求")?;
     let (c, require_resident) = decode_request(cmd, &line)?;
     match cmd {
-        "demo" => return desktop::serve(Some(c), true).map(Value::String),
         "tracks" => return remote::tracks(&c.host),
         "probe" => remote::probe(&c.host),
-        "preview" => {
-            use std::io::Write;
-            // Forward the validated, size-limited frame without inheriting it
-            // in an environment variable or retaining a copy on disk.
-            let mut child = Command::new(env::current_exe().map_err(err)?)
-                .arg("demo")
-                .creation_flags(0x08000000)
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-                .map_err(err)?;
-            let mut input = child.stdin.take().ok_or("预览输入不可用")?;
-            input.write_all(line.as_bytes()).map_err(err)?;
-            Ok("浮窗预览".into())
-        }
+        "preview" => ipc::preview(Some(&c)),
         "save" => {
             c.validate()?;
             desktop::save(&c, env::args().nth(2).as_deref())
@@ -515,13 +498,9 @@ fn main() {
         while let Ok(Some(line)) = frame(&mut input) {
             reply(agent(&line), false)
         }
-    } else if matches!(cmd.as_str(), "serve" | "idle" | "demo") {
+    } else if matches!(cmd.as_str(), "serve" | "idle") {
         diagnostic(&format!("{cmd} start"));
-        let res = if cmd == "demo" {
-            run(&cmd)
-        } else {
-            error_marker::resident(|| run(&cmd))
-        };
+        let res = error_marker::resident(|| run(&cmd));
         diagnostic(&format!(
             "{cmd} {}",
             if res.is_ok() { "exited" } else { "failed" }

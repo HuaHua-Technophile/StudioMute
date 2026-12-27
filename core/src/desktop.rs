@@ -1,8 +1,10 @@
 mod input;
 mod overlay;
+pub(crate) mod preview;
 mod tray_menu;
 use super::*;
 use input::{Binding, Keys};
+use std::process::Command;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -708,8 +710,8 @@ fn active_rules(c: Option<&Config>) -> Vec<Config> {
 }
 const FAST_MS: u32 = 16;
 const MAINTENANCE_MS: u32 = 250;
-fn requires_timer(demo: bool, rules: &[Config]) -> bool {
-    demo || rules.iter().any(|c| c.enabled)
+fn requires_timer(preview: bool, rules: &[Config]) -> bool {
+    preview || rules.iter().any(|c| c.enabled)
 }
 fn delay_ms(until: Instant, now: Instant) -> u32 {
     until
@@ -770,70 +772,74 @@ fn idle_tray_has_no_implicit_mixer_binding() {
     assert!(rules.is_empty());
     assert_eq!(active_rules(Some(&Config::default())).len(), 1);
 }
-pub fn serve(c: Option<Config>, demo: bool) -> Answer {
-    if demo {
-        c.as_ref().ok_or("缺少预览规则")?.validate()?;
+// The preview command may be used on a new installation. It must not
+// start a saved audio profile, even when a config file already exists.
+pub fn ensure_preview_host() -> Answer {
+    let _gate = Claim::take("Save")?;
+    if resident_pid().is_some() {
+        return Ok("RUNNING".into());
     }
-    let instance = if demo {
-        None
-    } else {
-        Some(Claim::take("Resident")?)
-    };
-    if !demo && resident_present() {
+    if resident_present() {
+        return Err("当前后台属于另一安装".into());
+    }
+    launch(true)
+}
+pub fn serve(c: Option<Config>) -> Answer {
+    let instance = Claim::take("Resident")?;
+    if resident_present() {
         return Err("后台已在运行".into());
     }
     let mut rules = active_rules(c.as_ref());
-    let mut keys = if demo {
-        Keys::default()
-    } else {
-        Keys::bind(&rules)?
-    };
+    let mut keys = Keys::bind(&rules)?;
     unsafe {
         SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        let class = if demo {
-            "StudioMute.Preview".to_string()
-        } else {
-            host_class()?
-        };
-        // start() treats the host window as the readiness signal. Publish
-        // it only after the pipe and its serving thread exist.
-        if !demo {
-            ipc::listen(c)?;
-        }
+        let class = host_class()?;
+        let (sender, previews) = preview::channel();
+        // Publish the host window only after its IPC thread is ready.
+        ipc::listen(c, sender)?;
         let h = make_window(&class)?;
         let sample = keys.needs_sampling();
-        let timed = requires_timer(demo, &rules);
+        let mut timed = requires_timer(false, &rules);
         let mut cadence = FAST_MS;
         if timed && SetTimer(h, 1, cadence, None) == 0 {
             DestroyWindow(h);
             return Err("启动浮窗计时器失败".into());
         }
-        let mut view = overlay::Overlays::new(h, &rules, demo);
+        let mut view = overlay::Overlays::new(h, &rules);
         let (out, rx) = mpsc::channel();
         let quit = Arc::new(AtomicBool::new(false));
         let mut workers = Vec::new();
-        if !demo {
-            tray(h, true);
+        tray(h, true);
 
-            for (i, rule) in rules.iter().enumerate() {
-                workers.push(
-                    rule.enabled
-                        .then(|| Worker::new(i, rule.clone(), out.clone(), quit.clone())),
-                );
-            }
+        for (i, rule) in rules.iter().enumerate() {
+            workers.push(
+                rule.enabled
+                    .then(|| Worker::new(i, rule.clone(), out.clone(), quit.clone())),
+            );
         }
         let mut msg = MSG::default();
-        let started = Instant::now();
         let mut closing = None;
         let explorer = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
         let mut failure = None;
-        if demo {
-            view.paint_all(&rules)?;
-        }
+
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             let now = Instant::now();
             match msg.message {
+                preview::MESSAGE if msg.hwnd.is_null() && closing.is_none() => {
+                    if let Some(pending) = previews.take() {
+                        pending.apply(&mut view, &rules, now);
+                    }
+                }
+                QUIT if view.is_preview_window(msg.hwnd) => {
+                    view.clear_preview();
+                    if let Err(e) = view.tick(&rules, now) {
+                        diagnostic("preview restoration failed");
+                        failure = Some(e);
+                        break;
+                    }
+                }
                 QUIT if msg.hwnd == h => {
+                    view.clear_preview();
                     quit.store(true, Ordering::Release);
                     closing.get_or_insert(now);
                     if !workers.iter().flatten().any(|w| w.holding) {
@@ -845,6 +851,7 @@ pub fn serve(c: Option<Config>, demo: bool) -> Answer {
                         && let Some(key) = keys.hotkey(msg.wParam)
                         && let Some(worker) = workers[key.rule].as_mut()
                     {
+                        view.clear_preview();
                         let i = key.rule;
                         worker.queue(key);
                         if worker.tick(now) {
@@ -854,7 +861,7 @@ pub fn serve(c: Option<Config>, demo: bool) -> Answer {
                         }
                     }
                 }
-                CHANGE if !demo => {
+                CHANGE => {
                     if let Some(rule) = rules.get(msg.lParam as usize) {
                         // Window messages may arrive out of order. The state
                         // is authoritative only inside this resident.
@@ -864,12 +871,10 @@ pub fn serve(c: Option<Config>, demo: bool) -> Answer {
                 DRAG => view.moved(msg.hwnd, &mut rules),
                 REFLOW => view.invalidate(),
                 WM_TIMER if msg.hwnd == h && msg.wParam == 1 => {
-                    if demo && started.elapsed() > Duration::from_secs(5) {
-                        break;
-                    }
                     if sample && closing.is_none() {
                         keys.sample(|b| {
                             if let Some(worker) = workers[b.rule].as_mut() {
+                                view.clear_preview();
                                 worker.queue(b)
                             }
                         });
@@ -919,36 +924,43 @@ pub fn serve(c: Option<Config>, demo: bool) -> Answer {
                         closing.get_or_insert(now);
                     }
                 }
-                _ if !demo && msg.message == explorer => tray(h, true),
+                _ if msg.message == explorer => tray(h, true),
                 _ => {
                     TranslateMessage(&msg);
                     DispatchMessageW(&msg);
                     continue;
                 }
             }
-            if timed {
+            let needed = requires_timer(view.previewing(), &rules);
+            if needed {
                 let next = timer_ms(
                     sample,
-                    demo || closing.is_some() || view.needs_frame(now),
+                    closing.is_some() || view.needs_frame(now),
                     &workers,
                     now,
                 )
-                .min(delay_ms(view.next_check(), now));
+                .min(delay_ms(view.next_check(), now))
+                .min(if view.previewing() {
+                    100
+                } else {
+                    MAINTENANCE_MS
+                });
                 // Resetting an unchanged timer on every message could starve
                 // it under sustained input. Let the original deadline stand.
-                if cadence != next {
+                if !timed || cadence != next {
                     if SetTimer(h, 1, next, None) == 0 {
                         failure = Some("无法更新浮窗计时器".into());
                         break;
                     }
                     cadence = next;
                 }
+            } else if timed {
+                KillTimer(h, 1);
             }
+            timed = needed;
         }
         quit.store(true, Ordering::Release);
-        if !demo {
-            tray(h, false)
-        }
+        tray(h, false);
         drop(view);
         drop(keys);
         drop(instance);
@@ -956,9 +968,7 @@ pub fn serve(c: Option<Config>, demo: bool) -> Answer {
         if let Some(e) = failure {
             // Only an established resident whose message loop failed.
             // Normal quit, preview and validation failures are not reports.
-            if !demo {
-                crate::error_marker::loop_failure();
-            }
+            crate::error_marker::loop_failure();
             return Err(e);
         }
     }

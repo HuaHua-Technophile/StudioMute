@@ -45,10 +45,7 @@ fn state_info<'a>(s: &str, c: &'a Config) -> (&'static str, &'a str) {
         _ => ("状态未知", &c.warn_color),
     }
 }
-fn visible(c: &Config, state: &str, until: Option<Instant>, demo: bool) -> bool {
-    if demo {
-        return true;
-    }
+fn visible(c: &Config, state: &str, until: Option<Instant>) -> bool {
     if !c.enabled || state.is_empty() || state == "DISABLED" {
         return false;
     }
@@ -591,10 +588,12 @@ pub(super) struct Overlays {
     active: String,
     dynamic: Instant,
     dirty: bool,
-    demo: bool,
+    preview: Option<preview::Session>,
+    preview_windows: Vec<Surface>,
 }
 impl Drop for Overlays {
     fn drop(&mut self) {
+        self.clear_preview();
         for (i, w) in self.windows.iter_mut().enumerate() {
             w.hide();
             if i > 0 {
@@ -606,17 +605,11 @@ impl Drop for Overlays {
     }
 }
 impl Overlays {
-    pub(super) fn new(h: HWND, rules: &[Config], demo: bool) -> Self {
+    pub(super) fn new(h: HWND, rules: &[Config]) -> Self {
         let status = rules
             .iter()
-            .enumerate()
-            .map(|(i, _)| Status {
-                value: if demo {
-                    ["MUTED", "LIVE", "UNKNOWN"][i % 3]
-                } else {
-                    ""
-                }
-                .into(),
+            .map(|_| Status {
+                value: String::new(),
                 until: None,
             })
             .collect();
@@ -627,7 +620,51 @@ impl Overlays {
             active: monitor_target(false),
             dynamic: Instant::now(),
             dirty: true,
-            demo,
+            preview: None,
+            preview_windows: vec![],
+        }
+    }
+    pub(super) fn preview(
+        &mut self,
+        request: preview::Request,
+        rules: &[Config],
+        now: Instant,
+    ) -> Answer {
+        let read_only = request.is_probe();
+        let response = preview::Session::change(&mut self.preview, request, now)?;
+        if read_only {
+            return Ok(response);
+        }
+        if self.preview.is_none() {
+            self.clear_preview();
+        }
+        self.dynamic = now;
+        self.dirty = true;
+        if let Err(e) = self.tick(rules, now) {
+            self.clear_preview();
+            let _ = self.paint_all(rules);
+            return Err(e);
+        }
+        if response == "PREVIEW" && !self.previewing() {
+            return Err("预览已被实际状态更新取代".into());
+        }
+        Ok(response)
+    }
+    pub(super) fn previewing(&self) -> bool {
+        self.preview.is_some()
+    }
+    pub(super) fn is_preview_window(&self, h: HWND) -> bool {
+        self.preview_windows.iter().any(|w| w.hwnd == h)
+    }
+    pub(super) fn clear_preview(&mut self) {
+        if self.preview.take().is_some() || !self.preview_windows.is_empty() {
+            for mut surface in self.preview_windows.drain(..) {
+                surface.hide();
+                unsafe {
+                    DestroyWindow(surface.hwnd);
+                }
+            }
+            self.dirty = true;
         }
     }
     pub(super) fn invalidate(&mut self) {
@@ -637,7 +674,11 @@ impl Overlays {
         // Enter fast cadence before the final 140 ms fade, even if a slow
         // maintenance tick would otherwise sleep past the end of a cue.
         self.dirty
-            || self.windows.iter().any(|w| w.since.is_some())
+            || self
+                .windows
+                .iter()
+                .chain(&self.preview_windows)
+                .any(|w| w.since.is_some())
             || self.status.iter().any(|s| {
                 s.until.is_some_and(|end| {
                     end.saturating_duration_since(now)
@@ -649,6 +690,9 @@ impl Overlays {
         self.dynamic
     }
     pub(super) fn update(&mut self, i: usize, c: &Config, next: &str, manual: bool, now: Instant) {
+        if manual || (!self.status[i].value.is_empty() && self.status[i].value != next) {
+            self.clear_preview();
+        }
         let s = &mut self.status[i];
         if !manual && s.value == next {
             return;
@@ -666,7 +710,7 @@ impl Overlays {
                 }
             ))
         }
-        let was_visible = visible(c, &s.value, s.until, self.demo);
+        let was_visible = visible(c, &s.value, s.until);
         s.value.clear();
         s.value.push_str(next);
         s.until = if c.mode == "brief" {
@@ -674,9 +718,12 @@ impl Overlays {
         } else {
             None
         };
-        self.dirty |= was_visible || visible(c, &s.value, s.until, self.demo);
+        self.dirty |= was_visible || visible(c, &s.value, s.until);
     }
     pub(super) fn tick(&mut self, rules: &[Config], now: Instant) -> Result<(), String> {
+        if self.preview.as_ref().is_some_and(|p| p.expired(now)) {
+            self.clear_preview();
+        }
         for s in &mut self.status {
             if s.until.is_some_and(|until| now >= until) {
                 s.until = None;
@@ -688,24 +735,25 @@ impl Overlays {
             // An IPC action against a different rule can invalidate this
             // rule's aggregate before its next worker poll. The same applies
             // to expired feedback after a long modal move or suspend.
-            if !self.demo {
-                for (i, c) in rules.iter().enumerate() {
-                    if c.mode != "off"
-                        && matches!(self.status[i].value.as_str(), "LIVE" | "MUTED" | "MIXED")
-                        && cached_state(c) == "UNKNOWN"
-                    {
-                        self.update(i, c, "UNKNOWN", false, now);
-                    }
+            for (i, c) in rules.iter().enumerate() {
+                if c.mode != "off"
+                    && matches!(self.status[i].value.as_str(), "LIVE" | "MUTED" | "MIXED")
+                    && cached_state(c) == "UNKNOWN"
+                {
+                    self.update(i, c, "UNKNOWN", false, now);
                 }
             }
-            if rules.iter().any(|c| c.screen == "mouse") {
+            let all = rules
+                .iter()
+                .chain(self.preview.iter().flat_map(|p| p.rules.iter()));
+            if all.clone().any(|c| c.screen == "mouse") {
                 let m = monitor_target(true);
                 if self.mouse != m {
                     self.mouse = m;
                     self.dirty = true
                 }
             }
-            if rules.iter().any(|c| c.screen == "active") {
+            if all.clone().any(|c| c.screen == "active") {
                 let a = monitor_target(false);
                 if self.active != a {
                     self.active = a;
@@ -713,10 +761,18 @@ impl Overlays {
                 }
             }
         }
-        if self.dirty {
+        if self.dirty
+            && let Err(e) = self.paint_all(rules)
+        {
+            if self.preview.is_none() {
+                return Err(e);
+            }
+            // A lost display during a preview must never stop working hotkeys.
+            self.clear_preview();
             self.paint_all(rules)?;
+            diagnostic("preview cancelled: display unavailable");
         }
-        for w in &mut self.windows {
+        for w in self.windows.iter_mut().chain(&mut self.preview_windows) {
             if w.since.is_some()
                 || w.until.is_some_and(|end| {
                     end.saturating_duration_since(now) < Duration::from_millis(140)
@@ -727,75 +783,99 @@ impl Overlays {
         }
         Ok(())
     }
-    pub(super) fn paint_all(&mut self, rules: &[Config]) -> Result<(), String> {
+    fn paint_all(&mut self, rules: &[Config]) -> Result<(), String> {
         self.dirty = false;
-        if !rules
-            .iter()
-            .zip(&self.status)
-            .any(|(c, s)| visible(c, &s.value, s.until, self.demo))
+        // One composition pass for actual and temporary cards. Real cards
+        // keep their positions and take precedence in the collision layout.
+        let mock = self
+            .preview
+            .as_ref()
+            .map(|p| p.rules.as_slice())
+            .unwrap_or_default();
+        if mock.is_empty()
+            && !rules
+                .iter()
+                .zip(&self.status)
+                .any(|(c, s)| visible(c, &s.value, s.until))
         {
-            for window in &mut self.windows {
-                window.hide();
+            for w in &mut self.windows {
+                w.hide();
             }
             return Ok(());
         }
         let mut used = 0;
+        let mut demos = 0;
         let screens = displays();
         for (screen_idx, (name, area)) in screens.iter().enumerate() {
-            let mut cards: Vec<Card> = Vec::new();
-            for (i, c) in rules.iter().enumerate() {
-                let state = &self.status[i];
-                if !visible(c, &state.value, state.until, self.demo) {
-                    continue;
-                }
-                let target = match c.screen.as_str() {
-                    "active" => &self.active,
-                    "mouse" => &self.mouse,
-                    _ => &c.screen,
-                };
-                if target != "all"
-                    && target != name
-                    && (screen_idx != 0 || screens.iter().any(|v| v.0 == *target))
-                {
-                    continue;
-                }
-                let r = row(c, &state.value, self.demo);
-                if c.style == "list"
-                    && let Some(card) = cards.iter_mut().find(|card| {
-                        let other = &rules[card.ids[0]];
-                        card.style == "list"
-                            && other.position == c.position
-                            && other.x == c.x
-                            && other.y == c.y
-                            && other.exclude_capture == c.exclude_capture
-                            && other.topmost == c.topmost
-                            && other.through == c.through
-                            && other.draggable == c.draggable
-                            && other.size == c.size
-                    })
-                    && (card.rows.len() as i32 + 1) * card.size * 2 + card.size / 2
-                        <= area.bottom - area.top
-                {
-                    card.ids.push(i);
-                    card.rows.push(r);
-                } else {
-                    cards.push(Card::new(i, c, r))
-                }
-            }
             let mut occupied = Vec::new();
-            for card in cards {
-                let c = &rules[card.ids[0]];
-                let (w, h) = card.dimensions(*area);
-                let r = location(c, *area, w, h, &occupied);
-                if card.style != "edge" {
-                    occupied.push(r)
+            for (rows, demo) in [(rules, false), (mock, true)] {
+                let mut cards: Vec<Card> = Vec::new();
+                for (i, c) in rows.iter().enumerate() {
+                    let state = if demo {
+                        ["MUTED", "LIVE", "UNKNOWN"][i % 3]
+                    } else {
+                        let s = &self.status[i];
+                        if self.preview.as_ref().is_some_and(|p| p.suppresses(c))
+                            || !visible(c, &s.value, s.until)
+                        {
+                            continue;
+                        }
+                        &s.value
+                    };
+                    let target = match c.screen.as_str() {
+                        "active" => &self.active,
+                        "mouse" => &self.mouse,
+                        _ => &c.screen,
+                    };
+                    if target != "all"
+                        && target != name
+                        && (screen_idx != 0 || screens.iter().any(|v| v.0 == *target))
+                    {
+                        continue;
+                    }
+                    let r = row(c, state, demo);
+                    if c.style == "list"
+                        && let Some(card) = cards.iter_mut().find(|card| {
+                            let other = &rows[card.ids[0]];
+                            card.style == "list"
+                                && other.position == c.position
+                                && other.x == c.x
+                                && other.y == c.y
+                                && other.exclude_capture == c.exclude_capture
+                                && other.topmost == c.topmost
+                                && other.through == c.through
+                                && other.draggable == c.draggable
+                                && other.size == c.size
+                        })
+                        && (card.rows.len() as i32 + 1) * card.size * 2 + card.size / 2
+                            <= area.bottom - area.top
+                    {
+                        card.ids.push(i);
+                        card.rows.push(r);
+                    } else {
+                        cards.push(Card::new(i, c, r))
+                    }
                 }
-                if used == self.windows.len() {
-                    self.windows
-                        .push(Surface::new(make_window("StudioMute.Indicator")?))
-                }
-                self.windows[used].until =
-                    if c.animate && card.ids.iter().all(|&id| self.status[id].until.is_some()) {
+                for card in cards {
+                    let c = &rows[card.ids[0]];
+                    let (w, h) = card.dimensions(*area);
+                    let r = location(c, *area, w, h, &occupied);
+                    if card.style != "edge" {
+                        occupied.push(r)
+                    }
+                    let (windows, offset, class) = if demo {
+                        (&mut self.preview_windows, &mut demos, "StudioMute.Preview")
+                    } else {
+                        (&mut self.windows, &mut used, "StudioMute.Indicator")
+                    };
+                    if *offset == windows.len() {
+                        windows.push(Surface::new(make_window(class)?));
+                    }
+                    let surface = &mut windows[*offset];
+                    surface.until = if !demo
+                        && c.animate
+                        && card.ids.iter().all(|&id| self.status[id].until.is_some())
+                    {
                         card.ids
                             .iter()
                             .filter_map(|&id| self.status[id].until)
@@ -803,12 +883,25 @@ impl Overlays {
                     } else {
                         None
                     };
-                self.windows[used].present(c, card, r);
-                used += 1;
+                    surface.present(c, card, r);
+                    if demo && !surface.used {
+                        return Err("无法显示预览浮窗".into());
+                    }
+                    *offset += 1;
+                }
             }
         }
         for w in self.windows.iter_mut().skip(used) {
             w.hide();
+        }
+        for mut w in self.preview_windows.drain(demos..) {
+            w.hide();
+            unsafe {
+                DestroyWindow(w.hwnd);
+            }
+        }
+        if self.preview.is_some() && demos == 0 {
+            return Err("找不到预览显示器".into());
         }
         Ok(())
     }
@@ -819,7 +912,18 @@ impl Overlays {
         if !card.drag {
             return;
         }
-        let _save = if self.demo {
+        // Preview drag only affects its in-memory draft. Never write the
+        // temporary card's indices or positions into the resident's profile.
+        let demo = self.is_preview_window(h);
+        let rules = if demo {
+            let Some(p) = self.preview.as_mut() else {
+                return;
+            };
+            p.rules.as_mut_slice()
+        } else {
+            rules
+        };
+        let _save = if demo {
             None
         } else {
             let Ok(guard) = Claim::take("Save") else {
@@ -859,7 +963,7 @@ impl Overlays {
                 c.y = (rect.top - area.top).clamp(0, 8192);
             }
         }
-        if !self.demo {
+        if !demo {
             let mut cfg = rules[0].clone();
             cfg.rules = rules[1..].to_vec();
             if encode_config(&cfg)
@@ -904,7 +1008,7 @@ mod tests {
             ("brief", "LIVE", false),
         ] {
             c.mode = mode.into();
-            assert_eq!(visible(&c, s, None, false), want);
+            assert_eq!(visible(&c, s, None), want);
         }
         assert_eq!(rgb("#123456"), 0x563412)
     }

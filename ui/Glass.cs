@@ -1,7 +1,7 @@
 using Microsoft.Graphics.Canvas.Effects;
 using Microsoft.UI;
 using Microsoft.UI.Composition;
-using Microsoft.UI.Dispatching;
+using Microsoft.UI.Composition.SystemBackdrops;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Hosting;
@@ -9,7 +9,7 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.UI.Xaml.Shapes;
 using System.Runtime.InteropServices;
-using System.Diagnostics;
+using System.Globalization;
 using Windows.Foundation;
 using Windows.Graphics.Imaging;
 using Windows.UI;
@@ -19,127 +19,14 @@ namespace StudioMute;
 
 sealed partial class SettingsWindow
 {
-    readonly SwapChainPanel precisePanel=new(){Opacity=0,IsHitTestVisible=false};
-    readonly DispatcherTimer renderTimer=new(){Interval=TimeSpan.FromMilliseconds(16)};
-    DesktopFrost? desktopRenderer;
-    bool precisionRequested,precisionFailed,preciseVisible;
-    bool windowActive,rendering,frameQueued,glassClosed,movePending,recoveryQueued;
-    int recoveryAttempts,requestedLevel;
-    long retryAt,fastUntil,lastFollow;
-    nuint moveTimer;
-    partial void InitializeFrostCover(Grid root);
-    partial void UpdateFrostCover(bool required, Color paper);
-
-    bool CanRender => precisionRequested && !glassClosed && !closing && !precisionFailed
-        && Environment.TickCount64 >= retryAt;
-
-    // A cold renderer needs a frame as soon as the panel has a size. Queue one
-    // draw outside layout/activation, coalescing any events in the same turn.
-    void RequestFrame(){
-        if(!CanRender || frameQueued)return;
-        fastUntil=Environment.TickCount64+160;
-        frameQueued=DispatcherQueue.TryEnqueue(DispatcherQueuePriority.High,()=>{
-            frameQueued=false;
-            RenderDesktop();
-        });
-    }
-
-    void SetCadence(bool suspended){
-        bool warming=!preciseVisible || Environment.TickCount64<fastUntil;
-        var interval=TimeSpan.FromMilliseconds(suspended?250:warming?16:windowActive?50:125);
-        if(renderTimer.Interval!=interval)renderTimer.Interval=interval;
-    }
-
-    void StopPrecision(){
-        preciseVisible=false;
-        var renderer=desktopRenderer;
-        desktopRenderer=null;
-        try{precisePanel.Opacity=0;}
-        catch(Exception ex){App.Log(ex,"frost panel cleanup");}
-        try{renderer?.Dispose();}
-        catch(Exception ex){App.Log(ex,"frost cleanup");}
-    }
-
-    // Desktop Duplication can stay unavailable longer than our retry budget
-    // while Windows is locked. Resume once on return without a permanent poll.
-    void RecoverPrecision(){
-        if(!precisionFailed||!precisionRequested||recoveryQueued||glassClosed||closing)return;
-        recoveryQueued=DispatcherQueue.TryEnqueue(()=>{
-            recoveryQueued=false;
-            if(!precisionFailed||!precisionRequested||glassClosed||closing)return;
-            precisionFailed=false;
-            recoveryAttempts=0;
-            retryAt=0;
-            SetCadence(false);
-            renderTimer.Start();
-            RequestFrame();
-        });
-    }
-
-    void RenderDesktop(){
-        if(!CanRender || rendering)return;
-        rendering=true;
-        try{
-            // WM_SIZE resumes the timer. Minimized windows must not recreate
-            // and immediately dispose a swap-chain wrapper every 250 ms.
-            if(attached && WindowMinimized(WinRT.Interop.WindowNative.GetWindowHandle(this))){
-                renderTimer.Stop();
-                bool showing=preciseVisible;
-                StopPrecision();
-                if(showing)ApplyMaterial();
-                return;
-            }
-            if(!renderTimer.IsEnabled)renderTimer.Start();
-            desktopRenderer??=new DesktopFrost(precisePanel,WinRT.Interop.WindowNative.GetWindowHandle(this));
-            var previous=preciseVisible;
-            bool visible=desktopRenderer.Draw(personal.blur);
-            bool suspended=desktopRenderer.Suspended;
-            if(!visible&&suspended)StopPrecision();
-            preciseVisible=visible;
-            SetCadence(suspended);
-            movePending=false;
-            if(visible)recoveryAttempts=0;
-            if(visible!=previous)ApplyMaterial();
-        }catch(Exception ex){
-            App.Log(ex,"precise frost");
-            StopPrecision();
-            // Desktop switches and display changes invalidate the duplication session.
-            if(++recoveryAttempts<=3){
-                int delay=500 << (recoveryAttempts-1);
-                retryAt=Environment.TickCount64+delay;
-                renderTimer.Interval=TimeSpan.FromMilliseconds(delay);
-            }else{
-                precisionFailed=true;
-                renderTimer.Stop();
-                RecordRenderFailure();
-            }
-            ScheduleGlass();
-        }finally{
-            rendering=false;
-        }
-    }
-
-    void ConfigurePrecision(bool enabled){
-        bool changed=requestedLevel!=personal.blur;
-        requestedLevel=personal.blur;
-        if(precisionRequested==enabled){
-            if(enabled && changed)RequestFrame();
-            return;
-        }
-        precisionRequested=enabled;
-        precisionFailed=false;
-        recoveryAttempts=0;
-        retryAt=0;
-        if(enabled){
-            SetCadence(false);
-            renderTimer.Start();
-            RequestFrame();
-        }
-        else{
-            renderTimer.Stop();
-            StopPrecision();
-        }
-    }
+    // Native window material and in-app artwork are independent. Only the
+    // artwork participates in the adjustable Gaussian effect.
+    bool glassClosed,queued,themeDirty;
+    bool acrylicAvailable=true,micaAvailable=true;
+    bool acrylicFailed,micaFailed;
+    string appliedMaterial="solid";
+    readonly SolidColorBrush backing=new();
+    partial void OnMaterialAvailabilityChanged(bool highContrast, bool acrylicSupported, bool micaSupported);
     readonly AccessibilitySettings contrast = new();
     readonly UISettings windowsUi = new();
     readonly Grid surface = new() { IsHitTestVisible=false };
@@ -158,7 +45,7 @@ sealed partial class SettingsWindow
     string glassMessage {
         set {((TextBlock)GlassStatus.Child).Text=value;GlassStatus.Visibility=value.Length==0?Visibility.Collapsed:Visibility.Visible;}
     }
-    bool transparencyAvailable,backdropReady,attached,queued,themeDirty;
+    bool attached;
 
     readonly Grid artwork=new(){IsHitTestVisible=false};
 
@@ -213,18 +100,7 @@ sealed partial class SettingsWindow
         menu.Resources["NavigationViewExpandedPaneBackground"]=paneTint;
         menu.Resources["NavigationViewDefaultPaneBackground"]=paneShade;
 
-        InitializeFrostCover(root);
-        root.Children.Add(precisePanel);
-        Activated+=(_,args)=>{
-            windowActive=args.WindowActivationState!=WindowActivationState.Deactivated;
-            if(windowActive&&!glassClosed&&!closing){
-                if(wasHigh!=contrast.HighContrast||wasEffects!=windowsUi.AdvancedEffectsEnabled)
-                    ScheduleGlass(true);
-                RecoverPrecision();RequestFrame();
-            }
-        };
-        precisePanel.SizeChanged+=(_,_)=>RequestFrame();
-        renderTimer.Tick+=(_,_)=>RenderDesktop();
+        root.Background=backing;
         root.Children.Add(artwork);
         artwork.Children.Add(surface);
         artwork.Children.Add(frostLayer);
@@ -233,29 +109,23 @@ sealed partial class SettingsWindow
         nint hwnd=WinRT.Interop.WindowNative.GetWindowHandle(this);
         backgroundProc=HandleBackground;
         root.Loaded+=(_,_)=>{
-            attached=EnableClearFrame(hwnd) && SetWindowSubclass(hwnd,backgroundProc,1,0);
-            transparencyAvailable=attached && backdropReady;
-            if(attached){
-                var dc=GetDC(hwnd);
-                if(dc!=0)try{ClearClient(hwnd,dc);}finally{ReleaseDC(hwnd,dc);}
-            }
+            if(!attached)attached=SetWindowSubclass(hwnd,backgroundProc,1,0);
             ScheduleGlass(true);
+        };
+        Activated+=(_,args)=>{
+            if(args.WindowActivationState!=WindowActivationState.Deactivated && !glassClosed && !closing &&
+               (wasHigh!=contrast.HighContrast || wasEffects!=windowsUi.AdvancedEffectsEnabled))
+                ScheduleGlass(true);
         };
         root.ActualThemeChanged+=(_,_)=>ScheduleGlass(true);
         Closed+=(_,_)=>{
             glassClosed=true;
-            EndMove(hwnd);
-            renderTimer.Stop();
-            StopPrecision();
             if(attached)RemoveWindowSubclass(hwnd,backgroundProc,1);
             ReleaseFilter();
             surface.Children.Clear();
         };
-        try{SystemBackdrop=new ClearBackdrop(ready=>{backdropReady=ready;ScheduleGlass(true);});}
-        catch(Exception ex){App.TraceEvent("glass setup",ex.GetType().Name);}
         return root;
     }
-
     void ReleaseFilter() {
         if(filter!=null)ElementCompositionPreview.SetElementChildVisual(frostLayer,null);
         filter?.Dispose();
@@ -330,36 +200,117 @@ sealed partial class SettingsWindow
         title.InactiveForegroundColor=title.ButtonInactiveForegroundColor=text;
         ApplyMaterial();
     }
+    static Color TintColor(string? value,Color fallback) =>
+        value is {Length:7} && value[0]=='#' &&
+        uint.TryParse(value.AsSpan(1),NumberStyles.AllowHexSpecifier,CultureInfo.InvariantCulture,out var rgb)
+            ? Ink(rgb) : fallback;
+
+    // Keep one controller while a tint slider is moving. The base class owns
+    // activation, theme and system policy; do not force a permanently active window.
+    sealed class AcrylicMaterial(Action failed) : SystemBackdrop {
+        DesktopAcrylicController? controller;
+        protected override void OnTargetConnected(ICompositionSupportsSystemBackdrop target,XamlRoot root) {
+            base.OnTargetConnected(target,root);
+            try {
+                controller=new DesktopAcrylicController();
+                controller.Kind=DesktopAcrylicKind.Thin;
+                controller.SetSystemBackdropConfiguration(GetDefaultSystemBackdropConfiguration(target,root));
+                if(!controller.AddSystemBackdropTarget(target))throw new InvalidOperationException("Acrylic target unavailable");
+            }catch(Exception ex){
+                controller?.Dispose();
+                controller=null;
+                App.TraceEvent("acrylic setup",ex.GetType().Name);
+                failed();
+            }
+        }
+        protected override void OnTargetDisconnected(ICompositionSupportsSystemBackdrop target) {
+            var previous=controller;
+            controller=null;
+            try { previous?.RemoveSystemBackdropTarget(target); }
+            catch(Exception ex){App.TraceEvent("acrylic detach",ex.GetType().Name);}
+            finally {
+                previous?.Dispose();
+                base.OnTargetDisconnected(target);
+            }
+        }
+    }
+
+    static bool Supported(Func<bool> check){
+        try{return check();}
+        catch(Exception){return false;}
+    }
+
+    void ApplyWindowMaterial(Color paper) {
+        var chosen=personal.material;
+        bool enabled=!wasHigh&&wasEffects;
+        acrylicAvailable=enabled&&!acrylicFailed&&Supported(DesktopAcrylicController.IsSupported);
+        micaAvailable=enabled&&!micaFailed&&Supported(MicaController.IsSupported);
+        var actual=chosen switch {
+            "acrylic" when acrylicAvailable => "acrylic",
+            "mica" when micaAvailable => "mica",
+            _ => "solid"
+        };
+        var tint=wasHigh || chosen=="mica" ? paper : TintColor(personal.tintColor,paper);
+        try{
+            if(actual!=appliedMaterial){
+                backing.Color=paper;
+                SystemBackdrop=null;
+                appliedMaterial="solid";
+                if(actual=="acrylic"){
+                    var acrylic=new AcrylicMaterial(()=>{
+                        acrylicFailed=true;
+                        ScheduleGlass();
+                    });
+                    SystemBackdrop=acrylic;
+                }else if(actual=="mica"){
+                    SystemBackdrop=new MicaBackdrop();
+                }
+                appliedMaterial=actual;
+            }
+            // Some WinAppSDK versions accept controller tint updates but do
+            // not repaint the active material. Apply our tint as an ordinary
+            // translucent layer above DWM and below the artwork instead.
+            backing.Color=actual switch {
+                "acrylic"=>tint with {A=(byte)((Math.Clamp(personal.tintOpacity,0,100)*255+50)/100)},
+                "mica"=>Colors.Transparent,
+                _=>tint
+            };
+        }catch(Exception ex){
+            App.TraceEvent("material setup",ex.GetType().Name);
+            if(actual=="acrylic"){acrylicFailed=true;acrylicAvailable=false;}
+            if(actual=="mica"){micaFailed=true;micaAvailable=false;}
+            backing.Color=tint;
+            SystemBackdrop=null;
+            appliedMaterial="solid";
+        }
+        OnMaterialAvailabilityChanged(wasHigh,acrylicAvailable,micaAvailable);
+    }
+
     void ApplyMaterial(){
-        if(glassRoot is not Grid root || closing)return;
-        transparencyAvailable=attached && backdropReady;
-        bool dark=root.ActualTheme==ElementTheme.Dark,oled=personal.theme=="oled",high=wasHigh,effects=wasEffects;
+        if(glassRoot is not Grid root || closing||glassClosed)return;
+        bool dark=root.ActualTheme==ElementTheme.Dark,oled=personal.theme=="oled",high=wasHigh;
         Color paper=high?windowsUi.GetColorValue(UIColorType.Background):Ink(oled?0u:dark?0x101621u:0xF5F8FFu);
-        var mode=personal.background??"aurora";
+        ApplyWindowMaterial(paper);
+        // At zero opacity, release the image and the effect instead of retaining
+        // an invisible texture. A hidden image can still be changed in Settings.
+        var mode=high||personal.opacity<=0?"solid":personal.background??"solid";
         var file=mode=="image"?personal.imagePath??"":"";
-        bool fallback=high||!effects||!transparencyAvailable;
-        if(high)mode="solid";
         var key=(mode,file,dark,oled);
-        glassMessage=imageError;
         if(current!=key){
             current=key;
-            glassMessage=imageError="";
+            imageError="";
             surface.Children.Clear();
             if(mode=="image")LoadGlassImage(file,dark);
             else if(mode!="solid")surface.Children.Add(Artwork(mode,dark));
         }
-        int alpha=fallback?255:(int)Math.Round(Math.Clamp(personal.opacity,0,100)*2.55);
-        ConfigurePrecision(!fallback && alpha<255 && personal.blur>0);
-        UpdateFrostCover(personal.blur > 0 && personal.opacity < 100, paper);
-        precisePanel.Opacity=preciseVisible?1:0;
-        artwork.Opacity=alpha/255d;
-        root.Background=new SolidColorBrush(paper with {A=(byte)((mode=="solid"&&!preciseVisible)||fallback?alpha:0)});
-        tintLayer.Background=new SolidColorBrush(paper with {A=(byte)(alpha*(mode=="solid"?(preciseVisible?255:0):oled?218:mode=="image"?100:24)/255)});
-        ApplyFilter(mode=="solid"||alpha==0?0:InAppBlurAmount(personal.blur));
-        if(precisionFailed)glassMessage="精确磨砂不可用，已暂停桌面采样。将磨砂度调至 0 后再调高可重试。";
-        if(fallback)glassMessage=high?"系统高对比度已启用，使用纯色背景。":!effects?"系统透明效果已关闭，保留应用内背景。":"桌面透明效果不可用，背景已切换为不透明。";
+        glassMessage=imageError;
+        artwork.Opacity=mode=="solid"?0:Math.Clamp(personal.opacity,0,100)/100d;
+        tintLayer.Background=new SolidColorBrush(paper with {A=(byte)(artwork.Opacity*(oled?218:mode=="image"?100:24))});
+        ApplyFilter(mode=="solid"?0:InAppBlurAmount(personal.blur));
+        if(high)glassMessage="高对比度已开启，使用系统配色并暂停背景效果。";
+        else if(appliedMaterial!=personal.material)
+            glassMessage=!wasEffects?"系统透明效果已关闭，使用纯色底层。":"当前系统不支持所选材质，使用纯色底层。";
     }
-
     async void LoadGlassImage(string file,bool dark) {
         var image=new Image{Stretch=Stretch.UniformToFill};
         surface.Children.Add(image);
@@ -414,148 +365,22 @@ sealed partial class SettingsWindow
         return new Viewbox{Stretch=Stretch.UniformToFill,Child=mesh};
     }
 
-    sealed class ClearBackdrop(Action<bool> connected):SystemBackdrop {
-        [DllImport("CoreMessaging.dll")]
-        static extern int CreateDispatcherQueueController(Options options,out nint controller);
-        [StructLayout(LayoutKind.Sequential)]
-        struct Options{public int size,type,apartment;}
-        // WinUI uses the Microsoft.UI dispatcher. A Windows.System queue on
-        // this STA is also required by the Windows compositor. Keep one for
-        // the life of the single UI thread, independent of theme changes.
-        static Windows.System.DispatcherQueueController? queue;
-        Windows.UI.Composition.Compositor? compositor;
-        protected override void OnTargetConnected(ICompositionSupportsSystemBackdrop target,XamlRoot root){
-            base.OnTargetConnected(target,root);
-            try{
-                if(Windows.System.DispatcherQueue.GetForCurrentThread()==null&&queue==null){
-                    Marshal.ThrowExceptionForHR(CreateDispatcherQueueController(new Options{size=12,type=2,apartment=2},out var raw));
-                    try{queue=Windows.System.DispatcherQueueController.FromAbi(raw);}
-                    finally{Marshal.Release(raw);}
-                }
-                compositor=new Windows.UI.Composition.Compositor();
-
-                target.SystemBackdrop=compositor.CreateColorBrush(Colors.Transparent);
-                connected(true);
-            }catch(Exception ex){App.TraceEvent("desktop alpha",ex.GetType().Name);}
-        }
-        protected override void OnTargetDisconnected(ICompositionSupportsSystemBackdrop target){
-
-            connected(false);
-            target.SystemBackdrop=null;
-            compositor?.Dispose();
-            compositor=null;
-            base.OnTargetDisconnected(target);
-        }
-    }
+    // WinUI 3 desktop has no CoreWindow for HighContrastChanged. Observe only
+    // system material and accessibility notifications, never move/paint ticks.
     delegate nint Subclass(nint window,uint message,nint w,nint l,nuint id,nuint data);
-    // Retain the native delegate as long as this window is alive.
     Subclass backgroundProc=null!;
-    [DllImport("user32.dll")]static extern nuint SetTimer(nint hwnd,nuint id,uint interval,nint callback);
-    [DllImport("user32.dll")]static extern bool KillTimer(nint hwnd,nuint id);
     [DllImport("comctl32.dll")]static extern bool SetWindowSubclass(nint window,Subclass proc,nuint id,nuint data);
     [DllImport("comctl32.dll")]static extern bool RemoveWindowSubclass(nint window,Subclass proc,nuint id);
     [DllImport("comctl32.dll")]static extern nint DefSubclassProc(nint window,uint message,nint w,nint l);
-    [DllImport("user32.dll")]static extern nint GetDC(nint window);
-    [DllImport("user32.dll")]static extern int ReleaseDC(nint window,nint dc);
-    [DllImport("user32.dll")]static extern bool GetClientRect(nint window,out WinRect rect);
-    [DllImport("user32.dll")]static extern int FillRect(nint dc,ref WinRect rect,nint brush);
-    [DllImport("gdi32.dll")]static extern nint GetStockObject(int index);
-    [StructLayout(LayoutKind.Sequential)]
-    struct WinRect {public int left,top,right,bottom;}
-    static bool ClearClient(nint window,nint dc) =>
-        GetClientRect(window,out var rect)&&FillRect(dc,ref rect,GetStockObject(4))!=0;
-    // WinUI repaints the client backing store white when the light theme is
-    // active. Erase only that GDI backing store, not the composition visuals.
-    void EndMove(nint hwnd){
-        if(moveTimer!=0)KillTimer(hwnd,moveTimer);
-        moveTimer=0;
-        movePending=false;
-    }
-
-    void FollowWindow(bool final=false){
-        if(!CanRender)return;
-        if(rendering || !preciseVisible || desktopRenderer is not {Ready:true}){
-            RequestFrame();
-            return;
-        }
-        // WM_WINDOWPOSCHANGED arrives inside the system move loop, where the
-        // XAML dispatcher may stop ticking. Limit bursts to ~120 draws/sec.
-        long stamp=Stopwatch.GetTimestamp();
-        if(!final && Stopwatch.GetElapsedTime(lastFollow,stamp).TotalMilliseconds<8){
-            movePending=true;
-            if(moveTimer==0)RequestFrame();
-            return;
-        }
-        lastFollow=stamp;
-        rendering=true;
-        try{
-            movePending=!desktopRenderer.TryFollow(personal.blur);
-        }finally{
-            rendering=false;
-        }
-        if(movePending)RequestFrame();
-    }
 
     nint HandleBackground(nint window,uint message,nint w,nint l,nuint id,nuint data){
-        if(message==0x0014&&ClearClient(window,w))return 1; // WM_ERASEBKGND
-        if(message==0x031E)EnableClearFrame(window); // WM_DWMCOMPOSITIONCHANGED
-        // Let USER32 apply the position and WinUI process WM_MOVE / WM_SIZE
-        // before sampling the new client origin. Never mutate XAML here.
         var result=DefSubclassProc(window,message,w,l);
-        if(glassClosed || closing)return result;
-        try{
-            switch(message){
-                // AccessibilitySettings.HighContrastChanged requires CoreWindow.
-                // Desktop windows receive system changes through their HWND.
-                case 0x001A: // WM_SETTINGCHANGE
-                case 0x031A: // WM_THEMECHANGED
-                    ScheduleGlass(true);
-                    break;
-                case 0x0231: // WM_ENTERSIZEMOVE
-                    if(precisionRequested && moveTimer==0)
-                        moveTimer=SetTimer(window,0x534D4652,12,0);
-                    break;
-                case 0x0047: // WM_WINDOWPOSCHANGED
-                    FollowWindow();
-                    break;
-                case 0x0113 when moveTimer!=0 && (nuint)w==moveTimer: // WM_TIMER
-                    // The cursor can stop while the user still holds the title
-                    // bar. Continue sampling video behind the stationary window.
-                    if(movePending || (preciseVisible && Stopwatch.GetElapsedTime(lastFollow).TotalMilliseconds>=33))
-                        FollowWindow();
-                    break;
-                case 0x0232: // WM_EXITSIZEMOVE
-                    EndMove(window);
-                    FollowWindow(final:true);
-                    RequestFrame();
-                    break;
-                case 0x007E: // WM_DISPLAYCHANGE
-                    RecoverPrecision();
-                    RequestFrame();
-                    break;
-                case 0x0005: // WM_SIZE, including restore and minimize
-                case 0x02E0: // WM_DPICHANGED
-                    RequestFrame();
-                    break;
-            }
-        }catch(Exception ex){
-            // No managed exception may escape the native callback. The next
-            // dispatcher draw owns normal device-loss recovery and backoff.
-            App.Log(ex,"frost follow");
-            movePending=false;
+        if(!closing&&!glassClosed&&message is 0x0015 or 0x001A or 0x031A or 0x031E or 0x007E){
+            try{
+                acrylicFailed=micaFailed=false;
+                ScheduleGlass(true);
+            }catch(Exception ex){App.TraceEvent("material notification",ex.GetType().Name);}
         }
         return result;
-    }
-    [StructLayout(LayoutKind.Sequential)]
-    struct BlurRegion {public uint flags;public int enable;public nint region;public int maximized;}
-    [DllImport("dwmapi.dll")]static extern int DwmEnableBlurBehindWindow(nint window,ref BlurRegion region);
-    [DllImport("gdi32.dll")]static extern nint CreateRectRgn(int left,int top,int right,int bottom);
-    [DllImport("gdi32.dll")]static extern bool DeleteObject(nint obj);
-    static bool EnableClearFrame(nint hwnd){
-        // An empty region opts into DWM alpha composition, with no OS blur applied.
-        var region=new BlurRegion {flags=3,enable=1,region=CreateRectRgn(-2,-2,-1,-1)};
-        if(region.region==0)return false;
-        try{return DwmEnableBlurBehindWindow(hwnd,ref region)==0;}
-        finally{DeleteObject(region.region);}
     }
 }

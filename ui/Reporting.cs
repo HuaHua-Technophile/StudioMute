@@ -17,7 +17,7 @@ sealed partial class SettingsWindow
             {
                 if(!value)reportLifetime.Cancel();
                 ErrorDelivery.SetEnabled(Folder, value);
-                renderFailureRecorded=false;
+
                 reportStatus = value ? "已开启，仅上报之后发生的错误。" : "已关闭，待发送的错误报告已清除。";
             }
             catch (Exception)
@@ -31,14 +31,6 @@ sealed partial class SettingsWindow
         area.Children.Add(Card("错误报告", "\uE9D9", enabled,
             Note("默认开启。下次打开设置时，向 pc.hua31.com 发送错误类别、软件版本、安装类型和 Windows 版本。不会自动发送反馈草稿、原始日志、设备名、路径或音频。"),
             Note("关闭会清除待发送报告。已发送的报告无法撤回。"),reportLabel));
-    }
-
-    bool renderFailureRecorded;
-    void RecordRenderFailure()
-    {
-        if (renderFailureRecorded || closing || !ErrorDelivery.Enabled(Folder)) return;
-        renderFailureRecorded=true;
-        ErrorDelivery.Record(Folder,"ui-render");
     }
 
     async void SubmitPendingErrors()

@@ -786,7 +786,7 @@ sealed partial class SettingsWindow
         boxes[2].ValueChanged+=(_,_)=>{if(r.style=="edge")anchor.Text=$"四周边框 · {r.size/4} px";};
         Describe();
         area.Children.Add(Card("浮窗预览","\uE8B9",presets,Split(displays,Row(mode,style)),duration,
-            Split(hint,Row(Btn("刷新显示器",()=>_=Discover()),Btn("预览浮窗",()=>_=Run("preview"),true)))));
+            Split(hint,PreviewButtons())));
         var metrics=new Grid{ColumnSpacing=12,RowSpacing=8};
         for(int i=0;i<2;i++){metrics.ColumnDefinitions.Add(new());metrics.RowDefinitions.Add(new(){Height=GridLength.Auto});}
         for(int i=0;i<boxes.Length;i++){Grid.SetColumn(boxes[i],i%2);Grid.SetRow(boxes[i],i/2);metrics.Children.Add(boxes[i]);}

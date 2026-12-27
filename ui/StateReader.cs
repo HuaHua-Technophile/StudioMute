@@ -9,7 +9,7 @@ namespace StudioMute;
 
 // All calls originate on the Settings dispatcher. The CLI resolves the
 // resident (including portable installations) on startup or replacement.
-// Only the read-only states request may use this shortcut.
+// Settings may query state and operate a transient preview, never MIDI.
 internal sealed class StateReader : IDisposable
 {
     [DllImport("kernel32.dll")]
@@ -105,7 +105,36 @@ internal sealed class StateReader : IDisposable
         }
     }
 
-    async Task<string[]> QueryAsync()
+    readonly SemaphoreSlim requests = new(1,1);
+    public bool Connected => Alive;
+    public async Task<bool> PreviewActiveAsync(string token)
+    {
+        var response=await ExchangeAsync(JsonSerializer.SerializeToUtf8Bytes(new {op="preview-state",token}));
+        return response=="PREVIEW";
+    }
+    public async Task PreviewAsync(string op,string token,Rule? rule)
+    {
+        if(op is not ("preview" or "preview-update" or "preview-stop"))
+            throw new ArgumentException(nameof(op));
+        var bytes=rule==null ? JsonSerializer.SerializeToUtf8Bytes(new {op,token})
+            : JsonSerializer.SerializeToUtf8Bytes(new {op,token,rule});
+        if(bytes.Length>256*1024)throw new InvalidOperationException("预览内容过大，请减少浮窗条目。");
+        var response=await ExchangeAsync(bytes);
+        if(response!=(op=="preview-stop"?"STOPPED":"PREVIEW"))throw new InvalidDataException("后台未确认预览。");
+    }
+    async Task<string[]> QueryAsync() =>
+        JsonSerializer.Deserialize<string[]>(await ExchangeAsync(Query)) ?? [];
+
+    async Task<string> ExchangeAsync(byte[] request)
+    {
+        await requests.WaitAsync();
+        try{
+            if(disposed||!Alive)throw new InvalidOperationException("后台已退出。");
+            return await SendAsync(request);
+        }finally{requests.Release();}
+    }
+
+    async Task<string> SendAsync(byte[] request)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
         using var pipe = new NamedPipeClientStream(".", $"StudioMute.Host.{pid}",
@@ -115,7 +144,7 @@ internal sealed class StateReader : IDisposable
         if (!Alive || !GetNamedPipeServerProcessId(pipe.SafePipeHandle, out var server) || server != pid)
             throw new InvalidOperationException("后台身份已改变。");
         pipe.ReadMode = PipeTransmissionMode.Message;
-        await pipe.WriteAsync(Query, token);
+        await pipe.WriteAsync(request, token);
         int bytes = await pipe.ReadAsync(buffer, token);
         if (bytes == 0 || !pipe.IsMessageComplete) throw new InvalidDataException("后台响应不完整。");
         await pipe.WriteAsync(Ack, token);
@@ -123,7 +152,7 @@ internal sealed class StateReader : IDisposable
         var root = response.RootElement;
         if (!root.TryGetProperty("Ok", out var result))
             throw new InvalidOperationException(root.GetProperty("Err").GetString());
-        return JsonSerializer.Deserialize<string[]>(result.GetString()!) ?? [];
+        return result.GetString()??throw new InvalidDataException("后台响应为空。");
     }
 
     public void Dispose()

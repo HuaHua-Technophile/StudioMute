@@ -1,7 +1,7 @@
 ﻿[Setup]
 AppId={{4C735B01-94D1-4DBD-9D7C-3E8DC9C12B4B}
 AppName=StudioMute
-AppVersion=0.8.8
+AppVersion=0.9.0
 AppPublisher=StudioMute contributors
 DefaultDirName={localappdata}\Programs\StudioMute
 DisableDirPage=yes
@@ -15,7 +15,7 @@ MinVersion=10.0.19041
 SetupIconFile=assets\StudioMute.ico
 UninstallDisplayIcon={app}\StudioMute.Settings.exe
 OutputDir=release
-OutputBaseFilename=StudioMute-0.8.8-Setup-x64
+OutputBaseFilename=StudioMute-0.9.0-Setup-x64
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
@@ -27,12 +27,6 @@ Name: "hostmidi"; Description: "Studio One host: save permanent MIDI ports and s
 Name: "boundmidi"; Description: "Existing Studio One binding: keep permanent MIDI ports and automatic Windows MIDI Service after uninstall (admin)"; Check: ExistingHost
 [Files]
 Source: "dist\App.xbf"; DestDir: "{app}"; Flags: ignoreversion
-Source: "dist\SharpGen.Runtime.COM.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "dist\SharpGen.Runtime.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "dist\Vortice.Direct3D11.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "dist\Vortice.DirectX.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "dist\Vortice.DXGI.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "dist\Vortice.Mathematics.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "dist\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "dist\Microsoft.Graphics.Canvas.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "dist\Microsoft.Graphics.Canvas.Interop.dll"; DestDir: "{app}"; Flags: ignoreversion
@@ -87,6 +81,12 @@ Source: "dist\Windows.Devices.Midi2.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "dist\Windows.Devices.Midi2.LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "dist\WinRT.Runtime.dll"; DestDir: "{app}"; Flags: ignoreversion
 [InstallDelete]
+Type: files; Name: "{app}\Vortice.Direct3D11.dll"; Check: RetiredRenderer('Vortice.Direct3D11.dll', 'EAD89D0F9C475527ABCB373C10B1D04C2BFA727070F126105430040B525AE2BC')
+Type: files; Name: "{app}\Vortice.DirectX.dll"; Check: RetiredRenderer('Vortice.DirectX.dll', '8DF93389DE7C8A89A9B0E7EFECF3F9F469F354668D0523781E7080BC325DB525')
+Type: files; Name: "{app}\Vortice.DXGI.dll"; Check: RetiredRenderer('Vortice.DXGI.dll', '6265AA8BA6888CF8E57EECDACD7EB628694787A2D78B26721A1109F218C4EDEC')
+Type: files; Name: "{app}\Vortice.Mathematics.dll"; Check: RetiredRenderer('Vortice.Mathematics.dll', 'A553C1C90D2D8BDE2D7613306B994B585ACF22284BE009F4151381F7308476CB')
+Type: files; Name: "{app}\SharpGen.Runtime.COM.dll"; Check: RetiredRenderer('SharpGen.Runtime.COM.dll', '35282958014C210BFDE28399C9FA3841B6D51F81FF1DA23AD0EDAD985DFA5B0C')
+Type: files; Name: "{app}\SharpGen.Runtime.dll"; Check: RetiredRenderer('SharpGen.Runtime.dll', '0DC12AB829852555CCC9D8193E4422CD4CA389741DE0A54A189DE8A1C9B6BF4A')
 Type: files; Name: "{userdesktop}\StudioMute.lnk"; Check: RemoveDesktopShortcut
 [Icons]
 Name: "{userprograms}\StudioMute"; Filename: "{app}\StudioMute.Settings.exe"; WorkingDir: "{app}"; IconFilename: "{app}\StudioMute.ico"; AppUserModelID: "StudioMute.Desktop.Settings"; Comment: "StudioMute - Studio One"; Flags: uninsneveruninstall
@@ -95,7 +95,23 @@ Name: "{userdesktop}\StudioMute"; Filename: "{app}\StudioMute.Settings.exe"; Wor
 Filename: "{app}\StudioMute.Settings.exe"; Description: "{cm:LaunchProgram,StudioMute}"; Flags: postinstall nowait skipifsilent unchecked
 [Code]
 var
-  BoundHost, Provisioned, RebootForMidi: Boolean;
+  BoundHost, Provisioned, RebootForMidi, Upgrading: Boolean;
+
+// Only remove known, unmodified binaries from a registered in-place upgrade.
+function RetiredRenderer(const Name, Digest: String): Boolean;
+var
+  FilePath: String;
+begin
+  Result := False;
+  if not Upgrading then Exit;
+  FilePath := AddBackslash(ExpandConstant('{app}')) + Name;
+  if not FileExists(FilePath) then Exit;
+  try
+    Result := CompareText(GetSHA256OfFile(FilePath), Digest) = 0;
+  except
+    Log('Skipped unreadable retired file: ' + Name);
+  end;
+end;
 
 
 function PortableFolder: Boolean;
@@ -293,6 +309,7 @@ begin
       Result := 'Uninstall the existing StudioMute installation before changing its location.';
   end
   else Result := CheckFreshTarget;
+  Upgrading := (RegisteredDir <> '') and (Result = '');
   if Result <> '' then Exit;
   Result := CheckShortcut(ExpandConstant('{userprograms}\StudioMute.lnk'));
   if (Result = '') and WizardIsTaskSelected('desktopicon') then
