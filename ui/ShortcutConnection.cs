@@ -15,22 +15,24 @@ sealed partial class SettingsWindow
         CheckSnapshot(snapshot);
         if(!snapshot.verified)
             throw new InvalidOperationException("无法确认当前工程。请打开已保存的工程，并在机架电脑上运行 StudioMute 后台。");
-        if(snapshot.bankSize>8||snapshot.song!=r.song||
-           !r.MatchesChannels((index,id)=>snapshot.tracks.Any(track=>track.index==index&&track.id==id)))
-            throw new InvalidOperationException("工程或通道已变化，请返回控制面板重新绑定。");
+        if(snapshot.song!=r.song)
+            throw new InvalidOperationException($"当前打开的是「{snapshot.song}」。请在 {HostName(r.host)} 打开「{r.song}」，再点「重新连接」。");
+        if(snapshot.bankSize>8)
+            throw new InvalidOperationException("当前控制器分组超过 8 路，请在 Studio One 调整分组后重新连接。");
+        if(!r.MatchesChannels((index,id)=>snapshot.tracks.Any(track=>track.index==index&&track.id==id)))
+            throw new InvalidOperationException("原位置上的通道已变化。请在 Studio One 保存工程，再点「更改通道」重新选择。");
     }
 
     Rule? shortcutRule;
     FrameworkElement ConnectionAction(Rule rule){
         if(!TargetBound(rule))return Note("请从当前工程重新选择通道。");
-        if(shortcutRule==rule)return new Border{Visibility=Visibility.Collapsed};
-        var connect=Btn("连接并设置快捷键",()=>{
+        var connect=Btn("设置快捷键",()=>{
             selected=all.IndexOf(rule);
             shortcutRule=rule;
-            device=rule.host;targetChosen=true;draftHost="";editingAddress=false;
-            Render();
+            expandKeys=rule;
+            GoBinding();
         });
-        ToolTipService.SetToolTip(connect,"核对机架后，为该绑定设置快捷键。");
+        ToolTipService.SetToolTip(connect,"连接 Studio One 并核对通道后设置快捷键。");
         return connect;
     }
 
@@ -50,8 +52,8 @@ sealed partial class SettingsWindow
                 if(!Current())return;
                 bool conflict=focusedConflict?.rule==rule;
                 var editor=ShortcutEditor(rule);
-                var fold=Foldout("快捷键（可选）",editor,conflict||(editingRule==rule?rule.Keys().Any(k=>k.Length>0):shortcutExpanded),
-                    open=>shortcutExpanded=open,"快捷键 "+rule.label);
+                var fold=Foldout("快捷键（可选）",editor,conflict||expandKeys==rule||rule.Keys().Any(k=>k.Length>0),
+                    open=>expandKeys=open?rule:null,"快捷键 "+rule.label);
                 panel.Children.Clear();
                 panel.Children.Add(fold);
             }catch(Exception ex){
@@ -63,7 +65,7 @@ sealed partial class SettingsWindow
         _=Check();
         return panel;
     }
-    bool shortcutExpanded=true;
+    Rule? expandKeys;
     async Task VerifyEditedShortcuts(){
         var prior=configVersion==null?Array.Empty<Rule>():ParseRules(configVersion);
         for(int i=0;i<all.Count;i++){

@@ -25,7 +25,7 @@ sealed class Rule
     public string id {get;set;}="";
     [System.Text.Json.Serialization.JsonRequired]
     public string host {get;set;}="local";
-    public string label {get;set;}="AI 人声";
+    public string label {get;set;}="控制规则1--未选择通道";
     public bool enabled {get;set;}=true;
     [System.Text.Json.Serialization.JsonRequired]
     public int track {get;set;}=2;

@@ -119,11 +119,19 @@ sealed partial class SettingsWindow
                 "还不知道通道是否静音。请先点「检查状态」，直接切换可能开启声音。";
             hint.Visibility=hint.Text.Length==0?Visibility.Collapsed:Visibility.Visible;
         });
+        var enable=new CheckBox{Content="启用控制",IsChecked=r.enabled,IsEnabled=bound};
+        AutomationProperties.SetName(enable,"启用控制 "+r.label);
+        ToolTipService.SetToolTip(enable,"可同时勾选多条控制，保存更改后生效。");
+        enable.Click+=(_,_)=>{
+            if(!TargetBound(r)||!all.Contains(r))return;
+            r.enabled=enable.IsChecked==true;
+            Mark();
+        };
         var actions=Row(bound?Badge(idx):Tag("需要重选通道"),popup,edit);
         var controls=Split(Row(toggle,mute,live),inspect);
         controls.Visibility=bound&&r.enabled?Visibility.Visible:Visibility.Collapsed;
-        var row=Col(Split(label,actions),Split(target,bound?ConnectionAction(r):Btn("重新选择通道",()=>ChooseChannels(r),true)),
-            controls,hint,GuidancePanel(r),ShortcutPanel(r));
+        var row=Col(Split(label,actions),Split(target,bound?Row(enable,ConnectionAction(r)):Btn("重新选择通道",()=>ChooseChannels(r),true)),
+            controls,hint,GuidancePanel(r));
         row.Spacing=7;
         return row;
     }
@@ -151,6 +159,7 @@ sealed partial class SettingsWindow
     }
     void EditBinding(Rule r){
         selected=all.IndexOf(r);
+        expandKeys=null;
         if(r.trackId.Length>0)shortcutRule=r;
         GoBinding();
     }
@@ -215,7 +224,7 @@ sealed partial class SettingsWindow
             all.Add(r);
         }
         if(fresh||string.IsNullOrWhiteSpace(r.label))
-            r.label=TruncateLabel(string.Join(" + ",selection.Select(t=>TrackLabel(t,project))),64);
+            r.label=NewControlName(r,string.Join(" + ",selection.Select(t=>TrackLabel(t,project))));
         r.track=main.index;
         r.trackId=main.id;
         r.tracks=selection.Skip(1).Select(t=>t.index).ToArray();
@@ -304,7 +313,9 @@ sealed partial class SettingsWindow
         }
         return PageBar(panel);
     }
+    (Rule owner,Expander list)? channelPicker;
     void Dashboard(){
+        channelPicker=null;
         setupDevice=null;
         confirmedTargets.RemoveWhere(r=>!all.Contains(r));
         if(editingRule!=null&&!all.Contains(editingRule))editingRule=null;
@@ -361,16 +372,23 @@ sealed partial class SettingsWindow
         row.Children.Add(field);
         return row;
     }
-    static string DefaultRuleName(Rule r)=>TruncateLabel(r.song,48)+$" · 通道 {r.track:00}";
+    string NewControlName(Rule owner,string suffix){
+        int n=1;
+        while(all.Any(x=>x!=owner&&x.label.StartsWith($"控制规则{n}--",StringComparison.Ordinal)))n++;
+        return TruncateLabel($"控制规则{n}--{suffix}",64);
+    }
+    string DefaultRuleName(Rule r)=>NewControlName(r,$"{r.song} · {Channels(r)}");
     FrameworkElement BindingEditor(Rule r){
         var name=Input("显示名称",r.label,100,v=>{r.label=v;Mark();},64);
         name.Header=null;
         AutomationProperties.SetName(name,"显示名称");
 
         name.PlaceholderText=r.trackId.Length>0?DefaultRuleName(r):"例如：变声人声、直播伴奏";
-        ToolTipService.SetToolTip(name,"用于控制面板和浮窗，不会修改 Studio One 中的通道名称。");
+        const string nameHelp="这个名称只显示在本机 StudioMute 的控制面板和状态浮窗中。修改它不会给 Studio One 的通道改名。";
+        ToolTipService.SetToolTip(name,nameHelp);
+        AutomationProperties.SetHelpText(name,nameHelp);
         var enable=new CheckBox{Content="启用控制",IsChecked=r.enabled};
-        ToolTipService.SetToolTip(enable,"启用后，面板和快捷键可控制所选通道。勾选本身不会静音。");
+        ToolTipService.SetToolTip(enable,"保存后，可用本机 StudioMute 的控制面板和快捷键操作所选通道。勾选不会立即静音。");
         bool bound=TargetBound(r);
         enable.IsEnabled=bound;
         if(!bound)enable.IsChecked=false;
@@ -389,11 +407,27 @@ sealed partial class SettingsWindow
         string detail=bound?ControlSummary(r):"旧版只记录了位置，请在工程中重选通道。";
         var content=Col(Split(InlineSection("通道控制",Note(detail)),Row(clone,remove,done)),
             Split(InlineField("显示名称",name),enable));
-        var change=Btn(bound?"更改通道":"重新选择通道",()=>ChooseChannels(r),!bound);
-        content.Children.Add(Split(Note(!bound?"重新选择会保留显示名称和快捷键。":
-            r.tracks.Length==0?"仅在工程和通道匹配时生效。":
-            r.group=="exclusive"?$"轮换时只打开一个通道。恢复声音时只打开主通道 {r.track:00}。":
-            "一起静音，一起恢复声音。"),change));
+        var picker=channelPicker is {} current&&current.owner==r?current.list:null;
+        var change=Btn(bound?"更改通道":"重新选择通道",()=>{
+            if(picker==null){ChooseChannels(r);return;}
+            picker.IsExpanded=true;
+            picker.StartBringIntoView();
+        },!bound);
+        if(picker!=null){
+            void SyncAction()=>change.Visibility=picker.IsExpanded?Visibility.Collapsed:Visibility.Visible;
+            picker.RegisterPropertyChangedCallback(Expander.IsExpandedProperty,(_,_)=>SyncAction());
+            SyncAction();
+        }
+        var scope=Note(!bound?"重新选择会保留显示名称和快捷键。":
+            r.tracks.Length==0?$"只控制「{TruncateLabel(r.song,24)}」的 {r.track:00} 号通道。切换工程后不会控制同编号的其他通道。":
+            r.group=="exclusive"?$"轮换时只打开一个通道，恢复时只打开 {r.track:00} 号主通道。切换工程后此组暂停控制。":
+            "所选通道一起静音、一起恢复。切换工程后此组暂停控制。");
+        if(bound){
+            var explanation=$"按键前会核对 {HostName(r.host)} 上的工程「{r.song}」和已保存的通道标识。若位置上的通道已变化，就不会发送该指令。请先在 Studio One 保存工程，再刷新并点击「更改通道」。";
+            ToolTipService.SetToolTip(scope,explanation);
+            AutomationProperties.SetHelpText(scope,explanation);
+        }
+        content.Children.Add(Split(scope,change));
         // Single fresh draft only. Choosing channels must never register a
         // shortcut by itself or silently commit other edits.
         var activate=Btn("启用并保存",()=>{
@@ -473,11 +507,11 @@ sealed partial class SettingsWindow
         }
         var picked=state.Selected;
         rows.Children.Add(Note(target==null?"勾选一个或多个通道，再点「创建控制」。":
-            $"正在修改「{target.label}」。勾选需要的通道，点击「更新通道」后再保存。"));
+            $"正在修改「{target.label}」。勾选需要的通道，点击「确认选择」后再保存。"));
         var status=Note("");
         AutomationProperties.SetLiveSetting(status,Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
         var controls=Col();
-        var apply=Btn(target==null?"创建控制":"更新通道",()=>{
+        var apply=Btn(target==null?"创建控制":"确认选择",()=>{
             if(picked.Count==0)return;
             state.Open=false;
             ApplyChannels(host,project,target,picked.ToArray(),state.Group);
@@ -507,7 +541,7 @@ sealed partial class SettingsWindow
                 AutomationProperties.SetName(primary,"主通道");
                 controls.Children.Add(FormColumns(175,behavior,primary));
             }
-            status.Text=identical?"所选通道和控制方式未改变。":
+            status.Text=identical?"更改通道或控制方式后即可确认。":
                 count==0?"尚未选择通道。":
                 target==null&&!IsStarter&&all.Count>=32?"最多可添加 32 组控制。":
                 count==1?$"已选 {picked[0].index:00} · {picked[0].name}":
@@ -558,6 +592,7 @@ sealed partial class SettingsWindow
             Padding=new Thickness(12),CornerRadius=new CornerRadius(8)
         };
         AutomationProperties.SetName(fold,$"{HostName(host)} 的 Studio One 当前工程 · {project.song}");
+        if(target!=null)channelPicker=(target,fold);
         fold.Expanding+=(_,_)=>state.Open=true;
         fold.Collapsed+=(_,_)=>state.Open=false;
         return fold;
@@ -590,6 +625,7 @@ sealed partial class SettingsWindow
         if(index<0)return false;
         selected=number-1;
         focusedConflict=(rule,index,key,external);
+        editingRule=rule;
         shortcutRule=rule;
         device=rule.host;targetChosen=true;draftHost="";editingAddress=false;
         Go(Desk);

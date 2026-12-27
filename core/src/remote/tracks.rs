@@ -405,9 +405,9 @@ fn target(saved: &Snapshot, track_id: &str, track: u8) -> R<u8> {
         .tracks
         .iter()
         .find(|t| t.index == track as usize)
-        .ok_or("通道已隐藏或移除，请重新绑定")?;
+        .ok_or("通道已隐藏或移除，请保存工程并重新选择通道")?;
     if strip.id != track_id {
-        return Err("通道已重排或隐藏，请重新绑定".into());
+        return Err("原位置上的通道已变化，请保存工程并重新选择通道".into());
     }
     Ok(track)
 }
@@ -430,7 +430,7 @@ pub(super) fn resolve(c: &crate::Config, track: u8) -> R<u8> {
     let index = recent(false)?;
     let (p, verified) = index.choose(Some(&title))?;
     if !verified || song_name(p) != c.song {
-        return Err("当前工程与绑定不一致，已取消控制".into());
+        return Err("当前打开的工程与所选工程不同，请切回原工程后再操作".into());
     }
     group_target(cached(p)?.as_ref(), c, track)
 }

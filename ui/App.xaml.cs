@@ -673,7 +673,7 @@ sealed partial class SettingsWindow : Window
         var r=ActiveRule.Copy();
         r.enabled=false;
         r.id=Guid.NewGuid().ToString("D");
-        r.label=TruncateLabel(ActiveRule.label,61)+" 副本";
+        r.label=NewControlName(r,System.Text.RegularExpressions.Regex.Replace(ActiveRule.label,@"^控制规则[0-9]+--",""));
         r.toggleKey=r.muteKey=r.liveKey=r.holdMuteKey=r.holdLiveKey="";
         if(confirmedTargets.Contains(ActiveRule))confirmedTargets.Add(r);
         all.Add(r);selected=all.Count-1;Mark();GoBinding();
