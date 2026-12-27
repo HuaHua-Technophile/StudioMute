@@ -681,13 +681,45 @@ sealed partial class SettingsWindow : Window
         all.Add(r);selected=all.Count-1;Mark();GoBinding();
     }
     async void RemoveRule(){
-        if(all.Count<=1)return;
+        if(closing||confirming||busy||IsStarter||loadError!=null)return;
         var target=ActiveRule;
+        confirming=true;
         try{
-            var answer=await new ContentDialog{XamlRoot=nav.XamlRoot,Title="移除通道绑定",Content="保存后将停止控制「"+target.label+"」，不会删除 Studio One 中的通道。",CloseButtonText="取消",PrimaryButtonText="移除",DefaultButton=ContentDialogButton.Close}.ShowAsync();
-            if(closing||answer!=ContentDialogResult.Primary||all.Count<=1||!all.Remove(target))return;
-            selected=Math.Max(0,selected-1);refreshers.Clear();Mark();Render();
+            var label=string.IsNullOrWhiteSpace(target.label)?Channels(target):target.label;
+            var answer=await new ContentDialog{
+                XamlRoot=nav.XamlRoot,Title="移除通道绑定",
+                Content=$"移除「{label}」？\n{HostName(target.host)} · {Channels(target)}\n保存更改后生效，不会删除 Studio One 中的通道。",
+                CloseButtonText="取消",PrimaryButtonText="确认移除",DefaultButton=ContentDialogButton.Close
+            }.ShowAsync();
+            if(closing||answer!=ContentDialogResult.Primary||!all.Contains(target))return;
+            if(previewRule==target)EndPreview();
+            refreshers.Clear();
+            all.Remove(target);
+            confirmedTargets.Remove(target);
+            editingRule=firstDraft=focusCard=focusBinding=shortcutRule=null;
+            focusedConflict=null;
+            if(all.Count==0){
+                // The core stores the discovery setting on a disabled root.
+                // Never carry the removed host, channel ID or hotkeys into it.
+                all.Add(new Rule{enabled=false,id=configVersion==null?"":DiscoveryPlaceholderId});
+                projects.Clear();
+                targetChosen=false;
+                device=LocalKey;
+                draftHost="";
+                editingAddress=false;
+                selected=0;
+            }else{
+                selected=Math.Max(0,all.FindIndex(r=>r.host.Equals(target.host,StringComparison.OrdinalIgnoreCase)));
+                device=ActiveRule.host;
+                targetChosen=true;
+                editingAddress=false;
+                draftHost="";
+            }
+            Mark();
+            Render();
+            result.Text=$"已移除「{label}」。点击「保存更改」生效，或点击「撤销更改」恢复。";
         }catch(Exception ex){if(!closing)result.Text="移除未完成。"+ex.Message;}
+        finally{confirming=false;}
     }
     Grid RuleSelector(){
         var chooser=Choice(null!,all.Select((r,i)=>IsStarter?"尚未绑定通道":
@@ -696,7 +728,7 @@ sealed partial class SettingsWindow : Window
         ToolTipService.SetToolTip(chooser,IsStarter?"尚未选择设备和通道":$"{ActiveRule.label} · {HostName(ActiveRule.host)} · {Channels(ActiveRule)}");
         if(IsStarter)return Split(chooser,Btn("选择通道",()=>{Go(Desk);FocusSetup();}));
         chooser.VerticalAlignment=VerticalAlignment.Center;
-        var remove=Btn("移除",RemoveRule);remove.IsEnabled=all.Count>1;
+        var remove=Btn("移除",RemoveRule);
         return Split(chooser,Row(Btn("编辑绑定",GoBinding),Btn("新增绑定",()=>{Go(Desk);FocusSetup();}),Btn("复制",CopyBinding),remove));
     }
     static bool ColorValid(string? s)=>s is {Length:7} && s[0]=='#'&&s.AsSpan(1).IndexOfAnyExcept("0123456789abcdefABCDEF".AsSpan())<0;

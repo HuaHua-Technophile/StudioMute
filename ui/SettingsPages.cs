@@ -344,7 +344,7 @@ sealed partial class SettingsWindow
         AutomationProperties.SetName(done,"返回列表");
         ToolTipService.SetToolTip(done,"返回控制面板，保留未保存的编辑");
         var clone=Btn("复制",()=>{selected=all.IndexOf(r);CopyBinding();});clone.IsEnabled=all.Count<32;
-        var remove=Btn("移除",()=>{selected=all.IndexOf(r);RemoveRule();});remove.IsEnabled=all.Count>1;
+        var remove=Btn("移除",()=>{selected=all.IndexOf(r);RemoveRule();});
         enable.VerticalAlignment=VerticalAlignment.Bottom;
         var content=Col(Split(Text("通道控制",17,true),Row(clone,remove,done)),
             Split(InlineField("显示名称",name),enable));

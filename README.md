@@ -3,7 +3,7 @@
 <a name="studiomute-062"></a>
 <div align="center">
 
-# StudioMute 0.9.19
+# StudioMute 0.9.20
 
 </div>
 
@@ -52,6 +52,8 @@ A channel binding links a computer and one or more mixer channels to optional sh
 7. Enable the desired rules and choose **保存更改** or press Ctrl+S. Use **撤销更改** to reload saved rules. Appearance and startup preferences are independent. Close the settings window while keeping the tray process running. Double-click the tray icon for settings or right-click to quit. Settings persist in %APPDATA%/StudioMute/config.json. Opening Settings starts the saved listener or reuses the existing one. With no valid configuration the tray stays idle. Closing Settings leaves the listener running. Use the tray exit command to close both. No startup entry is added automatically.
 
 ## Editing and troubleshooting
+
+- To remove a binding, including the last one, select **编辑绑定 → 移除 → 确认移除** and then **保存更改**. Use **撤销更改** before saving to restore the saved list. The Studio One song and mixer channels are untouched.
 
 - **采用建议** fills a shortcut that is unused in your rules. Saving checks Windows registration. If registration fails, Settings takes you to the conflicting field. **选取应用** lists applications with windows in your session.
 - **状态浮窗** lets you choose when and where to display the indicator, its style and its size. Use **预览** to check your changes before saving.
