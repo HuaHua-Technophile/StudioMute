@@ -57,6 +57,33 @@ sealed partial class SettingsWindow
             return b;
         }
         var drop=ActionButton("展开电脑列表","\uE70D");
+        // Keep the native clear button and text hit area separate from the chevron.
+        var clearBrush=new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        foreach(var key in new[]{"TextControlBackground","TextControlBackgroundPointerOver",
+            "TextControlBackgroundFocused","TextControlBorderBrush","TextControlBorderBrushPointerOver",
+            "TextControlBorderBrushFocused"})box.Resources[key]=clearBrush;
+        drop.Width=32;
+        drop.Height=32;
+        drop.Background=clearBrush;
+        drop.BorderThickness=new Thickness(0);
+        drop.Content=Icon("\uE70D",12);
+        var input=Split(box,drop);
+        input.ColumnSpacing=0;
+        var frame=new Border{CornerRadius=new CornerRadius(5),Child=input,
+            BorderThickness=new Thickness(1),BorderBrush=new SolidColorBrush(Ink(0x888888,76))};
+        void PaintFrame(){
+            frame.Background=new SolidColorBrush(Ink(box.ActualTheme==ElementTheme.Dark?0xFFFFFFu:0u,16));
+        }
+        box.ActualThemeChanged+=(_,_)=>PaintFrame();
+        box.Loaded+=(_,_)=>PaintFrame();
+        Action<string>? pendingAction=null;
+        const string prompt="选择电脑，或输入 SSH 别名、主机名、IP";
+        void CancelAction(){
+            if(pendingAction==null)return;
+            pendingAction=null;
+            box.PlaceholderText=prompt;
+            result.Text="已取消设备操作。";
+        }
         var refresh=ActionButton("刷新设备","\uE72C");
 
         bool Current()=>!closing&&page==Desk&&box==setupDevice&&box.IsLoaded;
@@ -75,6 +102,7 @@ sealed partial class SettingsWindow
             generation++;
             navigating=false;
             dismissed=true;
+            CancelAction();
             box.IsSuggestionListOpen=false;
         }
         // Blank areas cannot take focus. Move it only if the click has not
@@ -210,10 +238,13 @@ sealed partial class SettingsWindow
                 if(!StoreUi()){personal.hosts=previous;return;}
             }
             submitted=true;
-            editingAddress=false;
+            var action=pendingAction;
+            if(action==null)editingAddress=false;
             draftHost="";
             box.IsSuggestionListOpen=false;
-            SelectTarget(host,true);
+            pendingAction=null;
+            if(action==null)SelectTarget(host,true);
+            else action(host);
         };
         // Focus moves before Click, which can already dismiss the popup.
         drop.AddHandler(UIElement.PointerPressedEvent,new PointerEventHandler((_,_)=>closeOnClick=box.IsSuggestionListOpen),true);
@@ -228,9 +259,9 @@ sealed partial class SettingsWindow
             box.Focus(FocusState.Programmatic);
             Show(true);
         };
-        var actions=Row(drop,refresh);
+        var actions=Row(refresh);
         actions.Spacing=6;
-        if(targetChosen||!first){
+        {
             var host=device;
             var more=ActionButton("更多操作","\uE712");
             var menu=new MenuFlyout();
@@ -245,10 +276,27 @@ sealed partial class SettingsWindow
                 refreshers.Add(()=>status.IsEnabled=!dirty&&loadError==null&&configVersion!=null);
                 menu.Items.Add(status);
             }
-            if(targetChosen){
-                Option(first?"手动绑定":"新增规则","\uE710",()=>CreateDeviceRule(host),first||all.Count<32);
-                Option("探测设备","\uE9D9",()=>_=Run("probe",new Rule{host=host}));
+            void ForTarget(string task,Action<string> action){
+                if(targetChosen&&!editingAddress){action(host);return;}
+                // Wait for the flyout to close before focusing the picker.
+                menu.Closed+=Resume;
+                void Resume(object? sender,object args){
+                    menu.Closed-=Resume;
+                    if(!Current()||busy)return;
+                    pendingAction=action;
+                    box.PlaceholderText=$"选择要{task}的电脑";
+                    result.Text=$"请选择机架电脑以{task}，按 Esc 取消。";
+                    FocusSetup();
+                }
             }
+            Option("手动绑定","\uE710",()=>ForTarget("手动绑定",h=>{
+                if(!targetChosen||editingAddress){editingAddress=false;SelectTarget(h);}
+                CreateDeviceRule(h);
+            }),first||all.Count<32);
+            Option("探测设备","\uE9D9",()=>ForTarget("探测",h=>{
+                if(!targetChosen||editingAddress){editingAddress=false;SelectTarget(h);}
+                _=Run("probe",new Rule{host=h});
+            }));
             if(targetChosen&&personal.hosts.Contains(host,StringComparer.OrdinalIgnoreCase)){
                 Option("忘记设备","\uE74D",()=>{
                     var previous=personal.hosts;
@@ -265,6 +313,8 @@ sealed partial class SettingsWindow
             more.Flyout=menu;
             actions.Children.Add(more);
         }
-        return Split(box,actions);
+        var line=Split(frame,actions);
+        line.ColumnSpacing=6;
+        return line;
     }
 }
