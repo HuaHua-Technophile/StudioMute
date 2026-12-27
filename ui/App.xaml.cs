@@ -105,15 +105,12 @@ sealed partial class SettingsWindow : Window
     static string Channels(Rule r)=>"通道 "+string.Join("、",r.tracks.Prepend(r.track).Select(t=>t.ToString("00")));
     // Shared dimensions are in effective pixels. Let WinUI measure the viewport at the current DPI.
     const double PageWidth=1140,PageInset=16,SectionGap=12,ControlGap=8;
-    readonly StackPanel shell=new(){Spacing=SectionGap,MaxWidth=PageWidth,Padding=new Thickness(PageInset,14,PageInset,16)};
-    readonly StackPanel area=new(){Spacing=SectionGap};
-    readonly TextBlock heading=Text("控制面板",24,true);
+    readonly StackPanel area=new(){Spacing=SectionGap,MaxWidth=PageWidth,Padding=new Thickness(PageInset,14,PageInset,16)};
     readonly ProgressBar progress=new(){IsIndeterminate=true,Visibility=Visibility.Collapsed,Height=3,VerticalAlignment=VerticalAlignment.Top};
     readonly Button revert,save;
-    readonly TextBlock summary=Note("");
     readonly TextBlock result=Text("",13);
-    readonly TextBlock resident=Text("检测后台…",13,true);
-    readonly TextBlock saveState=Note("配置已加载");
+    readonly TextBlock connectionWarning=Text("后台未连接",13,true);
+    void SetDisconnected(bool value)=>connectionWarning.Visibility=value?Visibility.Visible:Visibility.Collapsed;
     readonly ScrollViewer scroll=new(){HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,
         HorizontalScrollMode=ScrollMode.Disabled,HorizontalContentAlignment=HorizontalAlignment.Stretch};
     readonly NavigationView nav=new(){IsBackButtonVisible=NavigationViewBackButtonVisible.Collapsed,IsSettingsVisible=false,PaneDisplayMode=NavigationViewPaneDisplayMode.Auto,ExpandedModeThresholdWidth=850,OpenPaneLength=202,AlwaysShowHeader=false};
@@ -186,12 +183,12 @@ sealed partial class SettingsWindow : Window
     string device=LocalKey;
     StackPanel footer=null!;
     const int Desk=0,Overlay=1,Appearance=2,Logs=3,About=4;
-    static readonly (string title,string glyph,string subtitle)[] Pages=[
-        ("控制面板","\uE80F","静音状态以机架反馈为准。"),
-        ("状态浮窗","\uE8B9","设置样式、位置和显示时机。"),
-        ("外观设置","\uE771","主题同步到托盘，背景仅用于设置窗口。"),
-        ("反馈与日志","\uE939","发送前可预览报告内容。"),
-        ("关于","\uE946","Studio One 混音器快捷控制工具")];
+    static readonly (string title,string glyph)[] Pages=[
+        ("控制面板","\uE80F"),
+        ("状态浮窗","\uE8B9"),
+        ("外观设置","\uE771"),
+        ("反馈与日志","\uE939"),
+        ("关于","\uE946")];
 
     public SettingsWindow(){
         Title="StudioMute";AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory,"StudioMute.ico"));
@@ -207,42 +204,19 @@ sealed partial class SettingsWindow : Window
         NormalizeAppearance();
         InitPreview();
         nav.PaneHeader=Row(new Image{Width=27,Height=27,Source=new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(new Uri(Path.Combine(AppContext.BaseDirectory,"StudioMute.png")))},Text("StudioMute",18,true));
-        foreach(var (title,glyph,_) in Pages)nav.MenuItems.Add(new NavigationViewItem{Content=title,Icon=Icon(glyph),Tag=nav.MenuItems.Count});
+        foreach(var (title,glyph) in Pages)nav.MenuItems.Add(new NavigationViewItem{Content=title,Icon=Icon(glyph),Tag=nav.MenuItems.Count});
         startupMode.SelectionChanged+=(_,_)=>StartupHint();
         startupRole.SelectionChanged+=(_,_)=>StartupHint();
         StartupHint();
-        var titles=new Grid{ColumnSpacing=SectionGap,RowSpacing=3,VerticalAlignment=VerticalAlignment.Center};
-        titles.RowDefinitions.Add(new(){Height=GridLength.Auto});
-        titles.RowDefinitions.Add(new(){Height=GridLength.Auto});
-        titles.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
-        titles.ColumnDefinitions.Add(new());
-        Grid.SetColumn(summary,1);
-        titles.Children.Add(heading);
-        titles.Children.Add(summary);
-        var badges=Col(resident,saveState);
-        badges.Spacing=3;
-        badges.VerticalAlignment=VerticalAlignment.Center;
-        resident.TextAlignment=saveState.TextAlignment=TextAlignment.Right;
-        badges.HorizontalAlignment=HorizontalAlignment.Right;
-        var header=GlassCard(Split(titles,badges));
-        bool? stacked=null;
-        header.SizeChanged+=(_,args)=>{
-            bool narrow=args.NewSize.Width<710;
-            if(stacked==narrow)return;
-            stacked=narrow;
-            Grid.SetColumn(summary,narrow?0:1);
-            Grid.SetRow(summary,narrow?1:0);
-            Grid.SetColumnSpan(summary,narrow?2:1);
-        };
-        shell.Children.Add(header);
-        shell.Children.Add(area);scroll.Content=shell;
+        scroll.Content=area;
         result.IsTextSelectionEnabled=true;
         AutomationProperties.SetLiveSetting(result,Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
         save=Btn("保存更改",PrimaryAction,true);
         revert=Btn("撤销更改",RevertRules);
         ToolTipService.SetToolTip(revert,"重新读取已保存的规则，不影响外观和启动设置");
+        SetDisconnected(false);
         ruleActions=Row(revert,save);
-        var statusLine=Split(new ScrollViewer{MaxHeight=74,Content=result,VerticalAlignment=VerticalAlignment.Center},ruleActions);
+        var statusLine=Split(new ScrollViewer{MaxHeight=74,Content=result,VerticalAlignment=VerticalAlignment.Center},Row(connectionWarning,ruleActions));
         statusLine.MaxWidth=PageWidth;
         statusLine.Padding=new Thickness(PageInset,9,PageInset,9);
         footer=Col(statusLine);
@@ -341,12 +315,12 @@ sealed partial class SettingsWindow : Window
         try{
             var status=(await Call("ensure",ActiveRule)).GetString();
             if(closing)return;
-            resident.Text=loadError!=null?"未加载规则":status=="RUNNING"?"后台已连接":"后台待命";
+            SetDisconnected(false);
             if(loadError==null && !dirty && page==Desk)
                 result.Text=status=="IDLE"&&configVersion!=null?"后台待命。检查快捷键后可重新应用规则。":
                     configVersion==null?"输入地址后按 Enter 连接。":"关闭窗口后后台继续运行。完全退出请右键托盘图标。";
         }catch(Exception ex){
-            if(!closing){resident.Text="后台未连接";result.Text="后台启动失败。"+ex.Message;}
+            if(!closing){SetDisconnected(true);result.Text="后台启动失败。"+ex.Message;}
         }
     }
     async Task InspectLocal(){
@@ -369,11 +343,9 @@ sealed partial class SettingsWindow : Window
             // Saving discovery alone also writes a disabled placeholder. Its channel was never confirmed.
             foreach(var r in all)
                 if(r.enabled && r.trackId.Length==0) confirmedTargets.Add(r);
-            if(configVersion==null)saveState.Text="尚无规则";
         }catch(Exception ex){
             all.Clear();all.Add(new(){enabled=false});
             loadError="配置读取失败，请先备份并修复配置。"+ex.Message;
-            saveState.Text="配置无效";resident.Text="控制已停用";
         }
         try{
             preferenceVersion=ReadJson(Personal);
@@ -425,8 +397,8 @@ sealed partial class SettingsWindow : Window
         recheckEdits.Stop();
         recheckEdits.Start();
         if(!dirty){
-            epoch++;states=[];resident.Text="正在编辑";dirty=true;
-            saveState.Text="规则未保存";UpdateRuleActions();
+            epoch++;states=[];dirty=true;
+            UpdateRuleActions();
         }
         result.Text=loadError??"修改尚未生效。按 Ctrl+S 保存全部规则。";RefreshBadges();
     }
@@ -440,8 +412,6 @@ sealed partial class SettingsWindow : Window
         if(JsonSerializer.Serialize(prior)!=JsonSerializer.Serialize(all))return false;
         dirty=false;
         recheckEdits.Stop();
-        saveState.Text=configVersion==null?"尚无规则":"已保存";
-        resident.Text=configVersion==null?"尚未配置":"正在读取状态";
         if(page is Desk or Overlay)result.Text="已恢复原值，无需保存。";
         UpdateRuleActions();
         RefreshBadges();
@@ -471,7 +441,6 @@ sealed partial class SettingsWindow : Window
         if(page==About)result.Text="关闭设置后，后台仍会运行。要完全退出，请右键单击托盘图标。";
         if(page==Appearance && !appearancePending)result.Text=preferenceError??AppearanceHint;
         else if(page!=Appearance && result.Text==AppearanceHint)result.Text=loadError??"选择规则后可编辑音轨、快捷键与浮窗。";
-        heading.Text=Pages[page].title;summary.Text=page==Desk&&IsStarter&&!targetChosen?"选择机架电脑后，自动读取 Studio One 工程。":Pages[page].subtitle;
         if(loadError!=null&&page is Desk or Overlay){
             // Never expose the fallback Rule as an editable target. Keep
             // diagnostics and the option to turn off login startup accessible.
@@ -657,8 +626,8 @@ sealed partial class SettingsWindow : Window
            data.tracks.Where(t=>t.index>0).GroupBy(t=>t.index).Any(g=>g.Count()>1))
             throw new FormatException("机架返回的工程快照无效，请重新读取。");
     }
-    void DropStates(string text){
-        states=[];resident.Text=text;UpdateRuleActions();RefreshBadges();
+    void DropStates(){
+        states=[];UpdateRuleActions();RefreshBadges();
     }
 
     static FontIcon Icon(string glyph,int size=16)=>new(){Glyph=glyph,FontSize=size,VerticalAlignment=VerticalAlignment.Center};
@@ -875,9 +844,8 @@ sealed partial class SettingsWindow : Window
             foreach(var r in all)if(r.enabled&&r.trackId.Length==0)confirmedTargets.Add(r);
             editingRule=null;firstDraft=null;configVersion=current;dirty=false;loadError=null;
             device=ActiveRule.host;targetChosen=SingleBoundHost();
-            resident.Text="正在读取状态";saveState.Text=current==null?"尚无规则":"配置已加载";
             Render();
-            if(current!=null)await RefreshStates();else resident.Text="尚未配置";
+            if(current!=null)await RefreshStates();else SetDisconnected(false);
             if(!closing&&!dirty){
                 result.Text=discard?"已撤销未保存的规则修改。":"已读取最新规则。";
                 if(current!=null&&states.Length!=all.Count)
@@ -928,12 +896,11 @@ sealed partial class SettingsWindow : Window
             var next=currentStates.Length==all.Count?currentStates:[];
             if(!states.AsSpan().SequenceEqual(next))states=next;
             ClearResolvedGuidance();
-            var message=states.Length==0?"后台待命":$"后台已连接   ·   {all.Count(r=>r.enabled)} 条启用";
-            if(resident.Text!=message)resident.Text=message;
+            SetDisconnected(false);
         }
         catch(Exception ex){if(!closing&&rev==epoch){
             if(states.Length!=0)states=[];
-            if(resident.Text!="后台未连接")resident.Text="后台未连接";
+            SetDisconnected(true);
             // The resident rejects a changed channel, host, ID or enabled
             // flag before returning states. Check disk on that error path too.
             // Keep the normal path at one disk read per poll.
@@ -1048,7 +1015,7 @@ sealed partial class SettingsWindow : Window
                 for(int i=0;i<rows.Length;i++)all[i].id=rows[i].id;
                 configVersion=saved;firstDraft=null;needsReload=false;ClearRuleGuidance();
                 editingRule=null;projects.Clear();
-                dirty=false;saveState.Text="已保存";states=[];Render();
+                dirty=false;states=[];Render();
             }
             result.Text=response switch{
                 "MUTED"=>$"{r.label}  ·  {DateTime.Now:HH:mm:ss} 已确认静音。",
@@ -1059,7 +1026,7 @@ sealed partial class SettingsWindow : Window
                 _=>cmd=="save"?(all.Any(x=>x.enabled)?$"已保存，{all.Count(x=>x.enabled)} 条规则启用。":"已保存，当前未启用控制规则。"):response};
         }catch(Exception ex){
             if(closing)return;
-            if(cmd is "mute" or "live" or "toggle" or "save")DropStates("状态未确认");
+            if(cmd is "mute" or "live" or "toggle" or "save")DropStates();
             if(cmd=="tracks"){
                 var host=(source??ActiveRule).host;
                 projects.Remove(host);
