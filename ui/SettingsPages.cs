@@ -105,12 +105,12 @@ sealed partial class SettingsWindow
         button.VerticalAlignment=VerticalAlignment.Center;
         return button;
     }
-    static Grid DetailActions(FrameworkElement detail,FrameworkElement tools){
+    static Grid DetailActions(FrameworkElement detail,FrameworkElement tools,double minimum=540){
         var grid=Split(detail,tools);
         grid.RowDefinitions.Add(new(){Height=GridLength.Auto});
         grid.RowDefinitions.Add(new(){Height=GridLength.Auto});
         grid.SizeChanged+=(_,e)=>{
-            bool wrap=e.NewSize.Width<540;
+            bool wrap=e.NewSize.Width<minimum;
             Grid.SetColumn(tools,wrap?0:1);
             Grid.SetRow(tools,wrap?1:0);
             Grid.SetColumnSpan(tools,wrap?2:1);
@@ -319,14 +319,14 @@ sealed partial class SettingsWindow
         var panel=Col(line);
         if(!first&&!targetChosen)panel.Children.Add(Note("选择机架电脑，查看这台电脑已绑定的通道。"));
         if(targetChosen&&editingRule==null&&!projects.ContainsKey(device)&&!deviceInfo.ContainsKey(device))
-            panel.Children.Add(Note("点击刷新读取当前工程。更换工程请先在 Studio One 中打开并保存。"));
+            panel.Children.Add(Note("点击「读取工程通道」。更换工程请先在 Studio One 中打开并保存。"));
         if(targetChosen){
             var host=device;
             bool local=host==LocalKey;
             var info=deviceInfo.GetValueOrDefault(host);
             bool localStudio=local&&HasStudioOne(info);
             if(!projects.ContainsKey(host)&&info!=null){
-                if(local&&!localStudio)panel.Children.Add(Note("本机未检测到 Studio One。请选择机架电脑，或安装后刷新。"));
+                if(local&&!localStudio)panel.Children.Add(Note("本机未检测到 Studio One。请选择机架电脑，或安装后点「探测设备」。"));
                 else if(!local)panel.Children.Add(Note(info));
             }
             if(localStudio){
@@ -445,7 +445,7 @@ sealed partial class SettingsWindow
             r.group=="exclusive"?$"轮换时只打开一个通道，恢复时只打开 {r.track:00} 号主通道。切换工程后此组暂停控制。":
             "所选通道一起静音、一起恢复。切换工程后此组暂停控制。");
         if(bound){
-            var explanation=$"按键前会核对 {HostName(r.host)} 上的工程「{r.song}」和已保存的通道标识。若位置上的通道已变化，就不会发送该指令。请先在 Studio One 保存工程，再刷新并点击「更改通道」。";
+            var explanation=$"按键前会核对 {HostName(r.host)} 上的工程「{r.song}」和已保存的通道标识。若位置上的通道已变化，就不会发送该指令。请先在 Studio One 保存工程，再点「更改通道」。";
             ToolTipService.SetToolTip(scope,explanation);
             AutomationProperties.SetHelpText(scope,explanation);
         }
@@ -918,7 +918,7 @@ sealed partial class SettingsWindow
         colorField.ColumnSpacing=8;
         return colorField;
     }
-    bool overlayDetailsOpen;
+
     void OverlayPage(){
         var r=ActiveRule;
         var ids=SpecialScreens.Concat(screens).Append(r.screen).Distinct().ToArray();
@@ -942,7 +942,7 @@ sealed partial class SettingsWindow
             if(v){drag.IsChecked=false;r.draggable=false;}
             Mark();
         });
-        var interactions=Split(Note("拖动与鼠标穿透互斥。预览结束自动保存位置，有其他修改时请一起保存。"),Row(drag,pass));
+        var interactions=DetailActions(Note("拖动与鼠标穿透只能选一项。预览结束自动保存位置，有其他修改时请一起保存。"),Row(drag,pass));
         var anchor=Note("");
         NumberBox[] boxes=[Num("水平偏移 · px",r.x,0,8192,v=>r.x=v),Num("垂直偏移 · px",r.y,0,8192,v=>r.y=v),
             Num("字号 · px",r.size,12,64,v=>r.size=v),Num("圆角 · px",r.radius,0,128,v=>r.radius=v)];
@@ -975,7 +975,7 @@ sealed partial class SettingsWindow
                 b.IsEnabled=!edge;b.Content=on?"●":"○";
                 b.Style=on?(Style)Application.Current.Resources["AccentButtonStyle"]:null;
                 AutomationProperties.SetHelpText(b,on?"已选中":"");
-                if(on)anchor.Text="位置 · "+Anchors[i];
+                if(on)anchor.Text=Anchors[i];
             }
             if(edge)anchor.Text=$"四周边框 · {r.size/4} px";
             string target=!SpecialScreens.Contains(r.screen)&&!screens.Contains(r.screen)?"未检测到指定显示器，暂用主屏。":"";
@@ -1006,11 +1006,11 @@ sealed partial class SettingsWindow
         area.Children.Add(PageBar(InlineSection("位置与大小",anchor,"\uE740"),DetailActions(metrics,board),interactions));
         var details=Col(
             FormColumns(146,Tint("静音",r.color,v=>r.color=v),Tint("开启",r.liveColor,v=>r.liveColor=v),Tint("异常",r.warnColor,v=>r.warnColor=v)),
-            Split(Num("不透明度 · %",r.opacity,20,100,v=>r.opacity=v),
+            DetailActions(Num("不透明度 · %",r.opacity,20,100,v=>r.opacity=v),
                 Row(Check("始终置顶",r.topmost,v=>{r.topmost=v;Mark();}),Check("渐显动画",r.animate,v=>{r.animate=v;Mark();}))),
-            Split(Note("隐藏效果取决于捕获方式，直播前请检查实际画面。"),
+            DetailActions(Note("隐藏效果取决于捕获方式，直播前请检查实际画面。"),
                 Check("尝试从录屏和直播中隐藏",r.excludeCapture,v=>{r.excludeCapture=v;Mark();})));
-        area.Children.Add(PageBar(Foldout("颜色、透明度与录屏",details,overlayDetailsOpen,v=>overlayDetailsOpen=v)));
+        area.Children.Add(PageBar(Row(Icon("\uE790"),Text("颜色、透明度与录屏",17,true)),details));
     }
     FrameworkElement? startupCard;
     ContentControl? startupActions;

@@ -235,7 +235,7 @@ sealed partial class SettingsWindow : Window
                         needsReload?"绑定已更改，请重新读取。":
                         index==Desk?"关闭设置后，后台仍会运行。":
                         configVersion==null?"浮窗可先预览，绑定通道并启用后生效。":
-                        "切换绑定不会改变机架的静音状态。");
+                        "切换控制规则只更改浮窗的设置对象，不会切换静音。");
                 if(page==Overlay && index!=Overlay)EndPreview();
                 var previous=page;
                 page=index;Render();scroll.ChangeView(null,0,null,true);
@@ -469,7 +469,7 @@ sealed partial class SettingsWindow : Window
             if(page==Desk)AddStartupCard();
             return;
         }
-        if(page==Overlay)area.Children.Add(RuleSelector());
+        if(page==Overlay)area.Children.Add(PageBar(RuleSelector()));
         switch(page){
             case Desk:Dashboard();break;
             case Overlay:OverlayPage();break;
@@ -733,12 +733,12 @@ sealed partial class SettingsWindow : Window
     Grid RuleSelector(){
         var chooser=Choice(null!,all.Select((r,i)=>IsStarter?"尚未绑定通道":
             $"{i+1:00}   {r.label}   ·   {HostName(r.host)}   ·   {Channels(r)}").ToArray(),selected,i=>{if(i!=selected){selected=i;Render();}});
-        AutomationProperties.SetName(chooser,"当前绑定");
+        AutomationProperties.SetName(chooser,"当前控制规则");
         ToolTipService.SetToolTip(chooser,IsStarter?"尚未选择设备和通道":$"{ActiveRule.label} · {HostName(ActiveRule.host)} · {Channels(ActiveRule)}");
         if(IsStarter)return Split(chooser,Btn("选择通道",()=>{Go(Desk);FocusSetup();}));
         chooser.VerticalAlignment=VerticalAlignment.Center;
         var remove=Btn("移除",RemoveRule);
-        return DetailActions(chooser,Row(Btn("编辑",GoBinding),Btn("新增绑定",()=>{Go(Desk);FocusSetup();}),Btn("复制",CopyBinding),remove));
+        return DetailActions(InlineField("控制规则",chooser),Row(Btn("编辑",GoBinding),Btn("新增",()=>{Go(Desk);FocusSetup();}),Btn("复制",CopyBinding),remove));
     }
     static bool ColorValid(string? s)=>s is {Length:7} && s[0]=='#'&&s.AsSpan(1).IndexOfAnyExcept("0123456789abcdefABCDEF".AsSpan())<0;
     static void ValidateVisuals(Rule r){
@@ -1084,7 +1084,6 @@ sealed partial class SettingsWindow : Window
                     selected=issue.Index;
                     if(issue.Destination==Desk)GoBinding();
                     else {
-                        if(issue.Destination==Overlay)overlayDetailsOpen=true;
                         Go(issue.Destination);
                     }
                 }else FocusShortcutConflict(ex.Message);

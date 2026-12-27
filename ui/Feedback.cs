@@ -209,6 +209,7 @@ sealed partial class SettingsWindow
             DetailActions(counter, Row(copy, export, send))));
         AddReportingSettings();
 
+        var logs=Col();
         void AddLog(string title, string name, FeedbackReport.LogTail snapshot)
         {
             var view = Text(string.Join(Environment.NewLine, snapshot.Lines.Reverse()), 12);
@@ -217,7 +218,7 @@ sealed partial class SettingsWindow
             var location = Note(Path.Combine(Path.GetTempPath(), name));
             location.IsTextSelectionEnabled = true;
             location.TextWrapping = TextWrapping.Wrap;
-            area.Children.Add(new Expander
+            logs.Children.Add(new Expander
             {
                 Header = title + "   ·   " + (snapshot.Lines.Length == 0 ? snapshot.Notice : $"最近 {snapshot.Lines.Length} 行"),
                 HorizontalAlignment = HorizontalAlignment.Stretch,
@@ -225,8 +226,9 @@ sealed partial class SettingsWindow
                 Content = Col(location, new ScrollViewer { MaxHeight = 230, Content = view })
             });
         }
-        area.Children.Add(InlineSection("运行日志",Note("原始日志仅供本机排查，按时间倒序显示。"),"\uE9F9"));
+        logs.Children.Add(InlineSection("运行日志",Note("原始日志仅供本机排查，按时间倒序显示。"),"\uE9F9"));
         AddLog("后台日志", "StudioMute-core.log", core);
         AddLog("界面日志", "StudioMute-ui.log", ui);
+        area.Children.Add(PageBar(logs));
     }
 }

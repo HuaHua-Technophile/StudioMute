@@ -136,8 +136,8 @@ sealed partial class SettingsWindow
             Dismiss();
             box.Text=selected;
         }
-        void HintRefresh()=>ToolTipService.SetToolTip(refresh,targetChosen&&!editingAddress?"重新读取当前工程":"刷新设备列表");
-        HintRefresh();
+        ToolTipService.SetToolTip(refresh,"刷新设备列表");
+
         void Populate(){
             var text=draftHost.Trim();
             var keys=DevicesList();
@@ -205,7 +205,7 @@ sealed partial class SettingsWindow
             editingAddress=true;
             navigating=false;
             draftHost=box.Text;
-            HintRefresh();
+
             if(!HasInputFocus())return;
             dismissed=false;
             Populate();
@@ -218,7 +218,7 @@ sealed partial class SettingsWindow
         box.AddHandler(UIElement.KeyDownEvent,new KeyEventHandler((_,e)=>{
             if(e.Key!=VirtualKey.Escape||!Current())return;
             ResetInput();
-            HintRefresh();
+
         }),true);
         box.QuerySubmitted+=(_,args)=>{
             if(!Current()||submitted||busy)return;
@@ -252,7 +252,7 @@ sealed partial class SettingsWindow
             else FocusSetup();
         };
         refresh.Click+=(_,_)=>{
-            if(targetChosen&&!editingAddress&&box.Text==selected){SelectTarget(device,true);return;}
+            CancelAction();
             box.Focus(FocusState.Programmatic);
             Show(true);
         };
@@ -260,33 +260,24 @@ sealed partial class SettingsWindow
         actions.Spacing=6;
         {
             var host=device;
-            var more=ActionButton("更多操作","\uE712");
-            var menu=new MenuFlyout();
-            void Option(string title,string glyph,Action action,bool enabled=true){
-                var option=new MenuFlyoutItem{Text=title,Icon=Icon(glyph),IsEnabled=enabled};
-                option.Click+=(_,_)=>{if(Current()&&!busy)action();};
-                menu.Items.Add(option);
+            void Option(string title,string glyph,Action action){
+                var option=ActionLabel(Btn(title,()=>{if(Current()&&!busy)action();}),glyph);
+                actions.Children.Add(option);
             }
             if(!first){
-                var status=new MenuFlyoutItem{Text="刷新状态",Icon=Icon("\uE72C")};
-                status.Click+=(_,_)=>{if(Current()&&!busy)_=RefreshStates();};
+                var status=ActionLabel(Btn("刷新状态",()=>{if(Current()&&!busy)_=RefreshStates();}),"\uE72C");
+                ToolTipService.SetToolTip(status,"刷新已保存控制的静音状态");
                 refreshers.Add(()=>status.IsEnabled=!dirty&&loadError==null&&configVersion!=null);
-                menu.Items.Add(status);
+                actions.Children.Add(status);
             }
             void ForTarget(string task,Action<string> action){
                 if(targetChosen&&!editingAddress){action(host);return;}
-                // Wait for the flyout to close before focusing the picker.
-                menu.Closed+=Resume;
-                void Resume(object? sender,object args){
-                    menu.Closed-=Resume;
-                    if(!Current()||busy)return;
-                    pendingAction=action;
-                    box.PlaceholderText=$"选择要{task}的电脑";
-                    result.Text=$"请选择机架电脑以{task}，按 Esc 取消。";
-                    FocusSetup();
-                }
+                pendingAction=action;
+                box.PlaceholderText=$"选择要{task}的电脑";
+                result.Text=$"请选择机架电脑以{task}，按 Esc 取消。";
+                FocusSetup();
             }
-            Option("读取工程通道","\uE710",()=>ForTarget("读取工程通道",h=>{editingAddress=false;SelectTarget(h,true);}));
+            Option("读取工程通道","\uE8FD",()=>ForTarget("读取工程通道",h=>{editingAddress=false;SelectTarget(h,true);}));
             Option("探测设备","\uE9D9",()=>ForTarget("探测",h=>{
                 if(!targetChosen||editingAddress){editingAddress=false;SelectTarget(h);}
                 _=Run("probe",new Rule{host=h});
@@ -304,10 +295,10 @@ sealed partial class SettingsWindow
                     result.Text="已从已保存的电脑中移除。SSH 配置和现有绑定仍然保留。";
                 });
             }
-            more.Flyout=menu;
-            actions.Children.Add(more);
+
+
         }
-        var line=Split(frame,actions);
+        var line=DetailActions(frame,actions,680);
         line.ColumnSpacing=6;
         return line;
     }
