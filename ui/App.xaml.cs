@@ -323,18 +323,18 @@ sealed partial class SettingsWindow : Window
             resident.Text=loadError!=null?"未加载规则":status=="RUNNING"?"后台已连接":"后台待命";
             if(loadError==null && !dirty && page==Desk)
                 result.Text=status=="IDLE"&&configVersion!=null?"后台待命。检查快捷键后可重新应用规则。":
-                    configVersion==null?"可先读取工程，也可以手动绑定通道。":"关闭窗口后后台继续运行。完全退出请右键托盘图标。";
+                    configVersion==null?"选择远程电脑后，点击读取或探测才会连接。":"关闭窗口后后台继续运行。完全退出请右键托盘图标。";
         }catch(Exception ex){
             if(!closing){resident.Text="后台未连接";result.Text="后台启动失败。"+ex.Message;}
         }
     }
     async Task InspectLocal(){
-        try{
-            var info=(await Call("probe",new Rule{host=LocalKey})).ToString();
-            if(closing)return;
-            deviceInfo.TryAdd(LocalKey,info);
-            if(!busy&&!dirty&&page==Desk&&draftHost.Length==0&&setupDevice?.IsDropDownOpen!=true)Render();
-        }catch(Exception ex){if(!closing)deviceInfo.TryAdd(LocalKey,ex.Message);}
+        string info;
+        try{info=(await Call("probe",new Rule{host=LocalKey})).ToString();}
+        catch(Exception ex){info=ex.Message;}
+        if(closing||!deviceInfo.TryAdd(LocalKey,info))return;
+        if(!busy&&page==Desk&&targetChosen&&device==LocalKey&&draftHost.Length==0&&
+           setupDevice?.IsDropDownOpen!=true)Render();
     }
     void ReadSettings(){
         try{
@@ -345,7 +345,7 @@ sealed partial class SettingsWindow : Window
             // Saving discovery alone also writes a disabled placeholder. Its channel was never confirmed.
             foreach(var r in all)
                 if(r.enabled && r.trackId.Length==0) confirmedTargets.Add(r);
-            if(configVersion==null)saveState.Text="尚未保存";
+            if(configVersion==null)saveState.Text="尚无规则";
         }catch(Exception ex){
             all.Clear();all.Add(new(){enabled=false});
             loadError="配置读取失败，请先备份并修复配置。"+ex.Message;
@@ -361,7 +361,7 @@ sealed partial class SettingsWindow : Window
         }
         personal.hosts=(personal.hosts??[]).Where(s=>!string.IsNullOrWhiteSpace(s)).Select(Canonical).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         result.Text=loadError??preferenceError??"选择规则后可编辑音轨、快捷键与浮窗。";
-        device=ActiveRule.host;
+        targetChosen=false;device=ActiveRule.host;
     }
 
     bool StoreUi(){
@@ -416,7 +416,7 @@ sealed partial class SettingsWindow : Window
         if(JsonSerializer.Serialize(prior)!=JsonSerializer.Serialize(all))return false;
         dirty=false;
         recheckEdits.Stop();
-        saveState.Text=configVersion==null?"尚未保存":"已保存";
+        saveState.Text=configVersion==null?"尚无规则":"已保存";
         resident.Text=configVersion==null?"尚未配置":"正在读取状态";
         if(page is Desk or Hotkeys or Overlay)result.Text="已恢复原值，无需保存。";
         UpdateRuleActions();
@@ -443,7 +443,7 @@ sealed partial class SettingsWindow : Window
         if(page==About)result.Text="关闭设置后，后台仍会运行。要完全退出，请右键单击托盘图标。";
         if(page==Appearance && !appearancePending)result.Text=preferenceError??AppearanceHint;
         else if(page!=Appearance && result.Text==AppearanceHint)result.Text=loadError??"选择规则后可编辑音轨、快捷键与浮窗。";
-        heading.Text=Pages[page].title;summary.Text=Pages[page].subtitle;
+        heading.Text=Pages[page].title;summary.Text=page==Desk&&IsStarter&&!targetChosen?"可控制本机或已授权的远程电脑。":Pages[page].subtitle;
         if(loadError!=null&&page is Desk or Hotkeys or Overlay){
             // Never expose the fallback Rule as an editable target. Keep
             // diagnostics and the option to turn off login startup accessible.
@@ -717,6 +717,7 @@ sealed partial class SettingsWindow : Window
             if(r.group=="exclusive"&&r.tracks.Length==0)throw new RuleIssue(i,Desk,prefix+"互斥切换至少需要两个通道。");
         }
         var root=all[0].Copy();root.advertise=advertise;
+        if(IsStarter)root.id=DiscoveryPlaceholderId;
         root.rules=all.Skip(1).Select(r=>r.Copy()).ToArray();
         foreach(var row in root.rules.Prepend(root))if(string.IsNullOrEmpty(row.id))row.id=Guid.NewGuid().ToString("D");
         return root;
@@ -733,12 +734,12 @@ sealed partial class SettingsWindow : Window
         return demo;
     }
     bool confirming,allowClose,needsReload;
-    enum PrimaryStep { Save, Reload, Setup, Return, Apply, None }
+    enum PrimaryStep { Save, Reload, Return, Apply, None }
     PrimaryStep NextStep(){
         if(loadError!=null)return PrimaryStep.Reload;
         if(dirty)return PrimaryStep.Save;
         if(needsReload)return PrimaryStep.Reload;
-        if(configVersion==null)return page==Desk?PrimaryStep.Setup:PrimaryStep.None;
+        if(configVersion==null||IsStarter)return PrimaryStep.None;
         if(page!=Desk)return PrimaryStep.Return;
         if(states.Length!=all.Count)return PrimaryStep.Apply;
         return PrimaryStep.None;
@@ -746,7 +747,6 @@ sealed partial class SettingsWindow : Window
     (string title,string hint) PrimaryLabel()=>NextStep() switch{
         PrimaryStep.Save=>("保存更改","保存全部规则和发现开关 (Ctrl+S)"),
         PrimaryStep.Reload=>("重新读取规则","加载磁盘中的最新规则，不会发送控制指令"),
-        PrimaryStep.Setup=>("设置音轨","选择设备和目标通道"),
         PrimaryStep.Return=>("返回控制面板","定位到当前规则"),
         PrimaryStep.None=>("",""),
         _=>("重新应用","重新注册已保存的快捷键，不更改规则的启用状态")
@@ -755,12 +755,8 @@ sealed partial class SettingsWindow : Window
         if(closing||busy||confirming)return;
         switch(NextStep()){
             case PrimaryStep.Reload: _=ReloadRules(false);break;
-            case PrimaryStep.Setup:
-                if(page!=Desk)Go(Desk);
-                FocusSetup();
-                break;
             case PrimaryStep.Return:
-                device=ActiveRule.host;
+                targetChosen=false;device=ActiveRule.host;
                 deviceExpanded[device]=true;
                 editingRule=null;focusCard=ActiveRule;
                 Go(Desk);
@@ -837,8 +833,8 @@ sealed partial class SettingsWindow : Window
             all.Clear();all.AddRange(rows);
             selected=Math.Max(0,all.FindIndex(r=>r.id==id));
             foreach(var r in all)if(r.enabled&&r.trackId.Length==0)confirmedTargets.Add(r);
-            editingRule=null;device=ActiveRule.host;configVersion=current;dirty=false;loadError=null;
-            resident.Text="正在读取状态";saveState.Text=current==null?"尚未保存":"配置已加载";
+            editingRule=null;firstDraft=null;targetChosen=false;device=ActiveRule.host;configVersion=current;dirty=false;loadError=null;
+            resident.Text="正在读取状态";saveState.Text=current==null?"尚无规则":"配置已加载";
             Render();
             if(current!=null)await RefreshStates();else resident.Text="尚未配置";
             if(!closing&&!dirty){
@@ -989,7 +985,7 @@ sealed partial class SettingsWindow : Window
                     || rows.Length!=requested.Length)
                     throw new IOException("保存后规则已改变，请重新打开设置。");
                 for(int i=0;i<rows.Length;i++)all[i].id=rows[i].id;
-                configVersion=saved;needsReload=false;ClearRuleGuidance();
+                configVersion=saved;firstDraft=null;needsReload=false;ClearRuleGuidance();
                 editingRule=null;projects.Clear();
                 dirty=false;saveState.Text="已保存";states=[];Render();
             }

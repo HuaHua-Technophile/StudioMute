@@ -51,8 +51,8 @@ sealed partial class SettingsWindow
     Rule? focusBinding,focusCard;
     string? focusDevice;
     string draftHost="";
-    bool? showDeviceManagement;
-    bool focusManagement;
+    bool showDeviceManagement;
+    bool targetChosen;
     Border RuleCard(Rule r){
         int idx=all.IndexOf(r);
         bool exclusive=r.group=="exclusive";
@@ -103,11 +103,14 @@ sealed partial class SettingsWindow
     Rule? editingRule;
     // Enabling LAN discovery can mark the form dirty before the first binding.
     // Do not create a second rule just because the discovery checkbox changed.
-    bool IsStarter=>configVersion==null&&loadError==null&&all.Count==1&&ActiveRule.id.Length==0&&
+    const string DiscoveryPlaceholderId="1bcf7398-5f82-4e1a-9cf9-3d900eb91ed1";
+    Rule? firstDraft;
+    bool IsStarter=>loadError==null&&all.Count==1&&
+        ((configVersion==null&&ActiveRule.id.Length==0)||ActiveRule.id==DiscoveryPlaceholderId)&&
         !ActiveRule.enabled&&editingRule==null&&!confirmedTargets.Contains(ActiveRule);
     ComboBox? setupDevice;
     void FocusSetup(){
-        if(!IsStarter||setupDevice==null){GoBinding();return;}
+        if(setupDevice==null)return;
         var chooser=setupDevice;
         chooser.DispatcherQueue.TryEnqueue(()=>{
             if(closing||page!=Desk||chooser!=setupDevice||!chooser.IsLoaded)return;
@@ -119,11 +122,8 @@ sealed partial class SettingsWindow
     void GoBinding(){
         editingRule=ActiveRule;
         focusBinding=ActiveRule;
+        targetChosen=true;
         device=ActiveRule.host;
-        deviceExpanded[device]=true;
-        Go(Desk);
-    }
-    void GoDevices(){
         deviceExpanded[device]=true;
         Go(Desk);
     }
@@ -154,7 +154,7 @@ sealed partial class SettingsWindow
         // Reuse the initial unsaved, disabled rule when selecting the first target.
         Rule r;
         if(IsStarter){
-            r=ActiveRule;
+            firstDraft=r=ActiveRule;
             r.id=Guid.NewGuid().ToString("D");
             ChangeTarget(r,host);
         }else{
@@ -172,164 +172,160 @@ sealed partial class SettingsWindow
         Mark();
         EditBinding(r);
     }
-    StackPanel Foldout(string title,StackPanel content,bool expanded,Action<bool> store,string? accessible=null){
-        var button=new Button{CornerRadius=new CornerRadius(6)};
-        // Update only the foldout, keeping keyboard focus and scroll position.
-        void Show(bool open){
-            content.Visibility=open?Visibility.Visible:Visibility.Collapsed;
-            button.Content=open?"收起":"展开";
-            AutomationProperties.SetName(button,$"{(open?"收起":"展开")} {accessible??title}");
-        }
-        Show(expanded);
-        button.Click+=(_,_)=>{
-            bool next=content.Visibility!=Visibility.Visible;
-            Show(next);store(next);
+    // Let WinUI animate the content and chevron and expose the native
+    // ExpandCollapse pattern. Toggling does not rebuild the settings page.
+    static StackPanel Foldout(string title,StackPanel content,bool expanded,Action<bool> store,string? accessible=null){
+        var fold=new Expander{
+            Header=Text(title,15,true),Content=content,IsExpanded=expanded,
+            HorizontalAlignment=HorizontalAlignment.Stretch,
+            HorizontalContentAlignment=HorizontalAlignment.Stretch,
+            Padding=new Thickness(12),CornerRadius=new CornerRadius(8)
         };
-        return Col(Split(Text(title,15,true),button),content);
+        AutomationProperties.SetName(fold,accessible??title);
+        fold.Expanding+=(_,_)=>store(true);
+        fold.Collapsed+=(_,_)=>store(false);
+        return Col(fold);
     }
     static bool HasStudioOne(string? info){
         var fields=info?.Split(" · ");
         return fields is {Length:>=4}&&fields[1].StartsWith("Studio One ",StringComparison.Ordinal);
     }
     string FirstStep(string host){
-        bool local=host==LocalKey;
         if(!deviceInfo.TryGetValue(host,out var info))
-            return local?"本机运行 Studio One 时选「本机」。双机使用时，选择运行 Studio One 的电脑。":
-                "先在机架电脑打开 StudioMute 和已保存的工程。点击「读取工程音轨」时才会连接 SSH。";
+            return host==LocalKey?"正在检查本机的 Studio One。":"请先在这台电脑打开已保存的工程。读取音轨时将通过 SSH 连接。";
         if(!HasStudioOne(info))
-            return local?"只用本机按键控制另一台电脑？选 SSH 别名，或在下方输入地址并点击「添加并读取」。本机无需配置 MIDI。":
-                "请在机架电脑安装 StudioMute、打开 Studio One 工程，并确认当前账户已获 SSH 授权。";
+            return host==LocalKey?"本机未检测到 Studio One。请选择运行机架的电脑，或在安装后重新探测。":
+                "请检查机架电脑的 Studio One 和 SSH 连接。";
         var issue=StatusGuidance.FromProbe(info);
-        if(issue==StatusGuidance.NoHost)
-            return "打开并保存 Studio One 工程后，点击「读取工程音轨」。初次配置外部设备可查看下方的设备设置。";
+        if(issue==StatusGuidance.NoHost)return "请打开并保存 Studio One 工程，然后读取音轨。";
         if(issue==StatusGuidance.Port||issue==StatusGuidance.Mapping)return issue.NextStep;
-        return "读取已保存的工程，按输入和输出选择音轨。选择后可核对快捷键，再启用并保存。";
+        return "按输入和输出选择音轨。核对快捷键后即可启用并保存。";
     }
-    Border FirstBinding(string[] hosts){
-        // Browsing a device must not trigger SSH. Only an explicit action
-        // reads a snapshot, and never enables a rule or sends MIDI.
-        var chooser=Choice("Studio One 所在电脑",hosts.Select(HostName).ToArray(),
-            Array.FindIndex(hosts,h=>h.Equals(device,StringComparison.OrdinalIgnoreCase)),i=>{
-                if(device.Equals(hosts[i],StringComparison.OrdinalIgnoreCase))return;
-                device=hosts[i];
-                deviceExpanded[device]=true;
-                focusDevice=device;
-                Render();
-            });
+    // The fallback host of a new rule is not a device choice. Keep browsing
+    // offline until the user explicitly requests a probe or a track read.
+    void SelectTarget(string host,bool read=false){
+        // Browsing a different machine never retargets an unsaved rule.
+        // Keep that draft in its group and close only the old editor.
+        if(editingRule!=null&&!editingRule.host.Equals(host,StringComparison.OrdinalIgnoreCase)){
+            editingRule=null;
+            focusBinding=null;
+        }
+        device=host;
+        targetChosen=true;
+        deviceExpanded[host]=true;
+        focusDevice=read?null:host;
+        Render();
+        if(read)_=Run("tracks",new Rule{host=host});
+    }
+    Border TargetPicker(string[] hosts,bool first){
+        var selectedIndex=targetChosen?Array.FindIndex(hosts,h=>h.Equals(device,StringComparison.OrdinalIgnoreCase)):-1;
+        var chooser=new ComboBox{
+            ItemsSource=hosts.Select(HostName).ToArray(),SelectedIndex=selectedIndex,
+            PlaceholderText="选择电脑",HorizontalAlignment=HorizontalAlignment.Stretch,
+            HorizontalContentAlignment=HorizontalAlignment.Stretch
+        };
         setupDevice=chooser;
-        var read=Btn("读取工程音轨",()=>_=Run("tracks",new Rule{host=device}),true);
-        var manual=Btn("手动绑定",()=>CreateDeviceRule(device));
         AutomationProperties.SetName(chooser,"Studio One 所在电脑");
-        ToolTipService.SetToolTip(read,"读取所选电脑最近保存的工程，无需先探测。");
-        ToolTipService.SetToolTip(manual,"按控制器通道编号绑定，需要手动核对。");
-        if(focusDevice!=null){focusDevice=null;FocusOnRender(read);}
-        var panel=Col(Text("设置第一条静音规则",17,true),Split(chooser,Row(read,manual)));
-        if(projects.TryGetValue(device,out var project))panel.Children.Add(TrackList(device,project));
-        else panel.Children.Add(Note(FirstStep(device)));
+        chooser.SelectionChanged+=(_,_)=>{
+            if(chooser!=setupDevice||chooser.SelectedIndex<0)return;
+            var host=hosts[chooser.SelectedIndex];
+            if(!targetChosen||!device.Equals(host,StringComparison.OrdinalIgnoreCase))SelectTarget(host);
+        };
+        var input=new TextBox{PlaceholderText="SSH 别名、主机名或 IP",MaxLength=255,Text=draftHost};
+        input.TextChanged+=(_,_)=>draftHost=input.Text;
+        AutomationProperties.SetName(input,"添加设备地址");
+        void Add(bool read){
+            var h=Canonical(input.Text);
+            if(!System.Text.RegularExpressions.Regex.IsMatch(h,@"\A(?!-)[A-Za-z0-9_.:-]+\z")||!h.Any(char.IsAsciiLetterOrDigit)){
+                result.Text="请输入 SSH 配置中的别名、主机名或 IP。";
+                input.Focus(FocusState.Programmatic);return;
+            }
+            if(h!=LocalKey&&!personal.hosts.Contains(h,StringComparer.OrdinalIgnoreCase)){
+                var previous=personal.hosts;
+                personal.hosts=previous.Append(h).ToArray();
+                if(!StoreUi()){personal.hosts=previous;return;}
+            }
+            draftHost="";
+            showDeviceManagement=false;
+            SelectTarget(h,read);
+            if(!read)result.Text=$"已选中 {HostName(h)}。";
+        }
+        input.KeyDown+=(_,e)=>{if(e.Key==VirtualKey.Enter){e.Handled=true;Add(false);}};
+        var readNew=Btn("添加并读取",()=>Add(true),true);
+        ToolTipService.SetToolTip(readNew,"保存设备并读取工程音轨。远程读取需要 SSH 授权。");
+        var management=Col(Split(input,Row(Btn("添加设备",()=>Add(false)),readNew)),
+            Split(Note("远程控制需要 SSH 公钥授权。"),Btn("刷新列表",()=>_=Discover())));
+        if(targetChosen&&personal.hosts.Contains(device,StringComparer.OrdinalIgnoreCase)){
+            var host=device;
+            management.Children.Add(Split(Note(HostName(host)),Btn("忘记",()=>{
+                var previous=personal.hosts;
+                personal.hosts=previous.Where(v=>!v.Equals(host,StringComparison.OrdinalIgnoreCase)).ToArray();
+                if(!StoreUi()){personal.hosts=previous;return;}
+                targetChosen=false;
+                editingRule=focusBinding=null;
+                device=first?LocalKey:ActiveRule.host;
+                projects.Remove(host);deviceInfo.Remove(host);Render();
+                result.Text="已从手动添加列表移除，SSH 配置和现有规则仍然保留。";
+            })));
+        }
+        var discover=Btn("发现局域网设备",async ()=>{
+            await Discover(true,true);
+            if(!closing&&page==Desk&&!busy)FocusSetup();
+        });
+        var title=Text("Studio One 所在电脑",17,true);
+        var panel=Col(title,Split(chooser,discover),
+            Foldout("设备管理",management,showDeviceManagement,v=>showDeviceManagement=v));
+        if(!first){
+            var refresh=Btn("刷新状态",()=>_=RefreshStates());
+            refreshers.Add(()=>refresh.IsEnabled=!dirty&&loadError==null&&configVersion!=null);
+            panel.Children.Add(Split(Note($"{all.Count(r=>r.enabled)} 条规则已启用"),refresh));
+        }
+        if(targetChosen){
+            var host=device;
+            bool local=host==LocalKey;
+            var info=deviceInfo.GetValueOrDefault(host);
+            bool localStudio=local&&HasStudioOne(info);
+            var probe=Btn("探测设备",()=>_=Run("probe",new Rule{host=host}));
+            AutomationProperties.SetName(probe,$"探测设备 {HostName(host)}");
+            var read=Btn("读取工程音轨",()=>_=Run("tracks",new Rule{host=host}),true);
+            if(!first)AutomationProperties.SetName(read,$"读取工程音轨 {HostName(host)}");
+            var manual=Btn(first?"手动绑定":"新增规则",()=>CreateDeviceRule(host));
+            manual.IsEnabled=first||all.Count<32;
+            if(!first)AutomationProperties.SetName(manual,$"新增规则 {HostName(host)}");
+            if(focusDevice!=null){focusDevice=null;FocusOnRender(read);}
+            var summary=local?FirstStep(host):info??DeviceType(host,nearby,aliases);
+            panel.Children.Add(Split(Note(summary),Row(read,manual,probe)));
+            if(localStudio){
+                var share=Check("允许局域网内的 StudioMute 发现本机",advertise,v=>{advertise=v;Mark();});
+                ToolTipService.SetToolTip(share,"保存后生效。远程控制仍需要 SSH 授权。");
+                panel.Children.Add(share);
+                var tools=Col(Note(info!),
+                    Row(Btn("检查端口",()=>_=Run("setup")),Btn("配置持久端口",()=>_=Run("provision"),true)),
+                    Note("配置需要管理员权限。卸载后保留端口。在 Studio One 添加 KORG nanoKONTROL 2，接收和发送均选 StudioMute B。"));
+                panel.Children.Add(Foldout("设备设置",tools,deviceToolsExpanded.GetValueOrDefault(host,false),
+                    v=>deviceToolsExpanded[host]=v,$"设备设置 {HostName(host)}"));
+            }
+            if(projects.TryGetValue(host,out var project))panel.Children.Add(TrackList(host,project));
+        }
         return PageBar(panel);
     }
     void Dashboard(){
         setupDevice=null;
         confirmedTargets.RemoveWhere(r=>!all.Contains(r));
         if(editingRule!=null&&!all.Contains(editingRule))editingRule=null;
-        var input=new TextBox{PlaceholderText="SSH 别名、主机名或 IP",MaxLength=255,Text=draftHost};
-        input.TextChanged+=(_,_)=>draftHost=input.Text;
-        AutomationProperties.SetName(input,"添加设备地址");
-        void Add(bool read=false){
-            var h=Canonical(input.Text);
-            if(!System.Text.RegularExpressions.Regex.IsMatch(h,@"\A(?!-)[A-Za-z0-9_.:-]+\z")||!h.Any(char.IsAsciiLetterOrDigit)){
-                result.Text="请输入 SSH 配置中的别名、主机名或 IP。";
-                input.Focus(FocusState.Programmatic);return;
-            }
-            // Discovery, the current selector and rule targets are transient.
-            // An explicit Add should also pin an already visible remote host.
-            if(h!=LocalKey&&!personal.hosts.Contains(h,StringComparer.OrdinalIgnoreCase)){
-                var previous=personal.hosts;
-                personal.hosts=personal.hosts.Append(h).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-                if(!StoreUi()){personal.hosts=previous;return;}
-            }
-            draftHost="";device=h;deviceExpanded[h]=true;focusDevice=h;Render();
-            if(read){_=Run("tracks",new Rule{host=h});return;}
-            result.Text=$"已选中 {HostName(h)}。可直接读取工程音轨，或先探测设备。";
-        }
-        input.KeyDown+=(_,e)=>{if(e.Key==VirtualKey.Enter){e.Handled=true;Add();}};
-        var refresh=Btn("刷新状态",()=>_=RefreshStates());
-        refreshers.Add(()=>refresh.IsEnabled=!dirty&&loadError==null&&configVersion!=null);
         var hosts=DevicesList();
         bool first=IsStarter;
-        if(first)area.Children.Add(FirstBinding(hosts));
-        var advertiseToggle=Check("允许局域网内的 StudioMute 发现本机",advertise,v=>{advertise=v;Mark();});
-        ToolTipService.SetToolTip(advertiseToggle,"保存后生效。远程控制仍需要 SSH 授权。");
-        var addActions=Row(Btn("添加设备",()=>Add()));
-        if(first){
-            var addAndRead=Btn("添加并读取",()=>Add(true));
-            ToolTipService.SetToolTip(addAndRead,"保存地址并读取该电脑的工程音轨。远程读取会发起 SSH 连接。");
-            addActions.Children.Add(addAndRead);
-        }
-        var management=Col(
-            Split(Note("在机架电脑勾选并保存，控制端即可发现。远程读取仍需 SSH 授权。"),Btn("发现局域网设备",()=>_=Discover(true,true))),
-            Split(input,addActions),
-            Split(Note($"{hosts.Length} 台电脑 · {all.Count(r=>r.enabled)} 条规则设为启用"),Row(Btn("刷新列表",()=>_=Discover()),refresh)));
-        var manage=new Button{CornerRadius=new CornerRadius(6)};
-        void SetManagement(bool open){
-            manage.Content=open?"收起设备管理":"展开设备管理";
-            management.Visibility=open?Visibility.Visible:Visibility.Collapsed;
-        }
-        SetManagement(showDeviceManagement??(configVersion==null||loadError!=null||!all.Any(r=>r.enabled)));
-        manage.Click+=(_,_)=>{
-            var open=management.Visibility!=Visibility.Visible;
-            showDeviceManagement=open;
-            if(first)SetManagement(open);
-            else{focusManagement=true;Render();}
-        };
-        if(focusManagement){focusManagement=false;FocusOnRender(manage);}
-        area.Children.Add(PageBar(Split(advertiseToggle,manage),management));
-        foreach(var host in hosts.OrderByDescending(h=>all.Any(r=>r.enabled&&r.host.Equals(h,StringComparison.OrdinalIgnoreCase)))
-            .ThenByDescending(h=>all.Any(r=>r.host.Equals(h,StringComparison.OrdinalIgnoreCase)))){
-            if(first&&!device.Equals(host,StringComparison.OrdinalIgnoreCase))continue;
-            var rules=all.Where(r=>r.host.Equals(host,StringComparison.OrdinalIgnoreCase)).ToArray();
-            if(!first&&rules.Length==0&&management.Visibility==Visibility.Collapsed)continue;
-            var body=Col();
-            if(!first){
-                var read=Btn("读取工程音轨",()=>_=Run("tracks",new Rule{host=host}));
-                var add=Btn("新增规则",()=>CreateDeviceRule(host));add.IsEnabled=all.Count<32&&loadError==null;
-                AutomationProperties.SetName(read,$"读取工程音轨 {HostName(host)}");
-                AutomationProperties.SetName(add,$"{add.Content} {HostName(host)}");
-                body.Children.Add(Split(Note("工程与控制规则"),Row(read,add)));
-                if(projects.TryGetValue(host,out var project))body.Children.Add(TrackList(host,project));
-                foreach(var r in rules){
-                    if(ReferenceEquals(r,editingRule))body.Children.Add(BindingEditor(r));
-                    else body.Children.Add(RuleCard(r));
-                }
+        area.Children.Add(TargetPicker(hosts,first));
+        if(first&&!targetChosen)return;
+        if(!first){
+            foreach(var group in all.GroupBy(r=>r.host,StringComparer.OrdinalIgnoreCase).OrderByDescending(g=>g.Any(r=>r.enabled))){
+                var host=group.Key;
+                var body=Col();
+                foreach(var rule in group)
+                    body.Children.Add(ReferenceEquals(rule,editingRule)?BindingEditor(rule):RuleCard(rule));
+                area.Children.Add(PageBar(Foldout(HostName(host),body,deviceExpanded.GetValueOrDefault(host,true),
+                    v=>deviceExpanded[host]=v)));
             }
-            var tools=Col();
-            var probe=Btn("探测设备",()=>_=Run("probe",new Rule{host=host}));
-            if(host.Equals(focusDevice,StringComparison.OrdinalIgnoreCase)){focusDevice=null;FocusOnRender(probe);}
-            AutomationProperties.SetName(probe,$"探测设备 {HostName(host)}");
-            if(personal.hosts.Contains(host,StringComparer.OrdinalIgnoreCase)){
-                tools.Children.Add(Btn("忘记",()=>{
-                    var previous=personal.hosts;
-                    personal.hosts=personal.hosts.Where(v=>!v.Equals(host,StringComparison.OrdinalIgnoreCase)).ToArray();
-                    if(!StoreUi()){personal.hosts=previous;return;}
-                    if(device.Equals(host,StringComparison.OrdinalIgnoreCase))device=LocalKey;
-                    projects.Remove(host);deviceInfo.Remove(host);Render();
-                    result.Text="已从手动添加列表移除，SSH 配置和现有规则仍然保留。";
-                }));
-            }
-            if(host==LocalKey)tools.Children.Add(Col(
-                Note("本机 MIDI 端口配置需要管理员权限。退出或卸载仍保留端口。"),
-                Row(Btn("检查端口",()=>_=Run("setup")),Btn("配置持久端口",()=>_=Run("provision"),true)),
-                Note("端口就绪后，在 Studio One 添加 KORG nanoKONTROL 2，接收和发送均选 StudioMute B。需要同步控制监听时检查提示混音静音跟随。")));
-            if(tools.Children.Count>0)
-                body.Children.Add(Foldout("设备设置",tools,deviceToolsExpanded.GetValueOrDefault(host,
-                    first&&host==LocalKey&&HasStudioOne(deviceInfo.GetValueOrDefault(host))),
-                    v=>deviceToolsExpanded[host]=v,$"设备设置 {HostName(host)}"));
-            var group=first?body:Foldout(HostName(host),body,deviceExpanded.GetValueOrDefault(host,rules.Length>0),v=>deviceExpanded[host]=v);
-            var info=deviceInfo.TryGetValue(host,out var last)?last:"尚未探测";
-            var metadata=Col(Note(first?HostName(host):$"{DeviceType(host,nearby,aliases)} · {rules.Length} 条规则"),Note(info));
-            group.Children.Insert(first?0:1,Split(metadata,probe));
-            AutomationProperties.SetName(group,$"设备 {HostName(host)}");
-            area.Children.Add(PageBar(group));
         }
         AddStartupCard();
     }
@@ -341,7 +337,7 @@ sealed partial class SettingsWindow
                 Btn("应用启动设置",()=>_=StartupSettings(true),true),
                 Btn("重新读取",()=>_=StartupSettings(false)))};
             startupCard=Card("开机自启动","\uE770",startupStatus,Row(startupMode,startupRole),startupHint,
-                startupActions,Note("本机默认关闭自启动。选择「快捷键与浮窗」前请先保存有效规则。关闭自启动后，Windows MIDI 系统服务仍可用。"));
+                startupActions,Note("本机默认关闭自启动。选择「快捷键与浮窗」前请先保存有效规则。"));
             _=StartupSettings(false);
         }
         area.Children.Add(startupCard);
@@ -364,7 +360,10 @@ sealed partial class SettingsWindow
             r.enabled=enable.IsChecked==true;Mark();
         };
         if(focusBinding==r){focusBinding=null;FocusOnRender(name);}
-        var done=Btn("收起编辑",()=>{editingRule=null;focusCard=r;Render();});
+        var done=Btn("返回规则",()=>{editingRule=null;focusCard=r;Render();});
+        done.Content=Row(Icon("\uE72B",14),Text("返回规则"));
+        AutomationProperties.SetName(done,"返回规则");
+        ToolTipService.SetToolTip(done,"返回规则列表，保留未保存的编辑");
         var clone=Btn("复制",()=>{selected=all.IndexOf(r);AddRule(true);});clone.IsEnabled=all.Count<32;
         var remove=Btn("移除",()=>{selected=all.IndexOf(r);RemoveRule();});remove.IsEnabled=all.Count>1;
         var content=Col(Split(Text("编辑绑定",17,true),Row(clone,remove,done)),Split(name,enable),choice);
@@ -412,7 +411,7 @@ sealed partial class SettingsWindow
         // Single fresh draft only. Choosing a strip must never register a
         // shortcut by itself or silently commit other edits.
         var activate=Btn("启用并保存",()=>{
-            if(busy||closing||confirming||configVersion!=null||loadError!=null||
+            if(busy||closing||confirming||(configVersion!=null&&firstDraft!=r)||loadError!=null||
                all.Count!=1||ActiveRule!=r||!confirmedTargets.Contains(r)||r.enabled)return;
             enable.IsChecked=true;
             r.enabled=true;
@@ -422,7 +421,7 @@ sealed partial class SettingsWindow
         ToolTipService.SetToolTip(activate,"保存首条规则和发现开关，立即应用快捷键。不会发送静音指令。");
         var hint=Note("");
         void UpdateNextStep(){
-            bool quick=configVersion==null&&all.Count==1&&confirmedTargets.Contains(r)&&!r.enabled;
+            bool quick=(configVersion==null||firstDraft==r)&&all.Count==1&&confirmedTargets.Contains(r)&&!r.enabled;
             activate.Visibility=quick?Visibility.Visible:Visibility.Collapsed;
             var keys=ShortcutSummary(r);
             hint.Text=!confirmedTargets.Contains(r)&&r.trackId.Length==0?"确认主通道，或通过「读取工程音轨」选择目标。":
@@ -434,10 +433,14 @@ sealed partial class SettingsWindow
         content.Children.Add(Split(hint,Row(next,Btn("浮窗",()=>EditRule(r,Overlay)),activate)));
         return PageBar(content);
     }
+    // A fresh read opens the new snapshot. Ordinary re-renders retain its
+    // disclosure state without holding on to obsolete song data.
+    sealed class TrackDisclosure { public bool Open=true; }
+    readonly System.Runtime.CompilerServices.ConditionalWeakTable<Snapshot,TrackDisclosure> trackDisclosures=new();
     FrameworkElement TrackList(string host,Snapshot project){
-        var close=Btn("收起音轨",()=>{projects.Remove(host);focusDevice=host;Render();});
-        AutomationProperties.SetName(close,$"收起音轨 {HostName(host)}");
-        var rows=Col(Split(Text($"工程快照 · {project.song}",15,true),close),Note(project.note??""));
+        var state=trackDisclosures.GetValue(project,static _=>new TrackDisclosure());
+        var rows=Col();
+        if(!string.IsNullOrWhiteSpace(project.note))rows.Children.Add(Note(project.note));
         if(!project.verified)rows.Children.Add(Note("未确认当前工程；远程校验需在机架电脑的桌面会话中启动 StudioMute 后台。"));
         else if(project.bankSize>8)rows.Children.Add(Note("当前分组超过 8 个通道，无法自动校验。请在 Studio One 中调整分组后重新读取。"));
         else if(project.tracks.Length==0)rows.Children.Add(Note("没有可选音轨。请保存工程后重新读取。"));
@@ -478,7 +481,7 @@ sealed partial class SettingsWindow
                 Content=new ScrollViewer{MaxHeight=210,Content=details}
             });
         }
-        return PageBar(rows);
+        return Foldout($"工程快照 · {project.song}",rows,state.Open,v=>state.Open=v,$"工程快照 {HostName(host)} {project.song}");
     }
 
     // Mirror the aliases and foreground scope in desktop/input.rs. The core
