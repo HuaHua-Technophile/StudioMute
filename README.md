@@ -3,7 +3,7 @@
 <a name="studiomute-062"></a>
 <div align="center">
 
-# StudioMute 0.8.7
+# StudioMute 0.8.8
 
 </div>
 
@@ -49,7 +49,11 @@ Use a Windows system with .NET 10 x64 and Windows App Runtime 1.8 x64 for the se
 
 Open **反馈与日志** in Settings or right-click the tray icon and choose the same item. Describe the problem and review **反馈预览**. The optional summary classifies up to 50 recent entries per log into event counts and a short sequence of events. It omits raw log text. Your description is included as typed, so remove private details before sharing.
 
-Choose **复制并打开 GitHub** to copy the preview and open [a new public issue](https://github.com/HuaHua-Technophile/StudioMute/issues/new). Paste the text, add a title and submit it yourself. No report is uploaded automatically. **仅复制** and **另存为文本…** work offline. The expandable raw logs are for local troubleshooting.
+Choose **发送给作者** to send the preview directly to the author's private project inbox at `https://pc.hua31.com/api/feedback`. The request contains the project identifier `studiomute`, the app version and the preview text. The log summary is off by default. The complete text may contain up to 2,000 Unicode code points and three links. If delivery fails, keep the window open to retry or use **另存为文本…**. **仅复制** also works offline. No GitHub account or browser is required.
+
+**自动上报脱敏错误** is on by default. Disable it on **反馈与日志** to stop automatic reports and clear pending markers. The setting is shared by the current user's installed app and core. Portable copies use their own data folder. Changing it does not retract previously sent reports.
+
+An unhandled Settings error, persistent desktop frost failure, a panic escaping the resident core or a fatal resident render-loop failure may leave a local version and category marker. The next Settings launch checks the markers and can send a combined summary to the same endpoint. It includes only predefined categories, version numbers, Windows build and installation type. The server sees the connection's network address. No exception text, feedback draft, raw logs, hostnames, file paths, screenshots or audio are included in automatic reports. Each component has one pending slot. Settings discards markers older than seven days on the next check and limits attempts to one per hour. A hard kill, power loss or crash before initialization may not leave a marker.
 
 <a name="appearance"></a>
 
@@ -57,7 +61,7 @@ Choose **复制并打开 GitHub** to copy the preview and open [a new public iss
 
 Open **外观设置** to change the settings window and tray theme. Choose system, light, dark or OLED black. The tray reads the saved theme each time it opens. High contrast and assistive settings can use the Windows menu. For deep black select **OLED 黑**, **纯色** and 0% background transparency.
 
-Select a built-in scene or use a local JPEG, PNG or BMP (up to 32 MiB, 48 megapixels and 16,384 pixels per side). StudioMute stores a local file path in preferences.json. Keep the original file available. A missing image falls back to the built-in background. **恢复默认** forgets the file path and resets appearance only.
+Select a built-in scene or use a local JPEG, PNG or BMP (up to 32 MiB, 48 megapixels and 16,384 pixels per side). StudioMute stores a local file path in preferences.json. Keep the original file available. A missing image falls back to the built-in background.
 
 Transparency changes the window background; at 100% transparency the desktop shows through between the controls. Frost softens the in-app artwork and the desktop visible through the window on supported systems. The **磨砂度** slider targets a linear increase in blur width from 0 to 60.  Older settings are converted to the nearest equivalent strength. With **纯色** at 100% transparency, set **磨砂度** to 0 for an unfiltered desktop or raise it for frosted glass without artwork. Windows accessibility, transparency settings and graphics capabilities may limit these effects. Choose a solid background before sharing a screen if the underlying desktop is private.
 

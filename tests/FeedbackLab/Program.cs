@@ -8,6 +8,8 @@ static void Require(bool valid, string reason)
 string path = Path.Combine(Path.GetTempPath(), $"StudioMute-feedback-{Guid.NewGuid():N}.log");
 try
 {
+    await TransportChecks.Run();
+    await ErrorChecks.Run();
     var draft=new FeedbackReport.Draft("音轨状态", true);
     Require(draft.IsUnsaved(null) && !draft.IsUnsaved(draft), "draft before and after export");
     Require((draft with {IncludeLogs=false}).IsUnsaved(draft), "changed export consent");

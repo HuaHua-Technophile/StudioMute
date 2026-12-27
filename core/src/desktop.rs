@@ -954,6 +954,11 @@ pub fn serve(c: Option<Config>, demo: bool) -> Answer {
         drop(instance);
         DestroyWindow(h);
         if let Some(e) = failure {
+            // Only an established resident whose message loop failed.
+            // Normal quit, preview and validation failures are not reports.
+            if !demo {
+                crate::error_marker::loop_failure();
+            }
             return Err(e);
         }
     }

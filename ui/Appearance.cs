@@ -34,7 +34,6 @@ sealed partial class SettingsWindow
     readonly DispatcherTimer appearanceTimer=new(){Interval=TimeSpan.FromMilliseconds(260)};
     StackPanel ruleActions=null!;
     bool appearancePending,choosingFile;
-    void GoAppearance()=>Go(Appearance);
     void NormalizeAppearance(){
         if(!ThemeKeys.Contains(personal.theme))personal.theme="default";
         if(personal.background=="clear"){personal.background="solid";personal.opacity=0;personal.blur=0;}
@@ -139,47 +138,9 @@ sealed partial class SettingsWindow
         brush.GradientStops.Add(new(){Color=Rgb(right),Offset=1});
         return new Border{Background=brush,Height=36,CornerRadius=new CornerRadius(5)};
     }
-    readonly record struct SceneSnapshot(string Theme,string Background,string Image,int Opacity,int Blur,int Version);
-    SceneSnapshot CaptureScene()=>new(personal.theme,personal.background,personal.imagePath,
-        personal.opacity,personal.blur,personal.appearanceVersion);
-    (SceneSnapshot before,SceneSnapshot applied)? previousScene;
     void AppearancePage(){
         area.Children.Add(GlassStatus);
         var notice=Note("");
-        void Preset(Action set){
-            var before=CaptureScene();
-            set();
-            var applied=CaptureScene();
-            if(applied==before)return;
-            previousScene=(before,applied);
-            UpdateAppearance();Render();
-        }
-        var undo=Btn("撤销预设",()=>{
-            if(previousScene is not {} entry||entry.applied!=CaptureScene())return;
-            var scene=entry.before;
-            if(scene.Background=="image"&&!LocalImage(scene.Image)){
-                result.Text="原背景图片已不可用，请重新选择图片。";return;
-            }
-            personal.theme=scene.Theme;personal.background=scene.Background;personal.imagePath=scene.Image;
-            personal.opacity=scene.Opacity;personal.blur=scene.Blur;personal.appearanceVersion=scene.Version;
-            previousScene=null;
-            UpdateAppearance();Render();
-        });
-        var transparent=Btn("纯透明",()=>Preset(()=>{
-            personal.opacity=0;personal.blur=0;
-        }));
-        ToolTipService.SetToolTip(transparent,"背景透明度 100%，磨砂度 0。保留已选背景。");
-        var opaque=Btn("不透明",()=>Preset(()=>personal.opacity=100));
-        ToolTipService.SetToolTip(opaque,"只显示窗口背景，停止桌面采样。");
-        var glass=Btn("桌面磨砂",()=>Preset(()=>{
-            personal.background="solid";personal.opacity=0;
-            if(personal.blur==0)personal.blur=9;
-        }));
-        ToolTipService.SetToolTip(glass,"显示磨砂桌面，沿用现有磨砂度。原值为 0 时使用 9。设置窗口可能在录屏时隐藏。");
-        var reset=Btn("恢复默认",()=>Preset(()=>{
-            personal.theme="default";personal.background="aurora";personal.imagePath="";
-            personal.opacity=65;personal.blur=MigrateFrost(28,1);personal.appearanceVersion=AppearanceVersion;
-        }));
         area.Children.Add(Card("界面主题","\uE790",
             AppearanceOptions(["跟随系统","浅色","深色","OLED 黑"],Array.IndexOf(ThemeKeys,personal.theme),
                 i=>{personal.theme=ThemeKeys[i];UpdateHint();UpdateAppearance();})));
@@ -198,16 +159,12 @@ sealed partial class SettingsWindow
         void Sync(){
             bool solid=personal.background=="solid";
             frost.Children.OfType<Slider>().Single().IsEnabled=!solid||personal.opacity<100;
-            opaque.IsEnabled=personal.opacity!=100;
             useImage.Visibility=personal.background!="image"&&personal.imagePath.Length>0?Visibility.Visible:Visibility.Collapsed;
             imageName.Text=personal.background=="image"?"已选图片 · "+Path.GetFileName(personal.imagePath):"支持本地 JPG、PNG 和 BMP，最大 32 MB";
             UpdateHint();
         }
         void UpdateHint(){
             bool solid=personal.background=="solid";
-            transparent.IsEnabled=personal.opacity!=0||personal.blur!=0;
-            glass.IsEnabled=!solid||personal.opacity!=0||personal.blur==0;
-            undo.IsEnabled=previousScene is {} entry&&entry.applied==CaptureScene();
             notice.Text=personal.opacity==100
                 ?solid?"纯色背景完全不透明。提高背景透明度即可调节桌面磨砂。":"磨砂度只影响窗口背景，不采样桌面。"
                 :personal.blur==0?"磨砂已关闭，透出的桌面保持清晰。"
@@ -218,15 +175,7 @@ sealed partial class SettingsWindow
             i=>{personal.background=SceneKeys[i];UpdateAppearance();Sync();},
             [Sample(0x4FDCC3,0x455DC2),Sample(0xD3F6FF,0x7894B9),Sample(0xFFCA85,0xA34C92),Sample(0x444E60,0x444E60)]);
         area.Children.Add(Card("窗口背景","\uE91B",scenes,Split(imageName,Row(useImage,file))));
-        var presets=new Grid{ColumnSpacing=6};
-        foreach(var button in new[]{glass,transparent,opaque,reset,undo}){
-            button.HorizontalAlignment=HorizontalAlignment.Stretch;
-            button.Padding=new Thickness(4,6,4,6);
-            Grid.SetColumn(button,presets.ColumnDefinitions.Count);
-            presets.ColumnDefinitions.Add(new());
-            presets.Children.Add(button);
-        }
-        area.Children.Add(Card("透明与磨砂","\uE7B3",presets,parameters,notice));
+        area.Children.Add(Card("透明与磨砂","\uE7B3",parameters,notice));
 
         Sync();
     }

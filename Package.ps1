@@ -42,7 +42,8 @@ function Get-SourceManifest {
         'ui/Directory.Build.props','ui/app.manifest','assets/StudioMute.svg',
         'assets/StudioMute.ico','assets/StudioMute.png',
         'tests/FrostLab/lab.csproj','tests/FrostLab/Program.cs','tests/FrostLab/verify.ps1',
-        'tests/FeedbackLab/FeedbackLab.csproj','tests/FeedbackLab/Program.cs')
+        'tests/FeedbackLab/FeedbackLab.csproj','tests/FeedbackLab/Program.cs',
+        'tests/FeedbackLab/TransportChecks.cs','tests/FeedbackLab/ErrorChecks.cs')
     $allowed = '^(core/src/[\w./-]+\.(rs|ps1)|ui/[\w./-]+\.(cs|xaml)|startup/[\w./-]+\.cs)$'
     $controlled = ((Test-Path -LiteralPath '.git') -and (Get-Command git -ErrorAction SilentlyContinue))
     if ((Test-Path -LiteralPath '.git') -and !$controlled) { throw 'Git is required for a repository build.' }

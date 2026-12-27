@@ -1,4 +1,5 @@
 mod desktop;
+mod error_marker;
 mod host;
 mod ipc;
 mod midi;
@@ -516,7 +517,11 @@ fn main() {
         }
     } else if matches!(cmd.as_str(), "serve" | "idle" | "demo") {
         diagnostic(&format!("{cmd} start"));
-        let res = run(&cmd);
+        let res = if cmd == "demo" {
+            run(&cmd)
+        } else {
+            error_marker::resident(|| run(&cmd))
+        };
         diagnostic(&format!(
             "{cmd} {}",
             if res.is_ok() { "exited" } else { "failed" }

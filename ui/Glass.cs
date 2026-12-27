@@ -111,6 +111,7 @@ sealed partial class SettingsWindow
             }else{
                 precisionFailed=true;
                 renderTimer.Stop();
+                RecordRenderFailure();
             }
             ScheduleGlass();
         }finally{

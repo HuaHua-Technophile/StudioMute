@@ -29,10 +29,15 @@ public partial class App : Application
         } catch (Exception) { /* diagnostics must never interrupt the UI */ }
     }
     internal static void Log(Exception ex,string stage="unhandled"){
+        if(stage=="unhandled")CaptureCrash(ex);
         // Record code locations without exception messages, file names or user data.
         var frames=new StackTrace(ex,false).GetFrames().Take(12).Select(f=>f.GetMethod())
             .Select(m=>m?.DeclaringType?.Name+"."+m?.Name);
         TraceEvent(stage,ex.GetType().Name+" "+ex.HResult+" "+string.Join(" > ",frames));
+    }
+    static void CaptureCrash(Exception? error){
+        try{ErrorDelivery.Record(SettingsWindow.Folder,ErrorDelivery.Category(error));}
+        catch(Exception){/* Startup may already be failing. */}
     }
     [DllImport("shell32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
     static extern int SetCurrentProcessExplicitAppUserModelID(string id);
@@ -41,6 +46,7 @@ public partial class App : Application
         var hr = SetCurrentProcessExplicitAppUserModelID(portable ? "StudioMute.Portable.Settings" : "StudioMute.Desktop.Settings");
         if(hr<0) TraceEvent("AppUserModelID", $"HRESULT={hr:X8}");
         UnhandledException+=(_,e)=>Log(e.Exception);
+        AppDomain.CurrentDomain.UnhandledException+=(_,e)=>CaptureCrash(e.ExceptionObject as Exception);
         try { InitializeComponent(); } catch(Exception ex){Log(ex);throw;}
     }
     protected override void OnLaunched(LaunchActivatedEventArgs args)
@@ -72,7 +78,7 @@ sealed partial class SettingsWindow : Window
 {
     [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr h);
     static readonly bool Portable=File.Exists(Path.Combine(AppContext.BaseDirectory,"portable.flag"));
-    static readonly string Folder=Portable?Path.Combine(AppContext.BaseDirectory,"data"):Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),"StudioMute");
+    internal static readonly string Folder=Portable?Path.Combine(AppContext.BaseDirectory,"data"):Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),"StudioMute");
     static readonly string Config=Path.Combine(Folder,"config.json");
     static readonly string Personal=Path.Combine(Folder,"preferences.json");
     static readonly JsonSerializerOptions json=new(){PropertyNameCaseInsensitive=true};
@@ -234,6 +240,7 @@ sealed partial class SettingsWindow : Window
             if(!closing&&!busy&&!confirming&&AcceptRestoredEdits())_=RefreshStates(false);
         };
         AppWindow.Closing+=(sender,e)=>{
+            if(sendingFeedback){e.Cancel=true;result.Text="正在发送反馈，请稍候。";return;}
             if(savingFeedback){e.Cancel=true;result.Text="请等待反馈文件保存完成。";return;}
             if(closing||allowClose)return;
             if(!confirming&&!busy)AcceptRestoredEdits();
@@ -276,8 +283,9 @@ sealed partial class SettingsWindow : Window
             _=InspectLocal();
             pollReady=true;
             UpdatePolling();
+            SubmitPendingErrors();
         };
-        Closed+=(_,_)=>{closing=true;appearanceTimer.Stop();poll.Stop();recheckEdits.Stop();stateReader.Dispose();};
+        Closed+=(_,_)=>{closing=true;reportLifetime.Cancel();appearanceTimer.Stop();poll.Stop();recheckEdits.Stop();stateReader.Dispose();};
     }
     void UpdatePolling(){
         bool active=pollReady&&!closing&&Visible&&configVersion!=null&&!dirty&&loadError==null;
@@ -761,7 +769,7 @@ sealed partial class SettingsWindow : Window
             }
             var dialog=new ContentDialog{
                 XamlRoot=nav.XamlRoot,
-                Title=draft?"反馈草稿尚未保存":"规则尚未保存",
+                Title=draft?"反馈草稿尚未发送或保存":"规则尚未保存",
                 Content=draft
                     ? "关闭会丢失本机草稿。"+(dirty?"未保存的规则修改也会丢失。":"")
                     : "关闭后，后台会继续使用上次保存的规则。",

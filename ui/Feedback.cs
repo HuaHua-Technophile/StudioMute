@@ -9,32 +9,60 @@ namespace StudioMute;
 sealed partial class SettingsWindow
 {
     const string ProjectAddress = "https://github.com/HuaHua-Technophile/StudioMute";
-    const string IssueAddress = ProjectAddress + "/issues/new";
     string feedbackDraft = "";
+    string feedbackNotice = "";
+    string? lastSubmittedPreview;
     FeedbackReport.Draft? savedFeedbackDraft;
     FeedbackReport.Draft CurrentDraft => new(feedbackDraft, includeFeedbackLogs);
-    bool includeFeedbackLogs = true, savingFeedback;
+    bool includeFeedbackLogs, savingFeedback, sendingFeedback;
     bool HasFeedbackDraft => CurrentDraft.IsUnsaved(savedFeedbackDraft);
 
-    async Task OpenProject(bool issue, TextBlock status)
+    async Task OpenProject(TextBlock status)
     {
-        // Only a constant URL leaves the process. Never pass report data to a browser.
-        var url = issue ? IssueAddress : ProjectAddress;
         try
         {
-            if (await Launcher.LaunchUriAsync(new Uri(url)))
-            {
-                if (issue && !closing && page == Logs)
-                    status.Text = "已复制。请在 GitHub 填写标题，粘贴正文，检查后提交。";
-                return;
-            }
+            if (await Launcher.LaunchUriAsync(new Uri(ProjectAddress))) return;
         }
-        catch (Exception ex) { App.Log(ex, "feedback browser"); }
-        if (!closing && page == (issue ? Logs : About))
+        catch (Exception ex) { App.Log(ex, "project browser"); }
+        if (!closing && page == About)
         {
             status.IsTextSelectionEnabled = true;
-            status.Text = (issue ? "反馈已复制。" : "") + "请手动打开 " + url;
+            status.Text = "请手动打开 " + ProjectAddress;
         }
+    }
+
+    async Task SendFeedbackAsync(string content, FeedbackReport.Draft draft)
+    {
+        if (closing || sendingFeedback || savingFeedback || draft != CurrentDraft ||
+            content == lastSubmittedPreview || !FeedbackTransport.HasText(draft.Description) ||
+            !FeedbackTransport.Valid(content)) return;
+        sendingFeedback = true;
+        feedbackNotice = "正在发送反馈…";
+        result.Text = feedbackNotice;
+        FeedbackOutcome outcome;
+        try
+        {
+            outcome = await FeedbackTransport.SendAsync(typeof(App).Assembly.GetName().Version!.ToString(3), content);
+        }
+        catch (Exception) { outcome = FeedbackOutcome.Failed; }
+        finally { sendingFeedback = false; }
+        if (closing) return;
+        feedbackNotice = outcome switch
+        {
+            FeedbackOutcome.Sent => "已发送给作者。",
+            FeedbackOutcome.Duplicate => "服务器已收到相同内容，本次未重复提交。",
+            FeedbackOutcome.RateLimited => "发送过于频繁，请稍后重试。",
+            FeedbackOutcome.Invalid => "服务器未接受反馈，请检查字数和链接数量。",
+            FeedbackOutcome.Timeout => "发送超时，未确认是否送达。草稿已保留。",
+            _ => "未确认送达。请检查网络后重试，或将草稿另存为文本。"
+        };
+        if (outcome is FeedbackOutcome.Sent or FeedbackOutcome.Duplicate)
+        {
+            lastSubmittedPreview = content;
+            if (outcome == FeedbackOutcome.Sent) savedFeedbackDraft = draft;
+        }
+        if (draft != CurrentDraft) feedbackNotice += " 当前编辑的内容尚未发送。";
+        if (page == Logs) Render();
     }
 
     static bool CopyFeedback(string report, TextBlock status)
@@ -59,7 +87,7 @@ sealed partial class SettingsWindow
 
     async void SaveFeedback(string report, FeedbackReport.Draft draft)
     {
-        if (savingFeedback) return;
+        if (savingFeedback || sendingFeedback) return;
         savingFeedback = true;
         try
         {
@@ -90,7 +118,8 @@ sealed partial class SettingsWindow
 
     void BuildFeedback()
     {
-        result.Text = "反馈草稿仅在本窗口保留。可另存为文本，稍后提交。";
+        result.Text = feedbackNotice.Length == 0
+            ? "反馈草稿仅在本窗口保留。可另存为文本，稍后提交。" : feedbackNotice;
         var core = FeedbackReport.ReadTail(Path.Combine(Path.GetTempPath(), "StudioMute-core.log"));
         var ui = FeedbackReport.ReadTail(Path.Combine(Path.GetTempPath(), "StudioMute-ui.log"));
         var preview = new TextBox
@@ -101,39 +130,50 @@ sealed partial class SettingsWindow
         var description = new TextBox
         {
             Header = "问题或建议", PlaceholderText = "请写下操作步骤、预期效果和实际情况。",
-            Text = feedbackDraft, MaxLength = 2000, AcceptsReturn = true,
+            Text = feedbackDraft, MaxLength = FeedbackTransport.Limit * 2, AcceptsReturn = true,
             TextWrapping = TextWrapping.Wrap, MinHeight = 68, MaxHeight = 135
         };
+        var counter = Note("");
+        var send = Btn("发送给作者", () => _ = SendFeedbackAsync(preview.Text, CurrentDraft), true);
+        var copy = Btn("仅复制", () => CopyFeedback(preview.Text, result));
+        var export = Btn("另存为文本…", () => SaveFeedback(preview.Text, CurrentDraft));
         void Update()
         {
             preview.Text = FeedbackReport.Compose(feedbackDraft, typeof(App).Assembly.GetName().Version!,
                 Portable, Environment.OSVersion.Version.Build, includeFeedbackLogs, core, ui);
+            var count = FeedbackTransport.Count(preview.Text);
+            var hint = !FeedbackTransport.HasText(feedbackDraft) ? "请填写问题或建议。"
+                : count > FeedbackTransport.Limit ? "请缩短正文或取消附加日志。"
+                : !FeedbackTransport.Valid(preview.Text) ? "最多填写 3 个链接，请移除无效字符。"
+                : lastSubmittedPreview == preview.Text ? "相同内容已提交。"
+                : "";
+            counter.Text = $"{count} / {FeedbackTransport.Limit} 字  {hint}";
+            send.IsEnabled = hint.Length == 0 && !sendingFeedback;
+            export.IsEnabled = !sendingFeedback;
         }
         description.TextChanged += (_, _) =>
         {
             if (feedbackDraft == description.Text) return;
             feedbackDraft = description.Text;
+            feedbackNotice = "";
             result.Text = "请核对预览内容。手动填写的信息将原样保留。";
             Update();
         };
         var attach = Check("附上脱敏日志摘要", includeFeedbackLogs, enabled =>
         {
             includeFeedbackLogs = enabled;
+            feedbackNotice = "";
             result.Text = enabled ? "已在预览中附上脱敏日志摘要。" : "已从预览中移除日志摘要。";
             Update();
         });
         Update();
-        var open = Btn("复制并打开 GitHub", () =>
-        {
-            if (CopyFeedback(preview.Text, result)) _ = OpenProject(true, result);
-        }, true);
-        var copy = Btn("仅复制", () => CopyFeedback(preview.Text, result));
-        var export = Btn("另存为文本…", () => SaveFeedback(preview.Text, CurrentDraft));
+        send.Click += (_, _) => Update();
         area.Children.Add(Card("向作者反馈", "\uE939",
-            Note("GitHub Issues 公开可见。请勿填写账号、密钥或私人路径。复制后请在网页粘贴并确认提交。"),
+            Note("点击发送后，预览内容将直接提交到作者服务器 pc.hua31.com。请勿填写账号、密码或私人路径。"),
             description, Split(attach, Btn("刷新日志", Render)),
             Note("摘要只含事件计数与最近的事件顺序，省略设备名、工程、音轨名和日志原文。"),
-            preview, Row(open, copy, export)));
+            preview, counter, Row(send, copy, export)));
+        AddReportingSettings();
 
         void AddLog(string title, string name, FeedbackReport.LogTail snapshot)
         {
