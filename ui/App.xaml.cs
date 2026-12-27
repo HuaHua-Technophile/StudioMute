@@ -62,6 +62,7 @@ sealed class UiSettings
     public string[] hosts {get;set;}=[];
     public string theme {get;set;}="default";
     public string material {get;set;}="acrylic";
+    public int clearOpacity {get;set;}
     public int tintOpacity {get;set;}=55;
     public string tintColor {get;set;}="";
     public string background {get;set;}="aurora";

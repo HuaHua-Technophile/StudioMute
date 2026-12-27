@@ -24,6 +24,7 @@ sealed partial class SettingsWindow
     bool glassClosed,queued,themeDirty;
     bool acrylicAvailable=true,micaAvailable=true;
     bool acrylicFailed,micaFailed;
+    bool transparentAvailable,transparentFailed,clearFrame;
     string appliedMaterial="solid";
     readonly SolidColorBrush backing=new();
     partial void OnMaterialAvailabilityChanged(bool highContrast, bool acrylicSupported, bool micaSupported);
@@ -209,27 +210,77 @@ sealed partial class SettingsWindow
     // activation, theme and system policy; do not force a permanently active window.
     sealed class AcrylicMaterial(Action failed) : SystemBackdrop {
         DesktopAcrylicController? controller;
+        SystemBackdropConfiguration? configuration;
         protected override void OnTargetConnected(ICompositionSupportsSystemBackdrop target,XamlRoot root) {
             base.OnTargetConnected(target,root);
             try {
                 controller=new DesktopAcrylicController();
                 controller.Kind=DesktopAcrylicKind.Thin;
-                controller.SetSystemBackdropConfiguration(GetDefaultSystemBackdropConfiguration(target,root));
+                configuration=GetDefaultSystemBackdropConfiguration(target,root);
+                controller.SetSystemBackdropConfiguration(configuration);
                 if(!controller.AddSystemBackdropTarget(target))throw new InvalidOperationException("Acrylic target unavailable");
             }catch(Exception ex){
                 controller?.Dispose();
                 controller=null;
+                configuration=null;
                 App.TraceEvent("acrylic setup",ex.GetType().Name);
                 failed();
             }
         }
+        protected override void OnDefaultSystemBackdropConfigurationChanged(ICompositionSupportsSystemBackdrop target,XamlRoot root) {
+            // The controller observes the configuration bound on connect. Re-querying
+            // a disconnected target here can throw E_INVALIDARG during a theme change.
+        }
         protected override void OnTargetDisconnected(ICompositionSupportsSystemBackdrop target) {
             var previous=controller;
             controller=null;
+            configuration=null;
             try { previous?.RemoveSystemBackdropTarget(target); }
             catch(Exception ex){App.TraceEvent("acrylic detach",ex.GetType().Name);}
             finally {
                 previous?.Dispose();
+                base.OnTargetDisconnected(target);
+            }
+        }
+    }
+
+    // This target lives in Windows.UI.Composition, not WinUI's compositor.
+    // Only opt into desktop alpha while the transparent material is selected.
+    sealed class ClearMaterial(Action failed) : SystemBackdrop {
+        [StructLayout(LayoutKind.Sequential)]
+        struct Options { public int size,type,apartment; }
+        [DllImport("CoreMessaging.dll")]
+        static extern int CreateDispatcherQueueController(Options options,out nint controller);
+        // One Windows.System queue for the lifetime of the single UI thread.
+        static Windows.System.DispatcherQueueController? queue;
+        Windows.UI.Composition.Compositor? compositor;
+
+        protected override void OnTargetConnected(ICompositionSupportsSystemBackdrop target,XamlRoot root) {
+            base.OnTargetConnected(target,root);
+            try {
+                if(Windows.System.DispatcherQueue.GetForCurrentThread()==null && queue==null){
+                    Marshal.ThrowExceptionForHR(CreateDispatcherQueueController(
+                        new Options{size=Marshal.SizeOf<Options>(),type=2,apartment=2},out var raw));
+                    try{queue=Windows.System.DispatcherQueueController.FromAbi(raw);}
+                    finally{Marshal.Release(raw);}
+                }
+                compositor=new Windows.UI.Composition.Compositor();
+                target.SystemBackdrop=compositor.CreateColorBrush(Colors.Transparent);
+            }catch(Exception ex){
+                App.TraceEvent("transparent setup",ex.GetType().Name);
+                failed();
+            }
+        }
+        // The brush is theme independent. Calling the default implementation
+        // through the managed overrides can throw E_INVALIDARG on theme change.
+        protected override void OnDefaultSystemBackdropConfigurationChanged(
+            ICompositionSupportsSystemBackdrop target,XamlRoot root) { }
+        protected override void OnTargetDisconnected(ICompositionSupportsSystemBackdrop target) {
+            try{target.SystemBackdrop=null;}
+            catch(Exception ex){App.TraceEvent("transparent detach",ex.GetType().Name);}
+            finally{
+                compositor?.Dispose();
+                compositor=null;
                 base.OnTargetDisconnected(target);
             }
         }
@@ -245,9 +296,11 @@ sealed partial class SettingsWindow
         bool enabled=!wasHigh&&wasEffects;
         acrylicAvailable=enabled&&!acrylicFailed&&Supported(DesktopAcrylicController.IsSupported);
         micaAvailable=enabled&&!micaFailed&&Supported(MicaController.IsSupported);
+        transparentAvailable=!wasHigh&&attached&&!transparentFailed;
         var actual=chosen switch {
             "acrylic" when acrylicAvailable => "acrylic",
             "mica" when micaAvailable => "mica",
+            "transparent" when transparentAvailable => "transparent",
             _ => "solid"
         };
         var tint=wasHigh || chosen=="mica" ? paper : TintColor(personal.tintColor,paper);
@@ -255,6 +308,7 @@ sealed partial class SettingsWindow
             if(actual!=appliedMaterial){
                 backing.Color=paper;
                 SystemBackdrop=null;
+                if(clearFrame)SetClearFrame(false);
                 appliedMaterial="solid";
                 if(actual=="acrylic"){
                     var acrylic=new AcrylicMaterial(()=>{
@@ -264,6 +318,12 @@ sealed partial class SettingsWindow
                     SystemBackdrop=acrylic;
                 }else if(actual=="mica"){
                     SystemBackdrop=new MicaBackdrop();
+                }else if(actual=="transparent"){
+                    SystemBackdrop=new ClearMaterial(()=>{
+                        transparentFailed=true;
+                        ScheduleGlass();
+                    });
+                    SetClearFrame(true);
                 }
                 appliedMaterial=actual;
             }
@@ -272,6 +332,7 @@ sealed partial class SettingsWindow
             // translucent layer above DWM and below the artwork instead.
             backing.Color=actual switch {
                 "acrylic"=>tint with {A=(byte)((Math.Clamp(personal.tintOpacity,0,100)*255+50)/100)},
+                "transparent"=>tint with {A=(byte)((Math.Clamp(personal.clearOpacity,0,100)*255+50)/100)},
                 "mica"=>Colors.Transparent,
                 _=>tint
             };
@@ -279,8 +340,10 @@ sealed partial class SettingsWindow
             App.TraceEvent("material setup",ex.GetType().Name);
             if(actual=="acrylic"){acrylicFailed=true;acrylicAvailable=false;}
             if(actual=="mica"){micaFailed=true;micaAvailable=false;}
+            if(actual=="transparent"){transparentFailed=true;transparentAvailable=false;}
             backing.Color=tint;
             SystemBackdrop=null;
+            if(clearFrame)SetClearFrame(false);
             appliedMaterial="solid";
         }
         OnMaterialAvailabilityChanged(wasHigh,acrylicAvailable,micaAvailable);
@@ -309,7 +372,7 @@ sealed partial class SettingsWindow
         ApplyFilter(mode=="solid"?0:InAppBlurAmount(personal.blur));
         if(high)glassMessage="高对比度已开启，使用系统配色并暂停背景效果。";
         else if(appliedMaterial!=personal.material)
-            glassMessage=!wasEffects?"系统透明效果已关闭，使用纯色底层。":"当前系统不支持所选材质，使用纯色底层。";
+            glassMessage=!wasEffects&&personal.material!="transparent"?"系统透明效果已关闭，使用纯色底层。":"当前系统不支持所选材质，使用纯色底层。";
     }
     async void LoadGlassImage(string file,bool dark) {
         var image=new Image{Stretch=Stretch.UniformToFill};
@@ -373,11 +436,49 @@ sealed partial class SettingsWindow
     [DllImport("comctl32.dll")]static extern bool RemoveWindowSubclass(nint window,Subclass proc,nuint id);
     [DllImport("comctl32.dll")]static extern nint DefSubclassProc(nint window,uint message,nint w,nint l);
 
+    [StructLayout(LayoutKind.Sequential)]
+    struct BlurRegion {public uint flags;public int enable;public nint region;public int maximized;}
+    [DllImport("dwmapi.dll")]static extern int DwmEnableBlurBehindWindow(nint window,ref BlurRegion region);
+    [DllImport("gdi32.dll")]static extern nint CreateRectRgn(int left,int top,int right,int bottom);
+    [DllImport("gdi32.dll")]static extern bool DeleteObject(nint obj);
+    [DllImport("user32.dll")]static extern nint GetDC(nint window);
+    [DllImport("user32.dll")]static extern int ReleaseDC(nint window,nint dc);
+    [DllImport("user32.dll")]static extern bool GetClientRect(nint window,out WinRect rect);
+    [DllImport("user32.dll")]static extern int FillRect(nint dc,ref WinRect rect,nint brush);
+    [DllImport("gdi32.dll")]static extern nint GetStockObject(int index);
+    [StructLayout(LayoutKind.Sequential)]
+    struct WinRect {public int left,top,right,bottom;}
+    // Clear only the GDI backing store. Otherwise WinUI can leave a white
+    // client area behind the transparent XAML layer in light mode.
+    static bool ClearClient(nint window,nint dc) =>
+        dc!=0&&GetClientRect(window,out var rect)&&FillRect(dc,ref rect,GetStockObject(4))!=0;
+
+    void SetClearFrame(bool enable){
+        var hwnd=WinRT.Interop.WindowNative.GetWindowHandle(this);
+        // DWM_BB_ENABLE | DWM_BB_BLURREGION, entirely outside the client:
+        // DWM composites per-pixel alpha without applying any desktop blur.
+        var region=new BlurRegion {flags=enable?3u:1u,enable=enable?1:0};
+        if(enable && (region.region=CreateRectRgn(-2,-2,-1,-1))==0)
+            throw new InvalidOperationException("Cannot create alpha region");
+        try{
+            int result=DwmEnableBlurBehindWindow(hwnd,ref region);
+            if(enable)Marshal.ThrowExceptionForHR(result);
+            else if(result<0)App.TraceEvent("transparent reset",result.ToString("X"));
+        }finally{if(region.region!=0)DeleteObject(region.region);}
+        clearFrame=enable;
+        if(!enable)return;
+        var dc=GetDC(hwnd);
+        try{if(!ClearClient(hwnd,dc))throw new InvalidOperationException("Cannot clear client");}
+        finally{if(dc!=0)ReleaseDC(hwnd,dc);}
+    }
+
     nint HandleBackground(nint window,uint message,nint w,nint l,nuint id,nuint data){
+        if(clearFrame&&message==0x0014&&ClearClient(window,w))return 1; // WM_ERASEBKGND
         var result=DefSubclassProc(window,message,w,l);
         if(!closing&&!glassClosed&&message is 0x0015 or 0x001A or 0x031A or 0x031E or 0x007E){
             try{
-                acrylicFailed=micaFailed=false;
+                acrylicFailed=micaFailed=transparentFailed=false;
+                if(clearFrame&&message==0x031E)appliedMaterial="reset";
                 ScheduleGlass(true);
             }catch(Exception ex){App.TraceEvent("material notification",ex.GetType().Name);}
         }

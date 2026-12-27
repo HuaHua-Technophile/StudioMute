@@ -3,7 +3,7 @@
 <a name="studiomute-062"></a>
 <div align="center">
 
-# StudioMute 0.9.0
+# StudioMute 0.9.1
 
 </div>
 
@@ -59,7 +59,7 @@ An unhandled Settings error, a panic escaping the resident core or a fatal resid
 
 ## 🎨 Appearance
 
-Open **外观设置** and choose **亚克力** (Acrylic), **云母** (Mica), or **纯色** (solid). Windows composites the material. Acrylic tint opacity is adjustable. Mica uses the system backdrop. Solid is the fallback when transparency or native effects are unavailable. For a black window use OLED black, solid material and no artwork.
+Open **外观设置** and choose **亚克力** (Acrylic), **云母** (Mica), **纯色** (solid), or **透明** (transparent). Selecting transparent clears the artwork layer. Set **背景透明度** to 100% to see windows behind StudioMute without blur. Text and controls remain visible. Windows composites the material. Acrylic tint opacity is adjustable. Mica uses the system backdrop. Solid is the fallback when transparency or native effects are unavailable. For a black window use OLED black, solid material and no artwork.
 
 Use a built-in scene or a local JPEG, PNG or BMP (up to 32 MiB, 48 megapixels and 16,384 pixels per side). Picture opacity and blur affect artwork only. Windows controls desktop blur. Settings neither duplicates the desktop nor excludes its own window from screen capture. Switch to solid if you want an opaque background in a remote session. Appearance saves independently of rule edits.
 
