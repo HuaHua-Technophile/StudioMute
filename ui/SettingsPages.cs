@@ -60,13 +60,13 @@ sealed partial class SettingsWindow
     // Editing or selecting a device rebuilds the page. Move focus only after
     // an explicit action, never on a background status or discovery refresh.
     Control? dashboardDestination;
-    void FocusOnRender(Control control){
+    void FocusOnRender(Control control,bool scroll=true){
         dashboardDestination=control;
         control.Loaded+=(_,_)=>control.DispatcherQueue.TryEnqueue(()=>{
             if(closing||page!=Desk||control!=dashboardDestination||!control.IsLoaded)return;
             dashboardDestination=null;
             control.Focus(FocusState.Programmatic);
-            control.StartBringIntoView();
+            if(scroll)control.StartBringIntoView();
         });
     }
     Rule? focusBinding,focusCard;
@@ -176,13 +176,13 @@ sealed partial class SettingsWindow
         }
         void OpenEditor(bool focus){
             var name=nameBox=RuleNameBox(r);
-            if(focus)FocusOnRender(name);
+            if(focus)FocusOnRender(name,!row.IsLoaded);
             label.IsHitTestVisible=false;
             title.Children.Add(name);
             SetEditing(true);
-            var details=Col(info,BindingDetails(r,enable,out refreshDetails));
+            var details=Col(info,BindingDetails(r,enable,row.ActualWidth,out refreshDetails));
             details.Padding=new Thickness(0,5,0,0);
-            reveal=new EditorReveal(details,name,label,focus&&windowsUi.AnimationsEnabled);
+            reveal=new EditorReveal(details,name,label,focus,()=>windowsUi.AnimationsEnabled);
             row.Children.Add(reveal.View);
         }
         void ToggleEditor(){
@@ -501,7 +501,7 @@ sealed partial class SettingsWindow
         name.FontWeight=Microsoft.UI.Text.FontWeights.SemiBold;
         return name;
     }
-    FrameworkElement BindingDetails(Rule r,ToggleSwitch enable,out Action refresh){
+    FrameworkElement BindingDetails(Rule r,ToggleSwitch enable,double width,out Action refresh){
         bool bound=TargetBound(r);
         var clone=ActionLabel(Btn("复制",()=>{selected=all.IndexOf(r);CopyBinding();}),"\uE8C8");
         clone.IsEnabled=all.Count<32;
@@ -547,7 +547,7 @@ sealed partial class SettingsWindow
         refreshers.Add(refresh);
 
         if(bound){
-            content.Children.Add(ShortcutPanel(r));
+            content.Children.Add(ShortcutPanel(r,width));
         }
 
         content.Children.Add(quickAction);
@@ -793,7 +793,7 @@ sealed partial class SettingsWindow
         grid.Children.Add(detail);
         return grid;
     }
-    StackPanel ShortcutEditor(Rule r,out Action? focusAfterCheck){
+    StackPanel ShortcutEditor(Rule r,double width,out Action? focusAfterCheck){
         focusAfterCheck=null;
         var list=Col();
         const string idle="点击录入 · Backspace 清空 · Esc 结束";
@@ -951,7 +951,7 @@ sealed partial class SettingsWindow
             Grid.SetRow(guide,two?0:5);
             Grid.SetColumnSpan(guide,two?1:2);
         }
-        ArrangeKeys(0);
+        ArrangeKeys(width);
         layout.SizeChanged+=(_,e)=>ArrangeKeys(e.NewSize.Width);
         list.Children.Add(layout);
         CheckBindings();

@@ -24,7 +24,7 @@ sealed partial class SettingsWindow
     }
 
 
-    StackPanel ShortcutPanel(Rule rule){
+    StackPanel ShortcutPanel(Rule rule,double width){
         var panel=Col();
         if(editingRule!=rule||!TargetBound(rule)){
             panel.Visibility=Visibility.Collapsed;
@@ -33,27 +33,42 @@ sealed partial class SettingsWindow
         var view=shortcutView;
         bool Current()=>!closing&&page==Desk&&view==shortcutView&&editingRule==rule;
         var message=Note("正在核对机架…");
-        var header=Row(Icon("\uE765"),Text("快捷键（可选）",15,true),message);
+        message.TextWrapping=TextWrapping.NoWrap;
+        message.TextTrimming=TextTrimming.CharacterEllipsis;
+        var retry=new Button{Content="重新连接",VerticalAlignment=VerticalAlignment.Bottom,CornerRadius=new CornerRadius(6)};
+        retry.Visibility=Visibility.Collapsed;
+        var header=Split(Split(Row(Icon("\uE765"),Text("快捷键（可选）",15,true)),message),retry);
+        message.MaxWidth=180;
+        header.MinHeight=32;
 
-        var editor=ShortcutEditor(rule,out var focusAfterCheck);
+        var editor=ShortcutEditor(rule,width,out var focusAfterCheck);
         var gate=new ContentControl{Content=editor,IsEnabled=false,
             HorizontalContentAlignment=HorizontalAlignment.Stretch};
         panel.Children.Add(header);
         panel.Children.Add(gate);
         async Task Check(){
+            retry.IsEnabled=false;
+            message.Text="正在核对机架…";
             try{
                 await VerifyShortcutTarget(rule);
                 if(!Current())return;
-                message.Visibility=Visibility.Collapsed;
+                message.Text="";
+                retry.Visibility=Visibility.Collapsed;
                 gate.IsEnabled=true;
                 focusAfterCheck?.Invoke();
             }catch(Exception ex){
                 if(!Current())return;
-                message.Visibility=Visibility.Collapsed;
-                panel.Children.Remove(gate);
-                panel.Children.Add(DetailActions(Note(ex.Message),Btn("重新连接",Render)));
+                message.Text="机架核对失败";
+                ToolTipService.SetToolTip(message,ex.Message);
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(message,ex.Message);
+                result.Text=ex.Message;
+                retry.Visibility=Visibility.Visible;
+                gate.IsEnabled=false;
+            }finally{
+                if(Current())retry.IsEnabled=true;
             }
         }
+        retry.Click+=(_,_)=>_=Check();
         _=Check();
         return panel;
     }

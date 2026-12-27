@@ -65,6 +65,13 @@ sealed partial class SettingsWindow
                     pictureVisual.RelativeSizeAdjustment=System.Numerics.Vector2.One;
                     pictureLoading=false;
                     ApplyPictureBlur();
+                    if(windowsUi.AnimationsEnabled&&personal.opacity>0){
+                        using var fade=compositor.CreateScalarKeyFrameAnimation();
+                        fade.InsertKeyFrame(0f,0f);
+                        fade.InsertKeyFrame(1f,1f);
+                        fade.Duration=TimeSpan.FromMilliseconds(180);
+                        pictureVisual.StartAnimation("Opacity",fade);
+                    }
                     ElementCompositionPreview.SetElementChildVisual(surface,pictureVisual);
                 }catch(Exception ex){App.Log(ex,"picture surface");Failed();}
             };
@@ -91,6 +98,7 @@ sealed partial class SettingsWindow
             }
             pictureEffect.Properties.InsertScalar("Picture.BlurAmount",personal.imageBlur);
             pictureVisual.Brush=pictureEffect;
+            imageError="";
         }catch(Exception ex){
             App.Log(ex,"picture blur");
             pictureVisual.Brush=pictureBrush;

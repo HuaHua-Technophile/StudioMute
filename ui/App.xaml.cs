@@ -308,7 +308,7 @@ sealed partial class SettingsWindow : Window
             UpdatePolling();
             SubmitPendingErrors();
         };
-        Closed+=(_,_)=>{closing=true;EndPreview();reportLifetime.Cancel();appearanceTimer.Stop();poll.Stop();recheckEdits.Stop();stateReader.Dispose();};
+        Closed+=(_,_)=>{closing=true;pageMotion?.Stop();pageMotion=null;EndPreview();reportLifetime.Cancel();appearanceTimer.Stop();poll.Stop();recheckEdits.Stop();stateReader.Dispose();};
     }
     void UpdatePolling(){
         bool active=pollReady&&!closing&&Visible&&configVersion!=null&&!dirty&&loadError==null;
@@ -440,6 +440,7 @@ sealed partial class SettingsWindow : Window
     // Only animate a navigation change. Refreshes can rebuild a page several times.
     void AnimateNavigation(bool forward){
         pageMotion?.Stop();
+        pageMotion=null;
         if(!windowsUi.AnimationsEnabled)return;
         var motion=new Storyboard();
         void Add(DependencyObject target,string property,double from,double to){
@@ -454,7 +455,15 @@ sealed partial class SettingsWindow : Window
         Add(area,"Opacity",.78,1);
         Add(area.RenderTransform,"Y",forward?10:-10,0);
         pageMotion=motion;
-        motion.Begin();
+        motion.Completed+=(_,_)=>{
+            if(pageMotion!=motion)return;
+            pageMotion=null;
+        };
+        try{motion.Begin();}
+        catch(Exception ex){
+            pageMotion=null;
+            App.TraceEvent("page motion",ex.HResult.ToString("X"));
+        }
     }
     void Go(int index){if(index==page)Render();else nav.SelectedItem=nav.MenuItems[index];}
     long shortcutView;

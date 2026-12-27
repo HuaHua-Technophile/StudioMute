@@ -33,7 +33,7 @@ sealed partial class SettingsWindow
     readonly LinearGradientBrush cardFace = Ramp(Colors.Transparent, Colors.Transparent, Colors.Transparent);
     readonly LinearGradientBrush cardEdge = Ramp(Colors.Transparent, Colors.Transparent, Colors.Transparent);
     Grid? glassRoot;
-    (string background,string file,bool dark)? current;
+    (string background,string file)? current;
     readonly Border GlassStatus=GlassCard(Note(""));
     string glassMessage {
         set {((TextBlock)GlassStatus.Child).Text=value;GlassStatus.Visibility=value.Length==0?Visibility.Collapsed:Visibility.Visible;}
@@ -334,7 +334,7 @@ sealed partial class SettingsWindow
         var tint=wasHigh?paper:TintColor(personal.tintColor,paper);
         bool picture=!wasHigh&&personal.background=="image";
         var file=picture?personal.imagePath:"";
-        var key=(picture?"image":"solid",file,dark);
+        var key=(picture?"image":"solid",file);
         if(current!=key){
             current=key;
             imageError="";
@@ -342,8 +342,8 @@ sealed partial class SettingsWindow
 
         }
         surface.Opacity=picture?Math.Clamp(personal.opacity,0,100)/100d:0;
-        if(picture&&personal.opacity>0){
-            if(!pictureLoading&&pictureVisual==null&&imageError.Length==0)LoadGlassImage(file);
+        if(picture){
+            if(personal.opacity>0&&!pictureLoading&&pictureVisual==null&&imageError.Length==0)LoadGlassImage(file);
             ApplyPictureBlur();
         }else if(pictureLoading||pictureVisual!=null)ReleasePicture();
         glassMessage=imageError;

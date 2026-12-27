@@ -572,9 +572,32 @@ fn location(c: &Config, bounds: RECT, w: i32, h: i32, occupied: &[RECT]) -> RECT
     }
 }
 
+const FADE_MS: u64 = 180;
+
+fn animations_enabled() -> bool {
+    let mut enabled = 0i32;
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            (&mut enabled as *mut i32).cast(),
+            0,
+        ) != 0
+            && enabled != 0
+    }
+}
+
+fn eased_alpha(alpha: u8, elapsed: Duration) -> u8 {
+    let t = (elapsed.as_secs_f64() / (FADE_MS as f64 / 1000.0)).clamp(0.0, 1.0);
+    (f64::from(alpha) * t * t * (3.0 - 2.0 * t))
+        .round()
+        .max(1.0) as u8
+}
+
 struct Surface {
     hwnd: HWND,
     alpha: u8,
+    applied_alpha: Option<u8>,
     since: Option<Instant>,
     until: Option<Instant>,
     used: bool,
@@ -584,12 +607,13 @@ impl Surface {
         Self {
             hwnd,
             alpha: 255,
+            applied_alpha: None,
             since: None,
             until: None,
             used: false,
         }
     }
-    fn present(&mut self, c: &Config, card: Card, r: RECT) {
+    fn present(&mut self, c: &Config, card: Card, r: RECT, animate: bool) {
         unsafe {
             let h = self.hwnd;
             let ex = WS_EX_NOACTIVATE
@@ -602,7 +626,9 @@ impl Surface {
             let title = wide("StudioMute");
             SetWindowTextW(h, title.as_ptr());
             self.alpha = (c.opacity.clamp(20, 100) * 255 / 100) as u8;
-            if c.animate && !self.used {
+            if !animate {
+                self.since = None;
+            } else if !self.used {
                 self.since = Some(Instant::now())
             }
             self.fade(Instant::now());
@@ -652,29 +678,33 @@ impl Surface {
     }
     fn fade(&mut self, now: Instant) {
         let opacity = if let Some(start) = self.since {
-            let ms = now.saturating_duration_since(start).as_millis();
-            if ms >= 140 {
-                self.since = None
+            let elapsed = now.saturating_duration_since(start);
+            if elapsed >= Duration::from_millis(FADE_MS) {
+                self.since = None;
             }
-            (self.alpha as u128 * (ms + 25).min(165) / 165) as u8
+            eased_alpha(self.alpha, elapsed)
         } else {
             self.alpha
         };
         let opacity = if let Some(end) = self.until {
-            let left = end.saturating_duration_since(now).as_millis();
-            (opacity as u128 * left.min(140) / 140).max(1) as u8
+            eased_alpha(opacity, end.saturating_duration_since(now))
         } else {
             opacity
         };
-        unsafe {
-            SetLayeredWindowAttributes(self.hwnd, 0, opacity, LWA_ALPHA);
+        if self.applied_alpha != Some(opacity) {
+            unsafe {
+                if SetLayeredWindowAttributes(self.hwnd, 0, opacity, LWA_ALPHA) != 0 {
+                    self.applied_alpha = Some(opacity);
+                }
+            }
         }
     }
     fn hide(&mut self) {
+        self.since = None;
+        self.until = None;
+        self.applied_alpha = None;
         if self.used {
             self.used = false;
-            self.since = None;
-            self.until = None;
             unsafe {
                 ShowWindow(self.hwnd, SW_HIDE);
             }
@@ -776,23 +806,27 @@ impl Overlays {
         self.dirty = true
     }
     pub(super) fn needs_frame(&self, now: Instant) -> bool {
-        // Enter fast cadence before the final 140 ms fade, even if a slow
-        // maintenance tick would otherwise sleep past the end of a cue.
         self.dirty
-            || self
-                .windows
-                .iter()
-                .chain(&self.preview_windows)
-                .any(|w| w.since.is_some())
-            || self.status.iter().any(|s| {
-                s.until.is_some_and(|end| {
-                    end.saturating_duration_since(now)
-                        <= Duration::from_millis(u64::from(MAINTENANCE_MS) + 160)
-                })
+            || self.windows.iter().chain(&self.preview_windows).any(|w| {
+                w.since.is_some()
+                    || w.until.is_some_and(|end| {
+                        end.saturating_duration_since(now) <= Duration::from_millis(FADE_MS)
+                    })
             })
     }
     pub(super) fn next_check(&self) -> Instant {
-        self.dynamic
+        // Wake for visible fades and expirations without polling every frame
+        // throughout the preceding maintenance interval.
+        self.status
+            .iter()
+            .filter_map(|s| s.until)
+            .chain(
+                self.windows
+                    .iter()
+                    .filter_map(|w| w.until)
+                    .filter_map(|end| end.checked_sub(Duration::from_millis(FADE_MS))),
+            )
+            .fold(self.dynamic, Instant::min)
     }
     pub(super) fn update(&mut self, i: usize, c: &Config, next: &str, manual: bool, now: Instant) {
         if manual || (!self.status[i].value.is_empty() && self.status[i].value != next) {
@@ -874,7 +908,7 @@ impl Overlays {
         for w in self.windows.iter_mut().chain(&mut self.preview_windows) {
             if w.since.is_some()
                 || w.until.is_some_and(|end| {
-                    end.saturating_duration_since(now) < Duration::from_millis(140)
+                    end.saturating_duration_since(now) <= Duration::from_millis(FADE_MS)
                 })
             {
                 w.fade(now)
@@ -905,6 +939,7 @@ impl Overlays {
         let mut used = 0;
         let mut demos = 0;
         let screens = displays();
+        let allow_motion = animations_enabled();
         for (screen_idx, (name, area)) in screens.iter().enumerate() {
             let mut occupied = Vec::new();
             {
@@ -960,8 +995,9 @@ impl Overlays {
                         windows.push(Surface::new(make_window(class)?));
                     }
                     let surface = &mut windows[*offset];
+                    let animate = allow_motion && c.animate;
                     surface.until = if !demo
-                        && c.animate
+                        && animate
                         && card.ids.iter().all(|&id| self.status[id].until.is_some())
                     {
                         card.ids
@@ -977,7 +1013,7 @@ impl Overlays {
                     {
                         card.draft = Some((session.drag.clone(), c.screen.clone()));
                     }
-                    surface.present(c, card, r);
+                    surface.present(c, card, r, animate);
                     if demo && !surface.used {
                         return Err("无法显示预览浮窗".into());
                     }
@@ -1032,6 +1068,17 @@ impl Overlays {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fade_is_monotonic_and_settles_at_exact_opacity() {
+        let frames: Vec<_> = (0..=FADE_MS)
+            .map(|ms| eased_alpha(168, Duration::from_millis(ms)))
+            .collect();
+        assert_eq!(frames[0], 1);
+        assert_eq!(frames[FADE_MS as usize / 2], 84);
+        assert_eq!(frames.last(), Some(&168));
+        assert!(frames.windows(2).all(|pair| pair[0] <= pair[1]));
+        assert_eq!(eased_alpha(168, Duration::from_secs(3)), 168);
+    }
     #[test]
     fn shared_drop_preserves_monitor_policy_and_original_rule_styles() {
         for (old, new) in [

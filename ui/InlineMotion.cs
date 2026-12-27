@@ -15,20 +15,20 @@ sealed partial class SettingsWindow
         readonly FrameworkElement content;
         readonly FrameworkElement name;
         readonly TextBlock label;
-        readonly bool animate;
+        readonly Func<bool> animationsEnabled;
         readonly RectangleGeometry clip=new();
         readonly StackPanel viewport=new();
         Storyboard? motion;
         bool closing;
         internal FrameworkElement View=>viewport;
 
-        internal EditorReveal(FrameworkElement content,FrameworkElement name,TextBlock label,bool animate){
+        internal EditorReveal(FrameworkElement content,FrameworkElement name,TextBlock label,bool animateOpening,Func<bool> animationsEnabled){
             this.content=content;
             this.name=name;
             this.label=label;
-            this.animate=animate;
+            this.animationsEnabled=animationsEnabled;
             viewport.Children.Add(content);
-            if(animate){
+            if(animateOpening&&animationsEnabled()){
                 viewport.Height=0;
                 viewport.Opacity=name.Opacity=0;
                 viewport.Clip=clip;
@@ -46,7 +46,10 @@ sealed partial class SettingsWindow
         }
         void Loaded(object sender,RoutedEventArgs args){
             viewport.Loaded-=Loaded;
-            if(animate&&!closing)Play(true,null);
+            if(viewport.Height==0&&!closing)
+                viewport.DispatcherQueue.TryEnqueue(()=>{
+                    if(viewport.IsLoaded&&!closing)Play(true,null);
+                });
         }
         void Unload(object sender,RoutedEventArgs args){
             motion?.Stop();
@@ -61,7 +64,7 @@ sealed partial class SettingsWindow
 
         void Play(bool open,Action? done){
             double start=open?0:double.IsFinite(viewport.Height)?viewport.Height:viewport.ActualHeight;
-            double alpha=viewport.Opacity,field=name.Opacity;
+            double alpha=viewport.Opacity,field=name.Opacity,labelOpacity=label.Opacity;
             CompositionTarget.Rendering-=SyncClip;
             motion?.Stop();
             motion=null;
@@ -73,7 +76,7 @@ sealed partial class SettingsWindow
                 viewport.Clip=null;
                 done?.Invoke();
             }
-            if(!animate||viewport.ActualWidth<=0){Settle();return;}
+            if(!animationsEnabled()||viewport.ActualWidth<=0){Settle();return;}
             content.Measure(new Size(viewport.ActualWidth,double.PositiveInfinity));
             double end=open?content.DesiredSize.Height:0;
             if(Math.Abs(start-end)<1){Settle();return;}
@@ -94,7 +97,7 @@ sealed partial class SettingsWindow
             Add(viewport,"Height",start,end,open?245:185);
             Add(viewport,"Opacity",alpha,open?1:0,open?195:150);
             Add(name,"Opacity",field,open?1:0,155);
-            Add(label,"Opacity",1-field,open?0:1,155);
+            Add(label,"Opacity",labelOpacity,open?0:1,155);
             board.Completed+=(_,_)=>{
                 if(motion!=board)return;
                 motion=null;
