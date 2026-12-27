@@ -14,6 +14,7 @@ sealed partial class SettingsWindow
     readonly DispatcherTimer appearanceTimer=new(){Interval=TimeSpan.FromMilliseconds(260)};
     StackPanel ruleActions=null!;
     bool appearancePending,choosingFile;
+    int pictureRevision;
     void NormalizeAppearance(){
         if(personal.theme=="oled")personal.theme="dark";
         if(!ThemeKeys.Contains(personal.theme))personal.theme="default";
@@ -45,6 +46,7 @@ sealed partial class SettingsWindow
     void SwitchTheme(int i){
         string next=ThemeKeys[i];
         if(next==personal.theme)return;
+        pictureRevision++;
         personal.backgrounds[personal.theme]=new(personal.clearOpacity,personal.tintColor,personal.background,
             personal.imagePath,personal.opacity,personal.blurLevel);
         personal.theme=next;
@@ -97,11 +99,12 @@ sealed partial class SettingsWindow
     async void ChooseImage(){
         if(choosingFile)return;
         choosingFile=true;
+        int revision=++pictureRevision;
         try{
             var picker=new Microsoft.Windows.Storage.Pickers.FileOpenPicker(AppWindow.Id);
             foreach(var ext in new[]{".jpg",".jpeg",".png",".bmp"})picker.FileTypeFilter.Add(ext);
             var selectedFile=await picker.PickSingleFileAsync();
-            if(closing||selectedFile==null)return;
+            if(closing||revision!=pictureRevision||selectedFile==null)return;
             var path=selectedFile.Path;
             if(!LocalImage(path))throw new IOException("请选择不超过 32 MB 的本地图片。");
             using var stream=File.OpenRead(path);
@@ -109,13 +112,15 @@ sealed partial class SettingsWindow
             var decoder=await BitmapDecoder.CreateAsync(random);
             if(!ValidDimensions(decoder.PixelWidth,decoder.PixelHeight))
                 throw new IOException("请选择长边不超过 16384 像素、总像素不超过 4800 万的图片。");
-            if(closing)return;
+            if(closing||revision!=pictureRevision)return;
             personal.imagePath=path;
             personal.background="image";
-            if(personal.opacity==0)personal.opacity=65;
+            // An edited image can be picked again under its previous filename.
+            // Selecting it must not change the user's transparency slider.
+            current=null;
             UpdateAppearance();
             if(page==Appearance)Render();
-        }catch(Exception ex){if(!closing)result.Text="无法载入背景。"+ex.Message;}
+        }catch(Exception ex){if(!closing&&revision==pictureRevision&&page==Appearance)result.Text="无法载入背景。"+ex.Message;}
         finally{choosingFile=false;}
     }
     static Grid AppearanceOptions(string[] names,int index,Action<int> changed,UIElement[]? samples=null,int transient=-1){
@@ -201,6 +206,7 @@ sealed partial class SettingsWindow
         var imageName=Note("");
         var useImage=Btn("使用上次图片",()=>{
             if(!LocalImage(personal.imagePath)){ChooseImage();return;}
+            pictureRevision++;
             personal.background="image";
             UpdateAppearance();Render();
         });
@@ -208,6 +214,7 @@ sealed partial class SettingsWindow
         var scenes=AppearanceOptions(["无","极光","冰川","晚霞","自定义"],Array.IndexOf(SceneKeys,personal.background),
             i=>{
                 if(i==4){ChooseImage();return;}
+                pictureRevision++;
                 personal.background=SceneKeys[i];
                 UpdateAppearance();
                 OnBackgroundAvailabilityChanged(wasHigh,transparentAvailable);

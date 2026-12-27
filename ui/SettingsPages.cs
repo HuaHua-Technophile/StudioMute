@@ -223,7 +223,9 @@ sealed partial class SettingsWindow
                 result.Text="请输入 SSH 配置中的别名、主机名或 IP。";
                 input.Focus(FocusState.Programmatic);return;
             }
-            if(!DevicesList().Contains(h,StringComparer.OrdinalIgnoreCase)){
+            // Discovery, the current selector and rule targets are transient.
+            // An explicit Add should also pin an already visible remote host.
+            if(h!=LocalKey&&!personal.hosts.Contains(h,StringComparer.OrdinalIgnoreCase)){
                 var previous=personal.hosts;
                 personal.hosts=personal.hosts.Append(h).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
                 if(!StoreUi()){personal.hosts=previous;return;}

@@ -95,14 +95,22 @@ sealed class Startup : ServiceBase {
         if(!task.Enabled)return false;
         dynamic definition=task.Definition;
         if(definition.Principal.LogonType!=3)return false;
+        // A registered task can still skip login on battery or after expiry.
+        // Our launcher never requests extra conditions or a validity window.
+        dynamic conditions=definition.Settings;
+        if(conditions.DisallowStartIfOnBatteries || conditions.StopIfGoingOnBatteries ||
+                conditions.RunOnlyIfIdle || conditions.RunOnlyIfNetworkAvailable)return false;
         dynamic triggers=definition.Triggers;
         if(triggers.Count!=1)return false;
         dynamic trigger=triggers.Item(1);
-        return trigger.Type==9 && trigger.Enabled && IsLoginAccount((string)trigger.UserId);
+        return trigger.Type==9 && trigger.Enabled && IsLoginAccount((string)trigger.UserId)
+            && String.IsNullOrEmpty((string)trigger.StartBoundary)
+            && String.IsNullOrEmpty((string)trigger.EndBoundary);
     }
     static bool AutomaticService(string sid){
         object start=Registry.GetValue(@"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\"+NameFor(sid),"Start",null);
-        return start is int && (int)start==2;
+        return start is int && (int)start==2 &&
+            File.Exists(Path.Combine(ServiceDirectory(sid),"StudioMute.Startup.exe"));
     }
     static int State(bool checkEnabled){
         string r=ReadRun(), s=ServicePath(Sid);

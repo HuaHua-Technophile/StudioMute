@@ -124,6 +124,10 @@ try
     ], null);
     FeedbackReport.LogTail frontend = new([
         ui + "precise frost COMException " + secret,
+        ui + "composition graph COMException " + secret,
+        ui + "background setup " + secret,
+        ui + "artwork upload " + secret,
+        ui + "artwork other " + secret,
         ui + "save failed " + secret,
         ui + "probe ok elapsed_ms=60",
         ui + "unhandled " + secret,
@@ -135,7 +139,7 @@ try
     foreach (var forbidden in secret.Split(' ').Concat(["991122", "2026-01-01", "1700000000000", "rule=12"]))
         Require(!text.Contains(forbidden), "privacy: " + forbidden);
     foreach (var expected in new[]{"无法切换","1.2.3","安装版","音轨状态未知","收到音轨状态 × 2",
-        "缺少 MIDI 反馈","MIDI 端口未就绪","磨砂渲染异常","规则保存失败","界面未处理异常"})
+        "缺少 MIDI 反馈","MIDI 端口未就绪","磨砂渲染异常","背景图片处理异常 × 1","背景合成异常 × 2","规则保存失败","界面未处理异常"})
         Require(text.Contains(expected), "missing category: " + expected);
     Require(Compose(false, backend, frontend) == Compose(false, absent, absent), "disabled logs");
     Require(text.Contains("音轨状态未知 → 收到音轨状态 → 收到音轨状态 → 缺少 MIDI 反馈"), "event order");

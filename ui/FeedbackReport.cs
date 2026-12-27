@@ -117,6 +117,9 @@ internal static class FeedbackReport
             ["UI", "closed"] => "设置窗口关闭",
             ["unhandled", ..] => "界面未处理异常",
             ["precise" or "adjacent" or "glass" or "frost" or "desktop", ..] => "磨砂渲染异常",
+            ["artwork", "frame" or "upload" or "release", ..] => "背景图片处理异常",
+            ["composition", "graph", ..] or ["background", "setup", ..] or
+            ["transparent", "setup" or "detach" or "reset", ..] or ["material", "notification", ..] => "背景合成异常",
             ["preferences", ..] => "偏好保存失败",
             ["startup", "timeout", ..] => "自启设置超时",
             [_, "timeout"] => "命令超时",

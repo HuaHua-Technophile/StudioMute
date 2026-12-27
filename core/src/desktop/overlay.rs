@@ -58,6 +58,24 @@ fn visible(c: &Config, state: &str, until: Option<Instant>) -> bool {
         _ => true,
     }
 }
+// A grouped list has one HWND and a single drag target. Sharing that window
+// must not discard another rule's appearance or monitor-following behavior.
+fn can_group(a: &Config, b: &Config) -> bool {
+    a.style == "list"
+        && b.style == "list"
+        && a.screen == b.screen
+        && a.position == b.position
+        && a.x == b.x
+        && a.y == b.y
+        && a.exclude_capture == b.exclude_capture
+        && a.topmost == b.topmost
+        && a.through == b.through
+        && a.draggable == b.draggable
+        && a.size == b.size
+        && a.radius == b.radius
+        && a.opacity == b.opacity
+        && a.animate == b.animate
+}
 fn monitor_target(mouse: bool) -> String {
     unsafe {
         let monitor = if mouse {
@@ -835,18 +853,9 @@ impl Overlays {
                     }
                     let r = row(c, state, demo);
                     if c.style == "list"
-                        && let Some(card) = cards.iter_mut().find(|card| {
-                            let other = &rows[card.ids[0]];
-                            card.style == "list"
-                                && other.position == c.position
-                                && other.x == c.x
-                                && other.y == c.y
-                                && other.exclude_capture == c.exclude_capture
-                                && other.topmost == c.topmost
-                                && other.through == c.through
-                                && other.draggable == c.draggable
-                                && other.size == c.size
-                        })
+                        && let Some(card) = cards
+                            .iter_mut()
+                            .find(|card| can_group(&rows[card.ids[0]], c))
                         && (card.rows.len() as i32 + 1) * card.size * 2 + card.size / 2
                             <= area.bottom - area.top
                     {
@@ -980,6 +989,27 @@ impl Overlays {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn grouped_lists_preserve_per_window_settings() {
+        let a = Config {
+            style: "list".into(),
+            ..Config::default()
+        };
+        let mut b = a.clone();
+        b.label.push('2');
+        assert!(can_group(&a, &b));
+        b.radius += 1;
+        assert!(!can_group(&a, &b));
+        b = a.clone();
+        b.animate = !a.animate;
+        assert!(!can_group(&a, &b));
+        b = a.clone();
+        b.opacity -= 1;
+        assert!(!can_group(&a, &b));
+        b = a.clone();
+        b.screen = "mouse".into();
+        assert!(!can_group(&a, &b));
+    }
     #[test]
     fn placement() {
         assert_eq!(axis(-1920, 0, 100, "top-right", "left", "right", 15), -115);

@@ -196,6 +196,15 @@ fn needs_send(action: &str, old: u64) -> Result<bool, String> {
         _ => Err("无效 MIDI 操作".into()),
     }
 }
+// A controller refresh can repeat the previous lamp state while Studio One
+// processes a press. A newer revision alone does not confirm a toggle.
+fn feedback_after_press(previous: u64, current: u64) -> Option<String> {
+    if previous == current || (current != 0 && previous != 0 && previous & 1 == current & 1) {
+        None
+    } else {
+        Some(state(current))
+    }
+}
 // Process32NextW supplies a fixed, NUL-terminated UTF-16 file name.
 // Reject other executables without allocating a String per process.
 fn is_studio_exe(name: &[u16]) -> bool {
@@ -330,11 +339,12 @@ pub fn control(track: u8, action: &str) -> Answer {
     let deadline = Instant::now() + Duration::from_millis(650);
     loop {
         let now = f.load(SeqCst);
-        if now != old {
-            return Ok(state(now));
+        if let Some(confirmed) = feedback_after_press(old, now) {
+            return Ok(confirmed);
         }
         if Instant::now() >= deadline {
-            let _ = f.compare_exchange(old, 0, SeqCst, SeqCst);
+            // Clear also an unconfirmed repeated lamp, but not a later update.
+            let _ = f.compare_exchange(now, 0, SeqCst, SeqCst);
             return Ok("UNKNOWN".into());
         }
         sleep(Duration::from_millis(5));
@@ -343,6 +353,21 @@ pub fn control(track: u8, action: &str) -> Answer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn repeated_lamp_does_not_confirm_a_press() {
+        assert_eq!(feedback_after_press(0, 0), None);
+        assert_eq!(feedback_after_press(2, 4), None);
+        assert_eq!(feedback_after_press(3, 5), None);
+        for (old, new, expected) in [
+            (0, 2, "LIVE"),
+            (0, 3, "MUTED"),
+            (2, 7, "MUTED"),
+            (3, 6, "LIVE"),
+            (3, 0, "UNKNOWN"),
+        ] {
+            assert_eq!(feedback_after_press(old, new).as_deref(), Some(expected));
+        }
+    }
     #[test]
     fn exact_process_name_without_allocating() {
         for (n, expected) in [
