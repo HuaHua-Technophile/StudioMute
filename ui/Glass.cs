@@ -18,7 +18,7 @@ namespace StudioMute;
 sealed partial class SettingsWindow
 {
     // Desktop blur levels, independent of the XAML tint.
-    static float PresetSigma(int level)=>level switch { 1=>4f,2=>14f,3=>32f,_=>0f };
+    static float PresetSigma(int level)=>level switch { 1=>1f,2=>32f,3=>64f,_=>0f };
     ClearMaterial? clearMaterial;
     bool glassClosed,queued,themeDirty;
     bool transparentAvailable,transparentFailed,clearFrame,refreshFrame;

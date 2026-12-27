@@ -3,7 +3,7 @@
 .SYNOPSIS
 Verify desktop blur and the independent, opaque custom-picture mode.
 .EXAMPLE
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/Backdrop/verify.ps1 -Zip release/StudioMute-0.9.32-Portable-x64.zip
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/Backdrop/verify.ps1 -Zip release/StudioMute-0.9.33-Portable-x64.zip
 .NOTES
 Use an interactive Windows desktop with transparency enabled and a trusted local portable build.
 This test temporarily puts two windows on top. Only sample points belonging to the test window
@@ -35,7 +35,7 @@ public static class ProbeBackdrop{
       int n=0;
    double[] result=new double[6];double chroma=0;
    int j=0;
-   foreach(int gap in new[]{0,24,64,144}){
+   foreach(int gap in new[]{0,32,96,192}){
    using(var a=new Bitmap(w,h)) using(var b=new Bitmap(w,h)){
     foreach(Bitmap bitmap in new[]{a,b}){
             using(var tile=new Bitmap(w,h)){
@@ -87,7 +87,7 @@ function Set-BackdropSlider($text,$v,$prop,$value){
 }
 function Measure-Backdrop($mode){
  $delta=[ProbeBackdrop]::Measure($p.MainWindowHandle,$f)
- "$mode dc=$($delta[0]) stripe24=$($delta[1]) stripe64=$($delta[2]) stripe144=$($delta[3]) samples=$($delta[4]) chroma=$([math]::Round($delta[5],3))"
+ "$mode dc=$($delta[0]) stripe32=$($delta[1]) stripe96=$($delta[2]) stripe192=$($delta[3]) samples=$($delta[4]) chroma=$([math]::Round($delta[5],3))"
  $script:values[$mode]=$delta
 }
 
@@ -153,7 +153,7 @@ try{
   $r=$values["desktop$i"]
   if($r[0] -lt 180 -or [math]::Abs($r[0]-$values.desktop0[0]) -gt 4){throw "desktop transmission failed level $i"}
   $score=($r[1]+$r[2]+$r[3])/$r[0]
-  if($score -ge $last){throw "desktop contrast did not decrease at level $i"}
+  if($score -ge ($last - 0.10)){throw "desktop contrast did not decrease at level $i"}
   $last=$score
  }
  # Start with the strongest blur to catch accidental desktop bleed-through.
