@@ -49,11 +49,14 @@ sealed partial class SettingsWindow
         async Task Check(){
             retry.IsEnabled=false;
             message.Text="正在核对机架…";
+            ToolTipService.SetToolTip(message,"正在确认工程和通道标识。");
             try{
                 await VerifyShortcutTarget(rule);
                 if(!Current())return;
-                message.Text="";
+                message.Text="机架已核对";
                 retry.Visibility=Visibility.Collapsed;
+                ToolTipService.SetToolTip(message,"工程和通道标识已确认。");
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(message,"工程和通道标识已确认。");
                 gate.IsEnabled=true;
                 focusAfterCheck?.Invoke();
             }catch(Exception ex){

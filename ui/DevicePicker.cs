@@ -168,7 +168,15 @@ sealed partial class SettingsWindow
                 var label=Text(caption);
                 label.TextTrimming=TextTrimming.CharacterEllipsis;
                 label.TextWrapping=TextWrapping.NoWrap;
-                var row=Split(Row(Icon(glyph),label),Note(kind));
+                var row=new Grid{ColumnSpacing=8};
+                row.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
+                row.ColumnDefinitions.Add(new());
+                row.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
+                var type=Note(kind);
+                row.Children.Add(Icon(glyph));
+                Grid.SetColumn(label,1);row.Children.Add(label);
+                Grid.SetColumn(type,2);row.Children.Add(type);
+                ToolTipService.SetToolTip(row,caption+" · "+kind);
                 row.Tag=host;
                 row.Padding=new Thickness(1,5,1,5);
                 AutomationProperties.SetName(row,caption);
@@ -325,7 +333,7 @@ sealed partial class SettingsWindow
 
 
         }
-        var line=DetailActions(frame,actions,680);
+        var line=DetailActions(frame,actions,Math.Max(680,230+130*actions.Children.Count));
         line.ColumnSpacing=6;
         return line;
     }

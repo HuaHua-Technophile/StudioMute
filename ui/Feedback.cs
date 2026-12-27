@@ -145,6 +145,7 @@ sealed partial class SettingsWindow
         return fields;
     }
 
+    bool backendLogExpanded,frontendLogExpanded;
     void BuildFeedback()
     {
         result.Text = feedbackNotice.Length == 0
@@ -163,9 +164,9 @@ sealed partial class SettingsWindow
             TextWrapping = TextWrapping.Wrap, MaxHeight = 190
         };
         var counter = Note("");
-        var send = Btn("发送给作者", () => _ = SendFeedbackAsync(preview.Text, CurrentDraft), true);
-        var copy = Btn("仅复制", () => CopyFeedback(preview.Text, result));
-        var export = Btn("另存为文本…", () => SaveFeedback(preview.Text, CurrentDraft));
+        var send = ActionLabel(Btn("发送给作者", () => _ = SendFeedbackAsync(preview.Text, CurrentDraft), true),"\uE724");
+        var copy = ActionLabel(Btn("仅复制", () => CopyFeedback(preview.Text, result)),"\uE8C8");
+        var export = ActionLabel(Btn("另存为文本…", () => SaveFeedback(preview.Text, CurrentDraft)),"\uE792");
         void Update()
         {
             preview.Text = FeedbackReport.Compose(feedbackDraft, typeof(App).Assembly.GetName().Version!,
@@ -209,27 +210,30 @@ sealed partial class SettingsWindow
         var heading = InlineSection("向作者反馈", Note("正文按原文发送，仅日志摘要脱敏。发送前请检查预览。"), "\uE939");
         area.Children.Add(PageBar(DetailActions(heading, attach),
             FeedbackFields(description, preview),
-            DetailActions(counter, Row(copy, export, send))));
+            DetailActions(counter, Row(copy, export, send),620)));
         AddReportingSettings();
 
-        Expander LogView(string title, string name, FeedbackReport.LogTail snapshot)
+        Expander LogView(string title, string name, FeedbackReport.LogTail snapshot,bool expanded,Action<bool> store)
         {
             var view = Text(string.Join(Environment.NewLine, snapshot.Lines.Reverse()), 12);
             view.FontFamily = new FontFamily("Consolas");
             view.IsTextSelectionEnabled = true;
-            var location = Note(name);
-            location.IsTextSelectionEnabled = true;
-            location.TextWrapping = TextWrapping.Wrap;
-            return new Expander
+            var expander=new Expander
             {
-                Header = title + "   ·   " + (snapshot.Lines.Length == 0 ? snapshot.Notice : $"最近 {snapshot.Lines.Length} 行"),
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                Content = Col(location, new ScrollViewer { MaxHeight = 230, Content = view })
+                Header=Row(Icon("\uE9F9",14),Text(title,14,true),Note(snapshot.Lines.Length==0?snapshot.Notice??"无记录":$"{snapshot.Lines.Length} 行")),
+                IsExpanded=expanded,
+                HorizontalAlignment=HorizontalAlignment.Stretch,
+                HorizontalContentAlignment=HorizontalAlignment.Stretch,
+                Content=new ScrollViewer{MaxHeight=230,Content=view}
             };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(expander,title);
+            ToolTipService.SetToolTip(expander,name+" · 最近日志");
+            expander.Expanding+=(_,_)=>store(true);
+            expander.Collapsed+=(_,_)=>store(false);
+            return expander;
         }
-        var backend = LogView("后台日志", "StudioMute-core.log", core);
-        var frontend = LogView("界面日志", "StudioMute-ui.log", ui);
+        var backend = LogView("后台日志", "StudioMute-core.log", core,backendLogExpanded,v=>backendLogExpanded=v);
+        var frontend = LogView("界面日志", "StudioMute-ui.log", ui,frontendLogExpanded,v=>frontendLogExpanded=v);
         var logs = FormColumns(300, backend, frontend);
         // Expanding one log must not move the other header down.
         backend.VerticalAlignment = frontend.VerticalAlignment = VerticalAlignment.Top;

@@ -28,8 +28,8 @@ sealed partial class SettingsWindow
         });
         reportLabel=Note(reportStatus);
         reportLabel.Visibility=reportStatus.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-        var policy=Note("默认开启。关闭会清除待发送报告，已发送的报告无法撤回。");
-        var details=Note("下次打开设置时，仅向作者发送错误类别、软件版本、安装类型和 Windows 版本。反馈草稿、原始日志、设备名、路径和音频不会自动发送。");
+        var policy=Note("默认开启，关闭后清除待发送报告");
+        var details=Note("下次打开设置时自动发送错误类别、软件及 Windows 版本、安装类型。不会自动发送草稿、原始日志、设备名、路径或音频。已发送报告无法撤回。");
         var header=DetailActions(InlineSection("错误报告",policy,"\uE9D9"),enabled);
         var content=Col(header,details,reportLabel);
         content.Spacing=4;

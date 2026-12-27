@@ -118,10 +118,10 @@ sealed partial class SettingsWindow
         label.TextWrapping=TextWrapping.NoWrap;
         label.TextTrimming=TextTrimming.CharacterEllipsis;
         var target=Note(bound?ControlSummary(r):"旧版只保存了编号。请重新选择工程中的通道后启用。");
-        var inspect=Btn("检查状态",()=>_=CheckRuleAsync(r));
-        var toggle=Btn(exclusive?"轮换通道":"切换静音",()=>_=Run("toggle",r),true);
-        var mute=Btn(r.tracks.Length==0?"静音":"全部静音",()=>_=Run("mute",r));
-        var live=Btn(exclusive?"开启主通道":r.tracks.Length==0?"恢复声音":"全部恢复",()=>_=Run("live",r));
+        var inspect=ActionLabel(Btn("检查状态",()=>_=CheckRuleAsync(r)),"\uE9D9");
+        var toggle=ActionLabel(Btn(exclusive?"轮换通道":"切换静音",()=>_=Run("toggle",r),true),"\uE8AB");
+        var mute=ActionLabel(Btn(r.tracks.Length==0?"静音":"全部静音",()=>_=Run("mute",r)),"\uE74F");
+        var live=ActionLabel(Btn(exclusive?"开启主通道":r.tracks.Length==0?"恢复声音":"全部恢复",()=>_=Run("live",r)),"\uE767");
         var edit=ActionLabel(new Button{Content="编辑",CornerRadius=new CornerRadius(6)},"\uE70F");
         if(focusCard==r){focusCard=null;FocusOnRender(edit);}
         var hint=Note("");
@@ -157,7 +157,12 @@ sealed partial class SettingsWindow
         title.Children.Add(label);
         var enable=RuleSwitch(r);
         var heading=Split(title,Row(enable,edit));
-        var info=Col(Split(target,Badge(idx)),controls,hint,GuidancePanel(r));
+        var targetLine=new Grid{ColumnSpacing=6};
+        targetLine.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
+        targetLine.ColumnDefinitions.Add(new());
+        targetLine.Children.Add(Icon("\uE8FD",14));
+        Grid.SetColumn(target,1);targetLine.Children.Add(target);
+        var info=Col(Split(targetLine,Badge(idx)),controls,hint,GuidancePanel(r));
         var row=Col(heading);
         row.Spacing=0;
         EditorReveal? reveal=null;
@@ -377,7 +382,8 @@ sealed partial class SettingsWindow
         var line=new Grid{ColumnSpacing=SectionGap};
         line.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
         line.ColumnDefinitions.Add(new());
-        var title=Text("机架电脑",15,true);
+        var title=Row(Icon("\uE7F8"),Text("机架电脑",15,true));
+        title.VerticalAlignment=VerticalAlignment.Top;
         ToolTipService.SetToolTip(title,"运行 Studio One 的电脑");
         var picker=DevicePicker(first);
         Grid.SetColumn(picker,1);
@@ -442,6 +448,8 @@ sealed partial class SettingsWindow
             startupApply=Btn("应用",()=>_=StartupSettings(true),true);
             AutomationProperties.SetName(startupApply,"应用启动设置");
             var reload=Btn("重新读取",()=>_=StartupSettings(false));
+            reload.VerticalAlignment=VerticalAlignment.Center;
+            reload.Width=34;reload.Height=32;reload.Padding=new Thickness(0);
             reload.Content=Icon("\uE72C");
             AutomationProperties.SetName(reload,"重新读取");
             ToolTipService.SetToolTip(reload,"重新读取启动设置");
@@ -519,7 +527,7 @@ sealed partial class SettingsWindow
             SyncAction();
         }
         var scope=Note(!bound?"重新选择会保留显示名称和快捷键。":
-            r.tracks.Length==0?$"只控制「{TruncateLabel(r.song,24)}」的 {r.track:00} 号通道。切换工程后不会控制同编号的其他通道。":
+            r.tracks.Length==0?"仅控制所选工程的通道。切换工程后暂停控制。":
             r.group=="exclusive"?$"轮换时只打开一个通道，恢复时只打开 {r.track:00} 号主通道。切换工程后此组暂停控制。":
             "所选通道一起静音、一起恢复。切换工程后此组暂停控制。");
         if(bound){
@@ -676,13 +684,17 @@ sealed partial class SettingsWindow
             });
         }
         var title=$"Studio One 当前工程 · {project.song}";
-        var machine=Note(HostName(host));
+        var projectTitle=Text(title,16,true);
+        projectTitle.TextTrimming=TextTrimming.CharacterEllipsis;
+        projectTitle.TextWrapping=TextWrapping.NoWrap;
+        ToolTipService.SetToolTip(projectTitle,title);
+        var machine=Note($"{tracks.Length} 路通道");
         machine.MaxWidth=190;
         machine.TextWrapping=TextWrapping.NoWrap;
         machine.TextTrimming=TextTrimming.CharacterEllipsis;
         ToolTipService.SetToolTip(machine,HostName(host));
         var fold=new Expander{
-            Header=Split(Text(title,16,true),machine),Content=rows,IsExpanded=state.Open,
+            Header=Split(projectTitle,machine),Content=rows,IsExpanded=state.Open,
             HorizontalAlignment=HorizontalAlignment.Stretch,HorizontalContentAlignment=HorizontalAlignment.Stretch,
             Padding=new Thickness(12),CornerRadius=new CornerRadius(8)
         };
@@ -863,19 +875,19 @@ sealed partial class SettingsWindow
         Action<string>[] assign=[v=>r.toggleKey=v,v=>r.muteKey=v,v=>r.liveKey=v,v=>r.holdMuteKey=v,v=>r.holdLiveKey=v];
         for(int i=0;i<values.Length;i++){
             var n=i;
-            var field=new TextBox{PlaceholderText="未设置",Text=values[i],MinWidth=100,IsReadOnly=true};
+            var field=new TextBox{PlaceholderText="点击录入",Text=values[i],MinWidth=100,IsReadOnly=true};
             fields.Add(field);
             string titleText=ActionTitle(r,n);
             AutomationProperties.SetName(field,titleText);
             var clear=new Button{Content=Icon("\uE894"),VerticalAlignment=VerticalAlignment.Bottom,CornerRadius=new CornerRadius(6)};
             ToolTipService.SetToolTip(clear,"清空"+titleText+"快捷键");
             clear.Click+=(_,_)=>Set("");
-            clear.Visibility=values[i].Length>0?Visibility.Visible:Visibility.Collapsed;
+            clear.IsEnabled=values[i].Length>0;
             AutomationProperties.SetName(clear,"清空"+titleText+"快捷键");
             AutomationProperties.SetHelpText(clear,"清空"+titleText+"快捷键");
             void Set(string v){
                 if(field.Text!=v){
-                    field.Text=values[n]=v;assign[n](v);clear.Visibility=v.Length>0?Visibility.Visible:Visibility.Collapsed;Mark();
+                    field.Text=values[n]=v;assign[n](v);clear.IsEnabled=v.Length>0;Mark();
                     CheckBindings();
                 }
                 if(field.FocusState!=FocusState.Unfocused)
@@ -1031,12 +1043,30 @@ sealed partial class SettingsWindow
         var anchor=Note("");
         NumberBox[] boxes=[Num("水平偏移 · px",r.x,0,8192,v=>r.x=v),Num("垂直偏移 · px",r.y,0,8192,v=>r.y=v),
             Num("字号 · px",r.size,12,64,v=>r.size=v),Num("圆角 · px",r.radius,0,128,v=>r.radius=v)];
-        var board=new Grid{RowSpacing=5,ColumnSpacing=5,VerticalAlignment=VerticalAlignment.Center};
+        var board=new Grid{RowSpacing=3,ColumnSpacing=3,VerticalAlignment=VerticalAlignment.Center};
+        var screenDiagram=new Border{Padding=new Thickness(6),CornerRadius=new CornerRadius(7),
+            BorderThickness=new Thickness(1),BorderBrush=cardEdge,
+            Width=196,HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center,Child=board};
+        var edgeDiagram=new Border{Width=196,Height=110,CornerRadius=new CornerRadius(6),
+            BorderThickness=new Thickness(5),BorderBrush=cardEdge,
+            HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center,
+            Child=new TextBlock{Text="屏幕四周",FontSize=13,HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center}};
+
+        var diagrams=new Grid();
+        diagrams.Children.Add(screenDiagram);
+        diagrams.Children.Add(edgeDiagram);
         for(int i=0;i<3;i++){board.ColumnDefinitions.Add(new());board.RowDefinitions.Add(new());}
         List<Button> btns=[];
         for(int i=0;i<9;i++){
             var j=i;
-            var btn=new Button{Width=61,Height=33,Padding=new Thickness(0)};
+            var marker=new Border{Width=19,Height=6,CornerRadius=new CornerRadius(3),
+                HorizontalAlignment=(i%3) switch{0=>HorizontalAlignment.Left,1=>HorizontalAlignment.Center,_=>HorizontalAlignment.Right},
+                VerticalAlignment=(i/3) switch{0=>VerticalAlignment.Top,1=>VerticalAlignment.Center,_=>VerticalAlignment.Bottom}};
+            var cell=new Grid{Width=42,Height=21};
+            cell.Children.Add(marker);
+            var btn=new Button{Width=54,Height=31,Padding=new Thickness(4),Content=cell,
+                HorizontalContentAlignment=HorizontalAlignment.Stretch,VerticalContentAlignment=VerticalAlignment.Stretch};
+            marker.SetBinding(Border.BackgroundProperty,new Microsoft.UI.Xaml.Data.Binding{Source=btn,Path=new PropertyPath("Foreground")});
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(btn,Anchors[i]);
             ToolTipService.SetToolTip(btn,Anchors[i]);
             Grid.SetRow(btn,i/3);Grid.SetColumn(btn,i%3);board.Children.Add(btn);btns.Add(btn);
@@ -1047,8 +1077,9 @@ sealed partial class SettingsWindow
             duration.Visibility=r.mode=="brief"?Visibility.Visible:Visibility.Collapsed;
             // The screen border has a fixed position and always passes clicks
             // through. Keep the user's settings when switching back to a card.
-            interactions.Visibility=board.Visibility=boxes[0].Visibility=boxes[1].Visibility=
+            interactions.Visibility=screenDiagram.Visibility=boxes[0].Visibility=boxes[1].Visibility=
                 edge?Visibility.Collapsed:Visibility.Visible;
+            edgeDiagram.Visibility=edge?Visibility.Visible:Visibility.Collapsed;
             pass.IsChecked=edge||r.through;
             drag.IsChecked=!edge&&r.draggable&&!r.through;
             boxes[0].IsEnabled=!edge&&(r.position.Contains("left")||r.position.Contains("right"));
@@ -1057,12 +1088,16 @@ sealed partial class SettingsWindow
             boxes[3].Visibility=edge||(!list&&r.style=="icon")?Visibility.Collapsed:Visibility.Visible;
             for(int i=0;i<btns.Count;i++){
                 var b=btns[i];bool on=!edge&&Positions[i]==r.position;
-                b.IsEnabled=!edge;b.Content=on?"●":"○";
+                b.IsEnabled=!edge;
+                ((Border)((Grid)b.Content).Children[0]).Opacity=on?1:.46;
                 b.Style=on?(Style)Application.Current.Resources["AccentButtonStyle"]:null;
                 AutomationProperties.SetHelpText(b,on?"已选中":"");
                 if(on)anchor.Text=Anchors[i];
             }
             if(edge)anchor.Text=$"四周边框 · {r.size/4} px";
+            Grid.SetRow(boxes[2],edge?0:1);
+            Grid.SetColumn(boxes[2],0);
+            Grid.SetColumnSpan(boxes[2],edge||(!list&&r.style=="icon")?2:1);
             string target=!SpecialScreens.Contains(r.screen)&&!screens.Contains(r.screen)?"未检测到指定显示器，暂用主屏。":"";
             string status=r.mode=="off"?"仅预览，保存后不显示。":!all.Any(x=>x.enabled)?"尚未启用控制，仍可预览。":"";
             hint.Text=target+status+(list?"规则名称与静音状态分列显示。":edge?"屏幕边框自动穿透鼠标，无法拖动。":"");
@@ -1078,20 +1113,36 @@ sealed partial class SettingsWindow
         var screen=Split(displays,refresh);
         screen.ColumnSpacing=6;
         boxes[2].ValueChanged+=(_,_)=>{if(!list&&r.style=="edge")anchor.Text=$"四周边框 · {r.size/4} px";};
-        Describe();
         var options=list?FormColumns(184,screen,mode):FormColumns(184,screen,mode,
-            Choice("样式",["简洁胶囊","极简图标","详细卡片","多轨列表","屏幕边缘"],Array.IndexOf(Styles,r.style),i=>{r.style=Styles[i];Mark();Describe();},108));
+            OverlayStyleChoice(r,()=>{Mark();Describe();}));
         area.Children.Add(PageBar(Split(InlineSection(list?"规则列表":"浮窗预览",hint,"\uE91B"),PreviewButton()),options,duration));
         var metrics=new Grid{ColumnSpacing=SectionGap,RowSpacing=ControlGap};
         for(int i=0;i<2;i++){metrics.ColumnDefinitions.Add(new());metrics.RowDefinitions.Add(new(){Height=GridLength.Auto});}
         for(int i=0;i<boxes.Length;i++){Grid.SetColumn(boxes[i],i%2);Grid.SetRow(boxes[i],i/2);metrics.Children.Add(boxes[i]);}
-        area.Children.Add(PageBar(InlineSection("位置与大小",anchor,"\uE740"),DetailActions(metrics,board),interactions));
+        Describe();
+        area.Children.Add(PageBar(InlineSection("位置与大小",anchor,"\uE740"),DetailActions(metrics,diagrams,580),interactions));
         var privacy=Check("尝试从录屏和直播中隐藏",r.excludeCapture,v=>{r.excludeCapture=v;Mark();});
         ToolTipService.SetToolTip(privacy,"隐藏效果取决于捕获方式，直播前请检查实际画面。");
         area.Children.Add(PageBar(Row(Icon("\uE790"),Text("颜色、透明度与录屏",17,true)),
             FormColumns(146,Tint("静音",r.color,v=>r.color=v),Tint("开启",r.liveColor,v=>r.liveColor=v),
                 Tint("异常",r.warnColor,v=>r.warnColor=v),Num("不透明度 · %",r.opacity,20,100,v=>r.opacity=v)),
-            DetailActions(Row(Check("始终置顶",r.topmost,v=>{r.topmost=v;Mark();}),Check("渐显动画",r.animate,v=>{r.animate=v;Mark();})),privacy)));
+            DetailActions(Row(Check("始终置顶",r.topmost,v=>{r.topmost=v;Mark();}),Check("淡入淡出",r.animate,v=>{r.animate=v;Mark();})),privacy)));
+    }
+    ComboBox OverlayStyleChoice(Rule r,Action changed){
+        string[] names=["简洁胶囊","极简图标","详细卡片","多轨列表","屏幕边缘"];
+        string[] glyphs=["▰","●","▤","☷","□"];
+        var selector=new ComboBox{Header="样式",MinWidth=150,HorizontalAlignment=HorizontalAlignment.Stretch};
+        for(int i=0;i<names.Length;i++){
+            var item=new ComboBoxItem{Content=Row(Text(glyphs[i],19,true),Text(names[i]))};
+            AutomationProperties.SetName(item,names[i]);
+            selector.Items.Add(item);
+        }
+        selector.SelectedIndex=Math.Max(0,Array.IndexOf(Styles,r.style));
+        selector.SelectionChanged+=(_,_)=>{
+            if(selector.SelectedIndex<0)return;
+            r.style=Styles[selector.SelectedIndex];changed();
+        };
+        return selector;
     }
     FrameworkElement? startupCard;
     ContentControl? startupActions;

@@ -130,14 +130,14 @@ sealed partial class SettingsWindow
         }catch(Exception ex){App.TraceEvent("picture",ex.GetType().Name);if(!closing&&revision==pictureRevision&&page==Appearance)result.Text="无法载入背景。请选择 32 MB 以内、总像素不超过 4800 万的本地图片。";}
         finally{choosingFile=false;}
     }
-    static Grid AppearanceOptions(string[] names,int index,Action<int> changed,int transient=-1){
+    static Grid AppearanceOptions(string[] names,int index,Action<int> changed,int transient=-1,string[]? glyphs=null){
         var grid=new Grid{ColumnSpacing=6};
         var buttons=new List<Button>();
-        var labels=new List<TextBlock>();
+        var indicators=new List<FontIcon>();
         void Select(int i){
             for(int j=0;j<buttons.Count;j++){
                 bool selected=j==i;
-                labels[j].Text=selected?"✓ "+names[j]:names[j];
+                indicators[j].Glyph=selected?"\uE73E":glyphs?[j]??"\uEA3A";
                 buttons[j].BorderThickness=new Thickness(selected?2:1);
                 buttons[j].Padding=new Thickness(selected?4:5,selected?5:6,selected?4:5,selected?5:6);
                 if(selected)buttons[j].BorderBrush=new SolidColorBrush(Windows.UI.Color.FromArgb(255,84,143,192));
@@ -150,10 +150,11 @@ sealed partial class SettingsWindow
             grid.ColumnDefinitions.Add(new(){Width=new GridLength(1,GridUnitType.Star)});
             var b=Btn(names[i],()=>{if(n!=transient)Select(n);changed(n);});
             b.HorizontalAlignment=HorizontalAlignment.Stretch;
-            b.HorizontalContentAlignment=HorizontalAlignment.Stretch;
-            var text=Text(names[i],14,true);labels.Add(text);
-            text.HorizontalAlignment=HorizontalAlignment.Center;
-            b.Content=text;
+            b.HorizontalContentAlignment=HorizontalAlignment.Center;
+            var indicator=Icon("",14);
+            indicator.Width=18;
+            indicators.Add(indicator);
+            b.Content=Row(indicator,Text(names[i],14,true));
             AutomationProperties.SetName(b,names[i]);
             Grid.SetColumn(b,i);grid.Children.Add(b);buttons.Add(b);
         }
@@ -185,10 +186,13 @@ sealed partial class SettingsWindow
             var s=personal.tintColor;
             automatic.IsEnabled=s.Length>0;
             value.Text=s.Length==0?"跟随主题":s;
-            swatch.Visibility=s.Length==0?Visibility.Collapsed:Visibility.Visible;
-            if(s.Length>0)swatch.Background=new SolidColorBrush(Ink(Convert.ToUInt32(s[1..],16)));
+            swatch.Background=new SolidColorBrush(s.Length==0
+                ?Ink(custom.ActualTheme==ElementTheme.Dark?0x101621u:0xF5F8FFu)
+                :Ink(Convert.ToUInt32(s[1..],16)));
+            AutomationProperties.SetName(swatch,s.Length==0?"当前主题背景颜色":s);
         }
         automatic.Click+=(_,_)=>Refresh();
+        custom.ActualThemeChanged+=(_,_)=>Refresh();
         custom.Click+=(_,_)=>{
             var picker=new ColorPicker{IsAlphaEnabled=false,IsAlphaSliderVisible=false,
                 IsAlphaTextInputVisible=false,IsColorChannelTextInputVisible=false,IsHexInputVisible=true};
@@ -207,12 +211,13 @@ sealed partial class SettingsWindow
         Refresh();
         var details=Row(swatch,value);
         details.VerticalAlignment=VerticalAlignment.Center;
-        return AppearanceLine("背景颜色","\uE7B3",Split(details,Row(automatic,custom)));
+        return AppearanceLine("背景颜色","\uE7B3",DetailActions(details,Row(automatic,custom),300));
     }
     void AppearancePage(){
         area.Children.Add(GlassStatus);
-        area.Children.Add(PageBar(AppearanceLine("界面主题","\uE790",
-            AppearanceOptions(["跟随系统","浅色","深色"],Array.IndexOf(ThemeKeys,personal.theme),SwitchTheme))));
+        var theme=AppearanceLine("界面主题","\uE790",
+            AppearanceOptions(["跟随系统","浅色","深色"],Array.IndexOf(ThemeKeys,personal.theme),SwitchTheme,
+                glyphs:["\uE770","\uE706","\uE708"]));
         bool imageMode=personal.background=="image";
         var modes=AppearanceOptions(["桌面透视","自定义图片"],imageMode?1:0,i=>{
             if((i==1)==imageMode)return;
@@ -221,24 +226,24 @@ sealed partial class SettingsWindow
             personal.background=i==1?"image":"solid";
             UpdateAppearance();
             Render();
-        },transient:1);
+        },transient:1,glyphs:["\uE7F4","\uE91B"]);
         var imageName=Note(Path.GetFileName(personal.imagePath));
         imageName.TextWrapping=TextWrapping.NoWrap;
         imageName.TextTrimming=TextTrimming.CharacterEllipsis;
         ToolTipService.SetToolTip(imageName,imageName.Text);
-        var replace=Btn("更换图片",ChooseImage);
+        var replace=ActionLabel(Btn("更换图片",ChooseImage),"\uE8B5");
         ToolTipService.SetToolTip(replace,"选择本地 JPG、PNG 或 BMP 图片，最大 32 MB。");
-        var forget=Btn("清除图片",()=>{
+        var forget=ActionLabel(Btn("清除图片",()=>{
             pictureRevision++;
             personal.imagePath="";
             personal.background="solid";
             UpdateAppearance();
             Render();
-        });
+        }),"\uE74D");
         ToolTipService.SetToolTip(forget,"清除当前主题的图片设置，保留原文件。");
         var file=DetailActions(imageName,Row(replace,forget));
         file.Visibility=personal.imagePath.Length>0?Visibility.Visible:Visibility.Collapsed;
-        var mode=PageBar(AppearanceLine("窗口背景","\uE91B",modes),file);
+        var mode=Col(AppearanceLine("窗口背景","\uE91B",modes),file);
         var clear=MakeSlider("背景透明度",100-personal.clearOpacity,100,"%",v=>personal.clearOpacity=100-v);
         var opacity=MakeSlider("图片透明度",100-personal.opacity,100,"%",v=>personal.opacity=100-v);
         ToolTipService.SetToolTip(opacity,"调高图片透明度可露出背景色，不会透出其他窗口。");
@@ -251,7 +256,7 @@ sealed partial class SettingsWindow
         var imageBlur=MakeSlider("图片模糊",personal.imageBlur,MaxImageBlur,"",v=>personal.imageBlur=v);
         ToolTipService.SetToolTip(imageBlur,"0 保留原图清晰度。仅模糊图片，不改变图片透明度。");
         var settings=PageBar(TintControls(),clear,blur,opacity,imageBlur);
-        area.Children.Add(mode);
+        area.Children.Add(PageBar(theme,mode));
         area.Children.Add(settings);
         static Visibility Show(bool on)=>on?Visibility.Visible:Visibility.Collapsed;
         void Sync(bool high,bool available){
