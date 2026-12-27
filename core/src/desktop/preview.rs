@@ -116,7 +116,46 @@ impl Pending {
     }
 }
 
+// The generation is attached only to this preview. A deferred repaint cannot
+// apply a previous owner's drag to a new preview, even when HWNDs are reused.
+type DroppedPosition = (Vec<usize>, String, i32, i32);
+
+#[derive(Default)]
+pub(super) struct DragSink {
+    receipt: Option<PathBuf>,
+    pending: std::cell::RefCell<Option<DroppedPosition>>,
+}
+
+impl DragSink {
+    fn new(request: &Request) -> Self {
+        let receipt = request.owner.and_then(|_| path().ok()).map(|p| {
+            // Request::parse restricts tokens to 32 ASCII hex digits.
+            p.with_file_name(format!("preview-{}.json", request.token))
+        });
+        Self {
+            receipt,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn record(&self, ids: Vec<usize>, screen: String, x: i32, y: i32) {
+        if ids.contains(&0)
+            && let Some(file) = &self.receipt
+        {
+            let data = json!({"screen":screen,"position":"top-left","x":x,"y":y}).to_string();
+            if file
+                .parent()
+                .is_none_or(|dir| fs::create_dir_all(dir).is_err())
+                || replace_config(file, data.as_bytes()).is_err()
+            {
+                diagnostic("preview position write failed");
+            }
+        }
+        *self.pending.borrow_mut() = Some((ids, screen, x, y));
+    }
+}
 pub(super) struct Session {
+    pub(super) drag: std::rc::Rc<DragSink>,
     token: String,
     owner: Option<u32>,
     process: HANDLE,
@@ -128,12 +167,34 @@ impl Drop for Session {
     fn drop(&mut self) {
         if !self.process.is_null() {
             unsafe {
+                // Leave a valid receipt for the settings process on normal
+                // expiry and cancellation. A dead owner cannot consume it.
+                if WaitForSingleObject(self.process, 0) == WAIT_OBJECT_0
+                    && let Some(file) = &self.drag.receipt
+                {
+                    let _ = fs::remove_file(file);
+                    let _ = fs::remove_file(file.with_extension("json.read"));
+                }
                 CloseHandle(self.process);
             }
         }
     }
 }
 impl Session {
+    pub(super) fn apply_drag(&mut self) -> bool {
+        let Some((ids, screen, x, y)) = self.drag.pending.borrow_mut().take() else {
+            return false;
+        };
+        for i in ids {
+            if let Some(rule) = self.rules.get_mut(i) {
+                rule.position = "top-left".into();
+                rule.screen = screen.clone();
+                rule.x = x;
+                rule.y = y;
+            }
+        }
+        true
+    }
     pub(super) fn expired(&self, now: Instant) -> bool {
         now >= self.expires
             || (!self.process.is_null()
@@ -168,7 +229,13 @@ impl Session {
         } else {
             null_mut()
         };
+        let drag = if owns {
+            active.as_ref().unwrap().drag.clone()
+        } else {
+            std::rc::Rc::new(DragSink::new(&request))
+        };
         let next = Self {
+            drag,
             token: request.token,
             owner: request.owner,
             process,
@@ -192,6 +259,54 @@ mod tests {
             v["rule"] = json!({"id":n.to_string(),"host":"local","track":2})
         }
         Request::parse(v, None).unwrap()
+    }
+    #[test]
+    fn primary_drag_only_and_atomic_position_receipt() {
+        let dir = std::env::temp_dir().join(format!(
+            "studiomute-preview-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&dir).unwrap();
+        let file = dir.join("preview-0123456789abcdef0123456789abcdef.json");
+        let sink = DragSink {
+            receipt: Some(file.clone()),
+            ..Default::default()
+        };
+        sink.record(vec![1], "wrong".into(), 2, 3);
+        assert!(!file.exists());
+        sink.record(vec![0, 2], "mouse".into(), 40, 50);
+        sink.record(vec![0], "all".into(), 0, 8192);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(&file).unwrap()).unwrap(),
+            json!({"screen":"all","position":"top-left","x":0,"y":8192})
+        );
+        fs::remove_file(file).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+    #[test]
+    fn drag_generation_is_private_and_survives_same_owner_updates() {
+        let now = Instant::now();
+        let mut active = None;
+        Session::change(&mut active, req("preview", 1), now).unwrap();
+        let sink = active.as_ref().unwrap().drag.clone();
+        assert!(sink.receipt.is_none());
+        sink.record(vec![0], "mouse".into(), 310, 59);
+        Session::change(&mut active, req("preview-update", 1), now).unwrap();
+        let p = active.as_mut().unwrap();
+        assert!(p.apply_drag());
+        assert!(!p.apply_drag());
+        let c = &p.rules[0];
+        assert_eq!(
+            (c.screen.as_str(), c.position.as_str(), c.x, c.y),
+            ("mouse", "top-left", 310, 59)
+        );
+        Session::change(&mut active, req("preview", 2), now).unwrap();
+        sink.record(vec![0], "all".into(), 100, 200);
+        assert!(!active.as_mut().unwrap().apply_drag());
     }
     #[test]
     fn replace_extend_cancel_and_expire() {

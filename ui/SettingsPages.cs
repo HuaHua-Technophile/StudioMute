@@ -758,7 +758,7 @@ sealed partial class SettingsWindow
             if(v){drag.IsChecked=false;r.draggable=false;}
             Mark();
         });
-        var interactions=Split(Note("拖动和鼠标穿透互斥。"),Row(drag,pass));
+        var interactions=Split(Note("开启拖动会关闭鼠标穿透。拖动后的位置随预览结束保存。"),Row(drag,pass));
         var anchor=Note("");
         NumberBox[] boxes=[Num("水平偏移 · px",r.x,0,8192,v=>r.x=v),Num("垂直偏移 · px",r.y,0,8192,v=>r.y=v),
             Num("字号 · px",r.size,12,64,v=>r.size=v),Num("圆角 · px",r.radius,0,128,v=>r.radius=v)];

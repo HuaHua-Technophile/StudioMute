@@ -476,7 +476,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             }
             WM_MEASUREITEM | WM_DRAWITEM if w == 0 && tray_menu::render(h, m, l) => 1,
             WM_EXITSIZEMOVE => {
-                PostMessageW(h, DRAG, 0, 0);
+                if !overlay::preview_drop(h) {
+                    PostMessageW(h, DRAG, 0, 0);
+                }
                 0
             }
             WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => {

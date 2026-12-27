@@ -266,6 +266,7 @@ sealed partial class SettingsWindow : Window
             if(sendingFeedback){e.Cancel=true;result.Text="正在发送反馈，请稍候。";return;}
             if(savingFeedback){e.Cancel=true;result.Text="请等待反馈文件保存完成。";return;}
             if(closing||allowClose)return;
+            ReceiveDrag();
             if(!confirming&&!busy)AcceptRestoredEdits();
             // A debounced slider change may not yet be on disk. Surface a
             // failed save before Closed, while cancellation is still possible.

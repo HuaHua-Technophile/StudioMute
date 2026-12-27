@@ -3,7 +3,7 @@
 <a name="studiomute-062"></a>
 <div align="center">
 
-# StudioMute 0.9.11
+# StudioMute 0.9.12
 
 </div>
 
@@ -80,7 +80,7 @@ Choose a background color and adjust **背景透明度**. Set it to 0% for a sol
 
 ### Overlay preview
 
-In **状态浮窗**, click **预览** to display one temporary preview. Edits update the preview and restart its five-second timeout. Click **停止** or leave the page to end it. Previewing does not send MIDI or save the draft. The overlay's optional capture exclusion is independent of the settings window.
+In **状态浮窗**, click **预览** to display one temporary preview. Edits update the preview and restart its five-second timeout. Click **停止** or leave the page to end it. Preview does not send MIDI. With dragging enabled, moving a preview updates the monitor and offsets. When only the position and drag options changed, ending the preview saves them automatically. If there are other pending edits, use **保存更改** to save them together. The overlay's optional capture exclusion is independent of the settings window.
 
 Use `pwsh -NoProfile -File tests/OverlayPreview/verify.ps1 -Exe dist/studiomute-core.exe` on an interactive Windows desktop to check replacement, cancellation and expiry with an isolated local profile.
 

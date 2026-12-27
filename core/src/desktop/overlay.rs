@@ -18,10 +18,54 @@ struct Card {
     size: i32,
     background: u32,
     drag: bool,
+    draft: Option<(std::rc::Rc<preview::DragSink>, String)>,
     through: bool,
 }
 thread_local! {
     static CARDS:RefCell<HashMap<usize,Card>>=RefCell::new(HashMap::new());
+}
+fn drop_position(h: HWND, screen: &str) -> Option<(String, i32, i32)> {
+    unsafe {
+        let mut rect = RECT::default();
+        if GetWindowRect(h, &mut rect) == 0 {
+            return None;
+        }
+        let monitor = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = std::mem::size_of_val(&info) as u32;
+        if GetMonitorInfoW(monitor, &mut info.monitorInfo) == 0 {
+            return None;
+        }
+        let name = String::from_utf16_lossy(&info.szDevice)
+            .trim_end_matches('\0')
+            .to_string();
+        let area = info.monitorInfo.rcWork;
+        let selected = if matches!(screen, "all" | "active" | "mouse") {
+            screen.to_owned()
+        } else {
+            name
+        };
+        Some((
+            selected,
+            (rect.left - area.left).clamp(0, 8192),
+            (rect.top - area.top).clamp(0, 8192),
+        ))
+    }
+}
+
+// Capture while the native move loop is exiting. An intervening timer or
+// preview-stop can otherwise restore the old rect before DRAG is processed.
+pub(super) fn preview_drop(h: HWND) -> bool {
+    let Some(card) = CARDS.with(|cards| cards.borrow().get(&(h as usize)).cloned()) else {
+        return false;
+    };
+    let Some((sink, screen)) = card.draft else {
+        return false;
+    };
+    if let Some((name, x, y)) = drop_position(h, &screen) {
+        sink.record(card.ids, name, x, y);
+    }
+    true
 }
 fn rgb(s: &str) -> u32 {
     u32::from_str_radix(s.trim_start_matches('#'), 16)
@@ -132,6 +176,7 @@ impl Card {
             style: c.style.clone(),
             size: c.size.clamp(12, 64),
             rows: vec![r],
+            draft: None,
             drag: c.draggable && !c.through && c.style != "edge",
             through: c.through || c.style == "edge",
         }
@@ -739,6 +784,13 @@ impl Overlays {
         self.dirty |= was_visible || visible(c, &s.value, s.until);
     }
     pub(super) fn tick(&mut self, rules: &[Config], now: Instant) -> Result<(), String> {
+        if self
+            .preview
+            .as_mut()
+            .is_some_and(preview::Session::apply_drag)
+        {
+            self.dirty = true;
+        }
         if self.preview.as_ref().is_some_and(|p| p.expired(now)) {
             self.clear_preview();
         }
@@ -865,7 +917,7 @@ impl Overlays {
                         cards.push(Card::new(i, c, r))
                     }
                 }
-                for card in cards {
+                for mut card in cards {
                     let c = &rows[card.ids[0]];
                     let (w, h) = card.dimensions(*area);
                     let r = location(c, *area, w, h, &occupied);
@@ -892,6 +944,12 @@ impl Overlays {
                     } else {
                         None
                     };
+                    if demo
+                        && card.drag
+                        && let Some(session) = &self.preview
+                    {
+                        card.draft = Some((session.drag.clone(), c.screen.clone()));
+                    }
                     surface.present(c, card, r);
                     if demo && !surface.used {
                         return Err("无法显示预览浮窗".into());
@@ -921,20 +979,10 @@ impl Overlays {
         if !card.drag {
             return;
         }
-        // Preview drag only affects its in-memory draft. Never write the
-        // temporary card's indices or positions into the resident's profile.
-        let demo = self.is_preview_window(h);
-        let rules = if demo {
-            let Some(p) = self.preview.as_mut() else {
-                return;
-            };
-            p.rules.as_mut_slice()
-        } else {
-            rules
-        };
-        let _save = if demo {
-            None
-        } else {
+        if self.is_preview_window(h) {
+            return;
+        }
+        let _save = {
             let Ok(guard) = Claim::take("Save") else {
                 return;
             };
@@ -947,32 +995,17 @@ impl Overlays {
             Some(guard)
         };
         let previous = rules.to_vec();
-        unsafe {
-            let mut rect = RECT::default();
-            if GetWindowRect(h, &mut rect) == 0 {
-                return;
-            }
-            let monitor = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
-            let mut info = MONITORINFOEXW::default();
-            info.monitorInfo.cbSize = std::mem::size_of_val(&info) as u32;
-            if GetMonitorInfoW(monitor, &mut info.monitorInfo) == 0 {
-                return;
-            }
-            let name = String::from_utf16_lossy(&info.szDevice)
-                .trim_end_matches('\0')
-                .to_string();
-            let area = info.monitorInfo.rcWork;
-            for i in card.ids {
-                let c = &mut rules[i];
-                c.position = "top-left".into();
-                if !matches!(c.screen.as_str(), "all" | "active" | "mouse") {
-                    c.screen = name.clone()
-                }
-                c.x = (rect.left - area.left).clamp(0, 8192);
-                c.y = (rect.top - area.top).clamp(0, 8192);
-            }
+        let Some((name, x, y)) = drop_position(h, &rules[card.ids[0]].screen) else {
+            return;
+        };
+        for i in card.ids {
+            let c = &mut rules[i];
+            c.position = "top-left".into();
+            c.screen = name.clone();
+            c.x = x;
+            c.y = y;
         }
-        if !demo {
+        {
             let mut cfg = rules[0].clone();
             cfg.rules = rules[1..].to_vec();
             if encode_config(&cfg)
