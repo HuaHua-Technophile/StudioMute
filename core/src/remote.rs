@@ -433,12 +433,7 @@ pub fn agent_query(v: &Value) -> Result<Value, String> {
         _ => Err("未知查询".into()),
     }
 }
-pub fn advertise() {
-    discovery::advertise()
-}
-pub fn discover() -> Vec<String> {
-    discovery::discover()
-}
+pub(crate) use discovery::{advertise, discover};
 pub fn disconnect() {
     if let Ok(mut map) = SESSIONS.lock() {
         map.clear()

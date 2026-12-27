@@ -1,3 +1,14 @@
+function Get-InstallerPayload([string]$Script) {
+    $payload = @(Get-Content -LiteralPath $Script | ForEach-Object {
+        if ($_ -match '^Source: "dist\\([a-zA-Z0-9_.-]+)";') { $Matches[1] }
+        elseif ($_ -match '^\s*Source:') { throw "Non-explicit Inno source: $_" }
+    })
+    if (!$payload.Count -or ($payload | Sort-Object -Unique).Count -ne $payload.Count) {
+        throw 'Empty or duplicate installer file list.'
+    }
+    $payload
+}
+
 # Caller supplies only reviewed destination paths. Keep backups until the entire
 # candidate (including its checksums) passes verification. A sibling file is
 # required for an atomic rename when TEMP and the checkout use different drives.

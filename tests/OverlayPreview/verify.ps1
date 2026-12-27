@@ -12,6 +12,7 @@ profile, starts a MIDI rule, registers a hotkey or contacts a remote computer.
 [CmdletBinding()]
 param([Parameter(Mandatory)][string]$Exe)
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = $OutputEncoding = [Text.UTF8Encoding]::new($false)
 if (!$IsWindows -or ![Environment]::UserInteractive -or (Get-Process -Id $PID).SessionId -eq 0) {
     throw 'Run this check in an interactive Windows session.'
 }

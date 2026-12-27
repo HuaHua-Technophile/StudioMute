@@ -52,7 +52,7 @@ fn network(local: &[IpAddr]) -> Option<ServiceDaemon> {
     }
     Some(mdns)
 }
-pub(super) fn advertise() {
+pub(crate) fn advertise() {
     static RUNNING: OnceLock<()> = OnceLock::new();
     if RUNNING.set(()).is_err() {
         return;
@@ -101,7 +101,7 @@ pub(super) fn advertise() {
         }
     });
 }
-pub(super) fn discover() -> Vec<String> {
+pub(crate) fn discover() -> Vec<String> {
     let local = interfaces();
     let Some(mdns) = network(&local) else {
         return Vec::new();

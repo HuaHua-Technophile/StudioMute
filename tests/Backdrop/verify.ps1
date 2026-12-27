@@ -3,7 +3,7 @@
 .SYNOPSIS
 Verify desktop blur and the independent, opaque custom-picture mode.
 .EXAMPLE
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/Backdrop/verify.ps1 -Zip release/StudioMute-0.9.39-Portable-x64.zip
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/Backdrop/verify.ps1 -Zip release/StudioMute-0.9.40-Portable-x64.zip
 .NOTES
 Use an interactive Windows desktop with transparency enabled and a trusted local portable build.
 This test temporarily puts two windows on top. Only sample points belonging to the test window

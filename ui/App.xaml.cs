@@ -104,7 +104,10 @@ sealed partial class SettingsWindow : Window
     static readonly JsonSerializerOptions json=new(){PropertyNameCaseInsensitive=true};
     const string LocalKey="local";
     static string HostName(string host)=>host.Equals(LocalKey,StringComparison.OrdinalIgnoreCase)?"本机":host;
-    static string Canonical(string host)=>host.Trim()=="本机"||host.Trim().Equals(LocalKey,StringComparison.OrdinalIgnoreCase)?LocalKey:host.Trim();
+    static string Canonical(string host){
+        host=host.Trim();
+        return host=="本机"||host.Equals(LocalKey,StringComparison.OrdinalIgnoreCase)?LocalKey:host;
+    }
     static string Channels(Rule r)=>"通道 "+string.Join("、",r.tracks.Prepend(r.track).Select(t=>t.ToString("00")));
     // Shared dimensions are in effective pixels. Let WinUI measure the viewport at the current DPI.
     const double PageWidth=1140,PageInset=16,SectionGap=12,ControlGap=8;
@@ -821,8 +824,7 @@ sealed partial class SettingsWindow : Window
         switch(NextStep()){
             case PrimaryStep.Reload: _=ReloadRules(false);break;
             case PrimaryStep.Return:
-                device=ActiveRule.host;targetChosen=SingleBoundHost();
-                targetChosen=true;editingAddress=false;draftHost="";
+                device=ActiveRule.host;targetChosen=true;editingAddress=false;draftHost="";
                 editingRule=null;focusCard=ActiveRule;
                 Go(Desk);
                 break;
@@ -926,8 +928,6 @@ sealed partial class SettingsWindow : Window
             if(closing)return;
             aliases=first.Result.Deserialize<string[]>()??[];
             screens=second.Result.Deserialize<string[]>()??[];
-
-            if(closing)return;
             if(redraw||page is Desk or Overlay)Render();
             if(page is Desk or Overlay)result.Text=loadError??preferenceError??(page==Desk?"展开列表可自动发现局域网设备。":"已更新显示器列表。");
         }catch(Exception ex){if(!closing)result.Text=ex.Message;}

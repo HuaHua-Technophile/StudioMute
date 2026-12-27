@@ -3,7 +3,7 @@
 <a name="studiomute-062"></a>
 <div align="center">
 
-# StudioMute 0.9.39
+# StudioMute 0.9.40
 
 </div>
 
@@ -92,7 +92,7 @@ Use `pwsh -NoProfile -File tests/OverlayPreview/verify.ps1 -Exe dist/studiomute-
 
 ## 🎛️ Rules and feedback
 
-Use **控制面板** to discover devices, expand each device to read its saved project and create, copy or edit up to 32 rules. Existing single-rule files still load. Configure a separate shortcut, destination and overlay for each rule. Saved rule settings stay on the controller. Manual hosts and the selected theme are stored in preferences.json.
+Use **控制面板** to discover devices, expand each device to read its saved project and create, copy or edit up to 32 rules. Existing single-rule files still load. Configure a separate shortcut and destination for each rule. Overlay settings are shared. Saved rule settings stay on the controller. Manual hosts and the selected theme are stored in preferences.json.
 
 - **Saved song binding** reads the local .song mixer's RemoteBank order, names, routing, UIDs and saved mute flags. The saved flag is a snapshot. Only MIDI feedback drives live badges. A guarded action checks the current song title and the last saved strip identity. Hidden or reordered strips, ambiguous song names and banks larger than eight require verification. Save and rebind after editing. Unsaved changes and manual bank paging cannot be reliably identified.
 - **Remote binding** requires StudioMute 0.9.25 or later on both ends for groups. Enable the background listener on the DAW desktop to confirm the active window. A rule with no hotkeys is sufficient. Without a confirmed title, the recent snapshot is for inspection only. Legacy position-only controls are inactive until you reselect actual channels and explicitly enable them. The host can always open Studio One independently.

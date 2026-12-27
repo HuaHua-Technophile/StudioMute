@@ -42,13 +42,10 @@ try {
     & "$PSScriptRoot\Prepare-Midi.ps1" -Destination $stage -Package $MidiPackage
 
     # The installer and portable ZIP consume the same reviewed, flat file list.
-    $allowed = @(Get-Content -LiteralPath "$PSScriptRoot\StudioMute.iss" | ForEach-Object {
-        if ($_ -match '^Source: "dist\\([a-zA-Z0-9_.-]+)";') { $Matches[1] }
-    })
-    if (!$allowed.Count) { throw 'No installer payload' }
+    . "$PSScriptRoot\Publish-Build.ps1"
+    $allowed = @(Get-InstallerPayload "$PSScriptRoot\StudioMute.iss")
     $changes = @(Compare-Object $allowed @(Get-ChildItem -LiteralPath $stage -Force | ForEach-Object Name))
     if ($changes.Count) { throw "Review installer file list: $($changes.InputObject -join ', ')" }
-    . "$PSScriptRoot\Publish-Build.ps1"
     $outputs = [ordered]@{}
     foreach ($name in $allowed) {
         $outputs[(Join-Path $dir $name)] = Join-Path $stage $name

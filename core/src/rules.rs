@@ -102,13 +102,10 @@ pub(crate) fn cached_state(c: &Config) -> String {
         })
         .unwrap_or_else(|| "UNKNOWN".into())
 }
-fn request(c: &Config, t: u8, op: &str) -> Answer {
-    remote::bound_control(c, t, op)
-}
 fn read_all(c: &Config, targets: &[u8]) -> Result<Vec<bool>, String> {
     targets
         .iter()
-        .map(|&n| match request(c, n, "status")?.as_str() {
+        .map(|&n| match remote::bound_control(c, n, "status")?.as_str() {
             "MUTED" => Ok(true),
             "LIVE" => Ok(false),
             _ => Err(format!(
@@ -273,6 +270,7 @@ fn execute_locked(c: &Config, op: &str, still_held: &dyn Fn() -> bool) -> Answer
         .chain(c.tracks.iter().copied())
         .collect();
     let id = key(c);
+    let send = |n: u8, a: &str| remote::bound_control(c, n, a);
     // A dedicated mute key takes priority over restoring a hold snapshot.
     // Clear the snapshot under the same host lock as the absolute mute.
     let op = if op == "releaseMuted" {
@@ -284,24 +282,14 @@ fn execute_locked(c: &Config, op: &str, still_held: &dyn Fn() -> bool) -> Answer
     if op == "release" {
         let prior = HELD.lock().map_err(err)?.remove(&id);
         if let Some(prior) = prior {
-            let now = read_all(c, &targets).inspect_err(|_| {
-                close_opened(&targets, &prior.before, &prior.expected, |n, a| {
-                    request(c, n, a)
+            return read_all(c, &targets)
+                .and_then(|now| {
+                    if now != prior.expected {
+                        return Err("按住期间通道已变化，已取消自动恢复".into());
+                    }
+                    change(&targets, &now, &prior.before, send)
                 })
-            })?;
-            if now != prior.expected {
-                close_opened(&targets, &prior.before, &prior.expected, |n, a| {
-                    request(c, n, a)
-                });
-                return Err("按住期间通道已变化，已取消自动恢复".into());
-            }
-            return change(&targets, &now, &prior.before, |n, a| request(c, n, a)).inspect_err(
-                |_| {
-                    close_opened(&targets, &prior.before, &prior.expected, |n, a| {
-                        request(c, n, a)
-                    })
-                },
-            );
+                .inspect_err(|_| close_opened(&targets, &prior.before, &prior.expected, send));
         }
     }
     // Reservations are for physical strips, not just rule IDs. Otherwise a
@@ -324,7 +312,7 @@ fn execute_locked(c: &Config, op: &str, still_held: &dyn Fn() -> bool) -> Answer
     }
     let op = if op == "release" { "status" } else { op };
     if targets.len() == 1 && !matches!(op, "holdMute" | "holdLive") {
-        return request(c, c.track, op);
+        return remote::bound_control(c, c.track, op);
     }
     let before = read_all(c, &targets)?;
     if op == "status" {
@@ -335,11 +323,9 @@ fn execute_locked(c: &Config, op: &str, still_held: &dyn Fn() -> bool) -> Answer
         return Err("按键已释放，已取消按住操作".into());
     }
     let r = if op == "holdLive" {
-        hold_change(&targets, &before, &expected, still_held, |n, a| {
-            request(c, n, a)
-        })?
+        hold_change(&targets, &before, &expected, still_held, send)?
     } else {
-        change(&targets, &before, &expected, |n, a| request(c, n, a))?
+        change(&targets, &before, &expected, send)?
     };
     if matches!(op, "holdMute" | "holdLive") {
         HELD.lock().map_err(err)?.insert(

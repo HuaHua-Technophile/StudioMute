@@ -6,13 +6,15 @@ namespace StudioMute;
 
 sealed partial class SettingsWindow
 {
-    static bool TargetBound(Rule r)=>r.HasChannelIds();
-
-    async Task VerifyShortcutTarget(Rule r){
-        if(!TargetBound(r))throw new InvalidOperationException("请从当前工程重新选择通道。");
-        var snapshot=(await Call("tracks",r)).Deserialize<Snapshot>(json)
-            ??throw new InvalidOperationException("未读取到工程。");
-        CheckSnapshot(snapshot);
+    async Task VerifyShortcutTarget(Rule r,Dictionary<string,Snapshot>? snapshots=null){
+        if(!r.HasChannelIds())throw new InvalidOperationException("请从当前工程重新选择通道。");
+        var snapshot=snapshots?.GetValueOrDefault(r.host);
+        if(snapshot==null){
+            snapshot=(await Call("tracks",new Rule{host=r.host})).Deserialize<Snapshot>(json)
+                ??throw new InvalidOperationException("未读取到工程。");
+            CheckSnapshot(snapshot);
+            if(snapshots!=null)snapshots[r.host]=snapshot;
+        }
         if(!snapshot.verified)
             throw new InvalidOperationException("无法确认当前工程。请打开已保存的工程，并在机架电脑上运行 StudioMute 后台。");
         if(snapshot.song!=r.song)
@@ -26,7 +28,7 @@ sealed partial class SettingsWindow
 
     StackPanel ShortcutPanel(Rule rule,double width){
         var panel=Col();
-        if(editingRule!=rule||!TargetBound(rule)){
+        if(editingRule!=rule||!rule.HasChannelIds()){
             panel.Visibility=Visibility.Collapsed;
             return panel;
         }
@@ -78,6 +80,7 @@ sealed partial class SettingsWindow
 
     async Task VerifyEditedShortcuts(){
         var prior=configVersion==null?Array.Empty<Rule>():ParseRules(configVersion);
+        var snapshots=new Dictionary<string,Snapshot>(StringComparer.OrdinalIgnoreCase);
         for(int i=0;i<all.Count;i++){
             var rule=all[i];
             if(!rule.HasChannelIds()&&!rule.enabled)continue;
@@ -89,7 +92,7 @@ sealed partial class SettingsWindow
                     old.trackId==rule.trackId&&old.trackIds.SequenceEqual(rule.trackIds)&&old.group==rule.group&&old.tracks.SequenceEqual(rule.tracks);
                 if(!rule.enabled||old.enabled&&sameTarget)continue;
             }
-            try{await VerifyShortcutTarget(rule);}
+            try{await VerifyShortcutTarget(rule,snapshots);}
             catch(Exception ex){throw new RuleIssue(i,Desk,$"「{rule.label}」未保存。{ex.Message}");}
         }
     }

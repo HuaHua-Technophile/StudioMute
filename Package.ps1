@@ -95,13 +95,7 @@ try {
         Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
     if (!$compiler) { throw 'Inno Setup 6 missing' }
     . "$PSScriptRoot\Publish-Build.ps1"
-    $payload = @(Get-Content -LiteralPath StudioMute.iss | ForEach-Object {
-        if ($_ -match '^Source: "dist\\([a-zA-Z0-9_.-]+)";') { $Matches[1] }
-        elseif ($_ -match '^\s*Source:') { throw "Non-explicit Inno source: $_" }
-    })
-    if ($payload.Count -eq 0 -or ($payload | Sort-Object -Unique).Count -ne $payload.Count) {
-        throw 'Empty or duplicate installer file list.'
-    }
+    $payload = @(Get-InstallerPayload StudioMute.iss)
     # Build only the staged source set. Untracked or ignored project files
     # must not silently change the binaries shipped in the installer.
     $snapshot = Join-Path $env:TEMP ('StudioMute-snapshot-' + [guid]::NewGuid().ToString('N'))

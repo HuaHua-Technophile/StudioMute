@@ -65,7 +65,7 @@ sealed partial class SettingsWindow
         if (page == Logs) Render();
     }
 
-    static bool CopyFeedback(string report, TextBlock status)
+    static void CopyFeedback(string report, TextBlock status)
     {
         try
         {
@@ -75,13 +75,11 @@ sealed partial class SettingsWindow
             if (!Clipboard.SetContentWithOptions(data, options)) throw new IOException();
             Clipboard.Flush();
             status.Text = "反馈已复制到剪贴板，尚未提交。";
-            return true;
         }
         catch (Exception ex)
         {
             App.Log(ex, "feedback clipboard");
             status.Text = "剪贴板暂不可用。可手动复制预览文字或另存为文本。";
-            return false;
         }
     }
 

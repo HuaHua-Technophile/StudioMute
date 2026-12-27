@@ -147,9 +147,6 @@ pub fn stop() -> Answer {
     }
     Ok("后台未运行".into())
 }
-fn start() -> Answer {
-    launch(false)
-}
 fn launch(idle: bool) -> Answer {
     let cmd = if idle { "idle" } else { "serve" };
     use windows_sys::Win32::System::Threading::*;
@@ -350,7 +347,7 @@ pub fn ensure() -> Answer {
             if resident_present() {
                 return Err("当前后台属于另一安装".into());
             }
-            if read_config().and_then(|c| c.validate()).is_ok() && start().is_ok() {
+            if read_config().and_then(|c| c.validate()).is_ok() && launch(false).is_ok() {
                 return Ok("RUNNING".into());
             }
             if resident_pid().is_some() {
@@ -415,7 +412,7 @@ pub fn save(c: &Config, expected: Option<&str>) -> Answer {
         }
         return Err(e);
     }
-    let r = start();
+    let r = launch(false);
     if r.is_err() {
         if let Some(data) = old {
             replace_config(&p, &data)?;
@@ -442,7 +439,7 @@ pub fn resident(c: &Config) -> Option<u32> {
     }
     resident_pid()
 }
-pub fn notify(c: &Config, _s: &str) {
+pub fn notify(c: &Config) {
     let h = hwnd();
     if h.is_null() {
         return;
@@ -661,12 +658,13 @@ impl Worker {
         }
     }
     fn queue(&mut self, b: Binding) {
-        if self.holding && b.op == "mute" {
+        if self.holding {
+            if b.op != "mute" {
+                return;
+            }
             self.force_mute.store(true, Ordering::Release);
-            self.pending = Some((Instant::now(), b));
-        } else if !self.holding {
-            self.pending = Some((Instant::now(), b));
         }
+        self.pending = Some((Instant::now(), b));
     }
     fn finish_hold(&mut self, now: Instant) {
         if let Some((since, key)) = &mut self.pending

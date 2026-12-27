@@ -73,13 +73,13 @@ sealed partial class SettingsWindow
     string draftHost="";
     bool targetChosen;
     ToggleSwitch RuleSwitch(Rule r){
-        var toggle=new ToggleSwitch{IsOn=TargetBound(r)&&r.enabled,IsEnabled=TargetBound(r),
+        var toggle=new ToggleSwitch{IsOn=r.HasChannelIds()&&r.enabled,IsEnabled=r.HasChannelIds(),
             OffContent="未启用",OnContent="已启用",MinWidth=0,VerticalAlignment=VerticalAlignment.Center};
         AutomationProperties.SetName(toggle,"启用控制 "+r.label);
         ToolTipService.SetToolTip(toggle,"可同时启用多条控制。保存更改后生效，不会立即切换声音。");
         toggle.Toggled+=(_,_)=>{
             if(toggle.IsOn==r.enabled)return;
-            if(busy||confirming||closing||loadError!=null||!TargetBound(r)||!all.Contains(r)){
+            if(busy||confirming||closing||loadError!=null||!r.HasChannelIds()||!all.Contains(r)){
                 toggle.IsOn=r.enabled;
                 return;
             }
@@ -112,7 +112,7 @@ sealed partial class SettingsWindow
     FrameworkElement RuleCard(Rule r){
         int idx=all.IndexOf(r);
         bool exclusive=r.group=="exclusive";
-        bool bound=TargetBound(r);
+        bool bound=r.HasChannelIds();
 
         var label=Text(string.IsNullOrWhiteSpace(r.label)?DefaultRuleName(r):r.label,17,true);
         label.TextWrapping=TextWrapping.NoWrap;
@@ -265,9 +265,6 @@ sealed partial class SettingsWindow
 
         GoBinding();
     }
-    void ConfirmTarget(Rule r){
-        confirmedTargets.Add(r);
-    }
     string TrackLabel(Track track,Snapshot project){
         var name=track.name?.Trim();
         if(string.IsNullOrEmpty(name))return $"通道 {track.index:00}";
@@ -338,7 +335,7 @@ sealed partial class SettingsWindow
         applied.Open=false;
         applied.Group=r.group;
         r.enabled=false;
-        ConfirmTarget(r);
+        confirmedTargets.Add(r);
         Mark();
         EditBinding(r);
         result.Text="已选好通道，尚未保存。请核对名称和快捷键，再启用控制。";
@@ -510,7 +507,7 @@ sealed partial class SettingsWindow
         return name;
     }
     FrameworkElement BindingDetails(Rule r,ToggleSwitch enable,double width,out Action refresh){
-        bool bound=TargetBound(r);
+        bool bound=r.HasChannelIds();
         var clone=ActionLabel(Btn("复制",()=>{selected=all.IndexOf(r);CopyBinding();}),"\uE8C8");
         clone.IsEnabled=all.Count<32;
         var remove=ActionLabel(Btn("移除",()=>{selected=all.IndexOf(r);RemoveRule();}),"\uE74D");
@@ -601,7 +598,7 @@ sealed partial class SettingsWindow
             if(target!=null)state.Open=true;
             state.Selected.Clear();
             state.Group=target?.group??"all";
-            if(target!=null&&TargetBound(target)){
+            if(target!=null&&target.HasChannelIds()){
                 foreach(var id in target.trackIds.Prepend(target.trackId)){
                     var track=tracks.FirstOrDefault(t=>t.id==id);
                     if(track!=null)state.Selected.Add(track);
@@ -719,23 +716,22 @@ sealed partial class SettingsWindow
         .ToHashSet(StringComparer.OrdinalIgnoreCase);
     static string ActionTitle(Rule r,int i)=>r.group=="exclusive"&&i==0?"轮换通道":KeyTitles[i];
     (Rule rule,int index,string key,bool external)? focusedConflict;
-    bool FocusShortcutConflict(string error){
+    void FocusShortcutConflict(string error){
         // Rust reports either a Windows registration conflict or two overlapping rules.
         var match=System.Text.RegularExpressions.Regex.Match(error,
             @"快捷键冲突 ([^（：\r\n]{1,128})(?:（(?:绑定|规则) (\d+)）|：(?:绑定|规则) \d+ 和 (\d+))");
-        if(!match.Success)return false;
+        if(!match.Success)return;
         bool external=match.Groups[2].Success;
-        if(!int.TryParse(match.Groups[external?2:3].Value,out var number)||number<1||number>all.Count)return false;
+        if(!int.TryParse(match.Groups[external?2:3].Value,out var number)||number<1||number>all.Count)return;
         var rule=all[number-1];
         string key=KeyIdentity(match.Groups[1].Value);
         int index=Array.FindLastIndex(rule.Keys().ToArray(),value=>KeyIdentity(value)==key);
-        if(index<0)return false;
+        if(index<0)return;
         selected=number-1;
         focusedConflict=(rule,index,key,external);
         editingRule=rule;
         device=rule.host;targetChosen=true;draftHost="";editingAddress=false;
         Go(Desk);
-        return true;
     }
     string? SuggestKey(){
         // Never temporarily register a live shortcut just to probe availability.

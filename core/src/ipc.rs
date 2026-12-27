@@ -517,7 +517,7 @@ fn serve_one(f: &mut File, c: Option<&Config>, previews: &desktop::preview::Send
         .ok_or("目标已变化，请保存配置后再操作")?;
     let r = action(item, op);
     if op != "status" {
-        desktop::notify(item, r.as_deref().unwrap_or("UNKNOWN"));
+        desktop::notify(item);
     }
     r
 }

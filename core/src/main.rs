@@ -194,10 +194,6 @@ impl Config {
             || !safe_string(&self.id, 128)
             || !safe_string(&self.song, 2048)
             || !safe_string(&self.track_id, 256)
-            || self.host.len() > 255
-            || self.id.len() > 128
-            || self.song.len() > 2048
-            || self.track_id.len() > 256
         {
             return Err("目标设备或绑定无效".into());
         }
@@ -477,10 +473,7 @@ fn run(cmd: &str) -> Result<Value, String> {
         "tracks" => return remote::tracks(&c.host),
         "probe" => remote::probe(&c.host),
         "preview" => ipc::preview(Some(&c)),
-        "save" => {
-            c.validate()?;
-            desktop::save(&c, env::args().nth(2).as_deref())
-        }
+        "save" => desktop::save(&c, env::args().nth(2).as_deref()),
         _ => {
             if !matches!(cmd, "status" | "mute" | "live" | "toggle") {
                 return Err("无效命令".into());
@@ -493,7 +486,7 @@ fn run(cmd: &str) -> Result<Value, String> {
             }
             let r = action(&c, cmd);
             if cmd != "status" {
-                desktop::notify(&c, r.as_deref().unwrap_or("UNKNOWN"));
+                desktop::notify(&c);
             }
             r
         }
