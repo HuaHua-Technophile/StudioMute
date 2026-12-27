@@ -3,7 +3,7 @@
 <a name="studiomute-062"></a>
 <div align="center">
 
-# StudioMute 0.9.10
+# StudioMute 0.9.11
 
 </div>
 
@@ -54,7 +54,7 @@ Choose a verified channel by its input and output. The first binding is an inact
 ## Editing and troubleshooting
 
 - **采用建议** fills a shortcut that is unused in your rules. Saving checks Windows registration. If registration fails, Settings takes you to the conflicting field. **选取应用** lists applications with windows in your session.
-- **状态浮窗** offers presets for muted, brief and edge indicators. The undo arrow (**撤销预设**) restores the previous combination. The display and position are independent. Appearance preferences save automatically.
+- **状态浮窗** lets you choose when and where to display the indicator, its style and its size. Use **预览** to check your changes before saving.
 - If another settings window changed the rules, use **重新读取规则** to reload them. Unsaved edits require explicit discard. Returning all rule values to their original settings removes the save prompt.
 - Use **检查状态** on a saved, enabled rule for a read-only check. The suggested step depends on the host, project and MIDI feedback. **反馈此问题** opens a local draft for review. It preserves existing text and does not send an issue.
 

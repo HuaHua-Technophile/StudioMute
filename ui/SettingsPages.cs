@@ -735,7 +735,6 @@ sealed partial class SettingsWindow
         return Row(dot,input);
     }
     bool overlayDetailsOpen;
-    (Rule owner,string beforeMode,string beforeStyle,string mode,string style)? previousOverlay;
     void OverlayPage(){
         var r=ActiveRule;
         var ids=SpecialScreens.Concat(screens).Append(r.screen).Distinct().ToArray();
@@ -803,75 +802,20 @@ sealed partial class SettingsWindow
             });
         }
         var displays=Choice("显示器",names,Array.IndexOf(ids,r.screen),i=>{r.screen=ids[i];Mark();Describe();},140);
-        bool applying=false;
-        Button undo=null!;
-        var presets=Row();
-        presets.Spacing=2;
-        var choices=new List<(Button button,string mode,string style)>();
-        void UpdatePresets(){
-            undo.Visibility=CanUndo()?Visibility.Visible:Visibility.Collapsed;
-            foreach(var choice in choices){
-                bool on=r.mode==choice.mode&&r.style==choice.style;
-                choice.button.Style=on?(Style)Application.Current.Resources["AccentButtonStyle"]:null;
-                AutomationProperties.SetHelpText(choice.button,on?"已选中":"应用此预设");
-            }
-        }
-        void ChangeSelection(string nextMode,string nextStyle){
-            if(applying||r.mode==nextMode&&r.style==nextStyle)return;
-            (r.mode,r.style)=(nextMode,nextStyle);
-            previousOverlay=null;
-            UpdatePresets();
-            Mark();Describe();
-        }
-        var mode=Choice("显示时机",["静音时常驻","开启时常驻","始终显示","操作后短暂显示","仅异常时显示","不显示"],Array.IndexOf(Modes,r.mode),i=>ChangeSelection(Modes[i],r.style));
-        var style=Choice("样式",["简洁胶囊","极简图标","详细卡片","多轨列表","屏幕边缘"],Array.IndexOf(Styles,r.style),i=>ChangeSelection(r.mode,Styles[i]),108);
-        bool CanUndo()=>previousOverlay is {} p && p.owner==r && p.mode==r.mode && p.style==r.style;
-        void SetPreset(string nextMode,string nextStyle,bool restore=false){
-            if(r.mode==nextMode&&r.style==nextStyle)return;
-            previousOverlay=restore?null:(r,r.mode,r.style,nextMode,nextStyle);
-            (r.mode,r.style)=(nextMode,nextStyle);
-            applying=true;
-            try{
-                mode.SelectedIndex=Array.IndexOf(Modes,r.mode);
-                style.SelectedIndex=Array.IndexOf(Styles,r.style);
-            }finally{applying=false;}
-            UpdatePresets();
-            Mark();Describe();
-        }
-        undo=Btn("撤销预设",()=>{
-            if(CanUndo()&&previousOverlay is {} p)SetPreset(p.beforeMode,p.beforeStyle,true);
-        });
-        static void CompactIcon(Button button,string label,string glyph){
-            button.Content=Icon(glyph,15);
-            button.Width=button.Height=32;
-            button.Padding=new Thickness(0);
-            AutomationProperties.SetName(button,label);
-            ToolTipService.SetToolTip(button,label);
-        }
-        CompactIcon(undo,"撤销预设","\uE7A7");
-        void Preset(string name,string trigger,string shape,CornerRadius corners){
-            var button=Btn(name,()=>SetPreset(trigger,shape));
-            button.CornerRadius=corners;
-            button.Padding=new Thickness(9,4,9,4);
-            button.FontSize=13;
-            button.Height=32;
-            choices.Add((button,trigger,shape));
-            presets.Children.Add(button);
-        }
-        Preset("静音常驻","muted","pill",new CornerRadius(6,0,0,6));
-        Preset("操作后提示","brief","pill",new CornerRadius(0));
-        Preset("边缘提醒","muted","edge",new CornerRadius(0,6,6,0));
-        UpdatePresets();
+        var mode=Choice("显示时机",["静音时常驻","开启时常驻","始终显示","操作后短暂显示","仅异常时显示","不显示"],Array.IndexOf(Modes,r.mode),i=>{r.mode=Modes[i];Mark();Describe();});
+        var style=Choice("样式",["简洁胶囊","极简图标","详细卡片","多轨列表","屏幕边缘"],Array.IndexOf(Styles,r.style),i=>{r.style=Styles[i];Mark();Describe();},108);
         var refresh=Btn("刷新显示器",()=>_=Discover());
-        CompactIcon(refresh,"刷新显示器","\uE72C");
-        var actions=Row(presets,undo,PreviewButton());
-        actions.Spacing=7;
+        refresh.Content=Icon("\uE72C",15);
+        refresh.Width=refresh.Height=32;
+        refresh.Padding=new Thickness(0);
+        AutomationProperties.SetName(refresh,"刷新显示器");
+        ToolTipService.SetToolTip(refresh,"刷新显示器");
         var screen=Split(displays,refresh);
         screen.ColumnSpacing=5;
         boxes[2].ValueChanged+=(_,_)=>{if(r.style=="edge")anchor.Text=$"四周边框 · {r.size/4} px";};
         Describe();
-        area.Children.Add(PageBar(Split(Text("浮窗预览",17,true),actions),
-            Split(screen,Row(mode,style)),duration,hint));
+        area.Children.Add(PageBar(Split(InlineSection("浮窗预览",hint),PreviewButton()),
+            Split(screen,Row(mode,style)),duration));
         var metrics=new Grid{ColumnSpacing=12,RowSpacing=8};
         for(int i=0;i<2;i++){metrics.ColumnDefinitions.Add(new());metrics.RowDefinitions.Add(new(){Height=GridLength.Auto});}
         for(int i=0;i<boxes.Length;i++){Grid.SetColumn(boxes[i],i%2);Grid.SetRow(boxes[i],i/2);metrics.Children.Add(boxes[i]);}
