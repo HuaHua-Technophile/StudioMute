@@ -12,6 +12,36 @@ try
     Require(draft.IsUnsaved(null) && !draft.IsUnsaved(draft), "draft before and after export");
     Require((draft with {IncludeLogs=false}).IsUnsaved(draft), "changed export consent");
     Require(!(draft with {Description=" "}).IsUnsaved(draft), "empty draft");
+    Require(StartupResult.Valid("get",0) && StartupResult.Valid("get",31) &&
+        !StartupResult.Valid("get",32) && !StartupResult.Valid("get",-1), "startup get range");
+    Require(StartupResult.Inactive(2|16) && StartupResult.Inactive(4|8|16) &&
+        !StartupResult.Inactive(4|8), "disabled startup bit");
+    Require(StartupResult.Valid("set none serve",0) && !StartupResult.Valid("set task serve",1) &&
+        !StartupResult.Valid("set service setup",16), "startup set requires zero");
+
+    var exportDir=Directory.CreateTempSubdirectory("StudioMute-export-");
+    var exportFile=Path.Combine(exportDir.FullName,"report.txt");
+    try{
+        FeedbackReport.Export(exportFile,"原文");
+        Require(File.ReadAllText(exportFile)=="原文", "create feedback report");
+        if(OperatingSystem.IsWindows()){
+            using(var held=File.Open(exportFile,FileMode.Open,FileAccess.Read,FileShare.Read)){
+                try{
+                    FeedbackReport.Export(exportFile,"new");
+                    throw new InvalidOperationException("overwrote a locked report");
+                }
+                catch(Exception ex) when(ex is IOException or UnauthorizedAccessException){ }
+            }
+            Require(File.ReadAllText(exportFile)=="原文" && exportDir.GetFiles().Length==1,
+                "failed feedback export preserved original and cleaned temp");
+        }
+        FeedbackReport.Export(exportFile,"复测\n正文");
+        Require(File.ReadAllText(exportFile)=="复测\n正文" && exportDir.GetFiles().Length==1,
+            "replace without leftover temporary files");
+    }finally{
+        File.Delete(exportFile);
+        exportDir.Delete();
+    }
 
     var manual=new Rule{track=2,enabled=true};
     Require(!manual.ChangeManualScope(2, [], "all") && manual.enabled, "unchanged manual target");
@@ -113,7 +143,7 @@ try
     Require(Compose(true, absent, absent).Contains("暂无记录"), "empty report");
     var portable = FeedbackReport.Compose("", new Version(1,2,3), true, 26100, false, absent, absent);
     Require(portable.Contains("便携版") && portable.Contains("请补充"), "empty draft");
-    Console.WriteLine("PASS: manual routing, atomic position merge, draft consent, bounded log reads, category allowlist and privacy.");
+    Console.WriteLine("PASS: startup flags, manual routing, atomic position merge, draft consent, atomic export, bounded log reads, category allowlist and privacy.");
 }
 finally
 {

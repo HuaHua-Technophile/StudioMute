@@ -2,6 +2,15 @@ using System.Text.Json;
 
 namespace StudioMute;
 
+// Startup.exe returns method and role flags only for get. A set command
+// succeeds only on zero. Bit 4 denotes an inactive registration.
+internal static class StartupResult
+{
+    internal static bool Valid(string command,int code) =>
+        command=="get" ? code is >=0 and <=31 : code==0;
+    internal static bool Inactive(int code) => (code & 16)!=0;
+}
+
 sealed class Rule
 {
     // A missing ID denotes an older single-rule file. It must be stable across

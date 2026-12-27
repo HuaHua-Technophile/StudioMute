@@ -1,7 +1,7 @@
 ﻿[Setup]
 AppId={{4C735B01-94D1-4DBD-9D7C-3E8DC9C12B4B}
 AppName=StudioMute
-AppVersion=0.8.6
+AppVersion=0.8.7
 AppPublisher=StudioMute contributors
 DefaultDirName={localappdata}\Programs\StudioMute
 DisableDirPage=yes
@@ -15,7 +15,7 @@ MinVersion=10.0.19041
 SetupIconFile=assets\StudioMute.ico
 UninstallDisplayIcon={app}\StudioMute.Settings.exe
 OutputDir=release
-OutputBaseFilename=StudioMute-0.8.6-Setup-x64
+OutputBaseFilename=StudioMute-0.8.7-Setup-x64
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
@@ -240,6 +240,39 @@ begin
   Result := BoundHost;
 end;
 
+function FreshTargetConflict(const Name: String): String;
+var
+  Path: String;
+begin
+  Result := '';
+  Path := AddBackslash(ExpandConstant('{app}')) + Name;
+  if FileExists(Path) or DirExists(Path) then
+    Result := 'The new installation would replace an existing file or directory. Move it first: ' + Path;
+end;
+
+function CheckFreshTarget: String;
+begin
+  Result := '';
+  if not DirExists(ExpandConstant('{app}')) then Exit;
+  // Generate these checks from the flat [Files] list at compile time.
+  // Unrelated files in a custom install directory are not a conflict.
+#define PayloadScript FileOpen(AddBackslash(SourcePath) + "StudioMute.iss")
+#if !PayloadScript
+  #error Could not read StudioMute.iss to generate the installation checks
+#endif
+#define PayloadPrefix 'Source: "dist\'
+#sub CheckPayloadFile
+  #define Line FileRead(PayloadScript)
+  #if Pos(PayloadPrefix, Line) == 1
+    #define Tail Copy(Line, Len(PayloadPrefix) + 1, Len(Line))
+    #define Name Copy(Tail, 1, Pos('";', Tail) - 1)
+  if Result = '' then Result := FreshTargetConflict('{#Name}');
+  #endif
+#endsub
+#for {""; !FileEof(PayloadScript); ""} CheckPayloadFile
+#expr FileClose(PayloadScript)
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Code: Integer;
@@ -259,8 +292,7 @@ begin
     if CompareText(AddBackslash(RegisteredDir), AddBackslash(ExpandConstant('{app}'))) <> 0 then
       Result := 'Uninstall the existing StudioMute installation before changing its location.';
   end
-  else if FileExists(ExpandConstant('{app}\studiomute-core.exe')) then
-    Result := 'The target contains an unregistered StudioMute core. Move it to a separate folder before installing.';
+  else Result := CheckFreshTarget;
   if Result <> '' then Exit;
   Result := CheckShortcut(ExpandConstant('{userprograms}\StudioMute.lnk'));
   if (Result = '') and WizardIsTaskSelected('desktopicon') then

@@ -41,14 +41,29 @@ fn channels(c: &Config) -> u16 {
 pub(crate) fn cache_state(c: &Config, s: &str) {
     remember(c, s, false);
 }
+fn contradicts(old: &Feedback, mask: u16, value: &str) -> bool {
+    // Caller already checked that at least one physical channel overlaps.
+    // MIXED says nothing about an individual member. It only contradicts
+    // a uniform observation which covers the entire mixed group.
+    match (old.value.as_str(), value) {
+        ("LIVE", "MUTED") | ("MUTED", "LIVE") => true,
+        ("MIXED", "LIVE" | "MUTED") => old.mask & mask == old.mask,
+        ("LIVE" | "MUTED", "MIXED") => old.mask & mask == mask,
+        _ => false,
+    }
+}
 fn remember(c: &Config, s: &str, changed: bool) {
     let mut states = STATES.lock().unwrap_or_else(|e| e.into_inner());
     let mask = channels(c);
-    if changed {
-        // A single-channel change also invalidates the previous summary of
-        // every group containing that strip. Never infer a group's new state
-        // from one member (or carry over a previously verified track ID).
-        states.retain(|_, v| v.mask & mask == 0 || !v.host.eq_ignore_ascii_case(&c.host));
+    if changed || matches!(s, "MUTED" | "LIVE" | "MIXED") {
+        // A command invalidates all overlapping summaries. Polls can also
+        // observe manual edits in Studio One: invalidate contradictions only,
+        // not every other rule on every poll. Never infer a new group state.
+        states.retain(|_, v| {
+            v.mask & mask == 0
+                || !v.host.eq_ignore_ascii_case(&c.host)
+                || (!changed && !contradicts(v, mask, s))
+        });
     }
     if states.len() > 128 {
         states.retain(|_, v| v.when.elapsed().as_secs() < 10)
@@ -363,6 +378,66 @@ fn dispatch(c: &Config, op: &str, still_held: &dyn Fn() -> bool) -> Answer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn manual_feedback_invalidates_conflicts_not_consistent_polls() {
+        let one = Config {
+            host: "ManualEdit".into(),
+            track: 4,
+            ..Config::default()
+        };
+        let group = Config {
+            host: "manualedit".into(),
+            tracks: vec![5],
+            ..one.clone()
+        };
+        let separate = Config {
+            track: 6,
+            ..one.clone()
+        };
+        let other = Config {
+            host: "OtherManual".into(),
+            ..one.clone()
+        };
+        for c in [&group, &separate, &other, &one] {
+            cache_state(c, "MUTED");
+        }
+        assert_eq!(cached_state(&group), "MUTED");
+        cache_state(&one, "LIVE");
+        assert_eq!(cached_state(&group), "UNKNOWN");
+        assert_eq!(cached_state(&separate), "MUTED");
+        assert_eq!(cached_state(&other), "MUTED");
+        cache_state(&group, "MIXED");
+        assert_eq!(cached_state(&one), "LIVE");
+        cache_state(&one, "MUTED");
+        assert_eq!(cached_state(&group), "MIXED");
+        cache_state(&group, "LIVE");
+        assert_eq!(cached_state(&one), "UNKNOWN");
+    }
+    #[test]
+    fn mixed_conflicts_only_when_uniform_group_covers_all_members() {
+        let pair = Config {
+            host: "MixedPoll".into(),
+            track: 1,
+            tracks: vec![2],
+            ..Config::default()
+        };
+        let larger = Config {
+            tracks: vec![2, 3],
+            ..pair.clone()
+        };
+        let partial = Config {
+            tracks: vec![3],
+            ..pair.clone()
+        };
+        cache_state(&pair, "MIXED");
+        cache_state(&partial, "MUTED");
+        assert_eq!(cached_state(&pair), "MIXED");
+        cache_state(&larger, "MUTED");
+        assert_eq!(cached_state(&pair), "UNKNOWN");
+        cache_state(&pair, "MIXED");
+        assert_eq!(cached_state(&larger), "UNKNOWN");
+        assert_eq!(cached_state(&partial), "MUTED");
+    }
     #[test]
     fn command_invalidates_overlapping_summaries_only_on_its_host() {
         let one = Config {

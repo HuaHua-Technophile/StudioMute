@@ -13,6 +13,9 @@ using System.Threading;
 // The audio program and its UI must run in the selected user's interactive session.
 sealed class Startup : ServiceBase {
     const string RunKey=@"Software\Microsoft\Windows\CurrentVersion\Run";
+    // Exit status for "get": registry/task/service = 1/2/4, setup role = 8.
+    // Keep the method and role available for repair even if Windows disabled it.
+    const int Inactive=16;
     // Portable builds must not replace an installed copy's login registration.
     static readonly string ValueName=LoginName();
     static string LoginName(){
@@ -78,13 +81,49 @@ sealed class Startup : ServiceBase {
             throw new InvalidOperationException("Another program owns the StudioMute task name.");
         return (string)a.Arguments;
     }
-    static int State(){
+    static bool IsLoginAccount(string user){
+        if(String.IsNullOrWhiteSpace(user))return false;
+        if(user.StartsWith("S-1-",StringComparison.OrdinalIgnoreCase))
+            return String.Equals(user,Sid,StringComparison.OrdinalIgnoreCase);
+        try{
+            return ((SecurityIdentifier)new NTAccount(user).Translate(typeof(SecurityIdentifier))).Value==Sid;
+        }catch(ArgumentException){return false;}
+        catch(IdentityNotMappedException){return false;}
+        catch(SystemException){return false;} // e.g. domain controller unavailable
+    }
+    static bool EnabledLogonTask(dynamic task){
+        if(!task.Enabled)return false;
+        dynamic definition=task.Definition;
+        if(definition.Principal.LogonType!=3)return false;
+        dynamic triggers=definition.Triggers;
+        if(triggers.Count!=1)return false;
+        dynamic trigger=triggers.Item(1);
+        return trigger.Type==9 && trigger.Enabled && IsLoginAccount((string)trigger.UserId);
+    }
+    static bool AutomaticService(string sid){
+        object start=Registry.GetValue(@"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\"+NameFor(sid),"Start",null);
+        return start is int && (int)start==2;
+    }
+    static int State(bool checkEnabled){
         string r=ReadRun(), s=ServicePath(Sid);
         dynamic t=Existing(Tasks().GetFolder("\\"),NameFor(Sid));
         int n=0;
         if(r!=null){n|=1;if(r.EndsWith(" setup"))n|=8;}
-        if(t!=null){n|=2;if(((string)ValidateTask(t)).EndsWith(" setup"))n|=8;}
-        if(s!=null){n|=4;if(s.EndsWith(" setup"))n|=8;}
+        if(t!=null){
+            n|=2;
+            if(((string)ValidateTask(t)).EndsWith(" setup"))n|=8;
+            // A trigger can be repaired. A different principal may own the
+            // task, so never overwrite or remove it, even during uninstall.
+            if(!IsLoginAccount((string)t.Definition.Principal.UserId)){
+                if(!checkEnabled)throw new InvalidOperationException("Unexpected StudioMute task account.");
+                n|=Inactive;
+            }else if(checkEnabled && !EnabledLogonTask(t))n|=Inactive;
+        }
+        if(s!=null){
+            n|=4;
+            if(s.EndsWith(" setup"))n|=8;
+            if(checkEnabled && !AutomaticService(Sid))n|=Inactive;
+        }
         return n;
     }
     static void SetTask(string role){
@@ -105,7 +144,9 @@ sealed class Startup : ServiceBase {
     static int Apply(string mode,string role){
         int target=Array.IndexOf(new[]{"none","registry","task","-","service"},mode);
         if(target<0||target==3)return 32;
-        int current=State();
+        // Ownership checks still apply. A disabled registration may be
+        // removed or explicitly repaired by the current user.
+        int current=State(false);
         if(target!=0&&!File.Exists(Core))return 33;
         if(target==1 && (Quote(Self)+" launch "+role).Length>259)return 34;
         string oldRun=ReadRun(),oldService=ServicePath(Sid),name=NameFor(Sid);
@@ -124,7 +165,7 @@ sealed class Startup : ServiceBase {
             if(target==2){SetTask(role);touchedTask=true;}
             else if(oldTask!=null){folder.DeleteTask(name,0);touchedTask=true;}
             if(target!=4 && oldService!=null){ChangeService(false,role);touchedService=true;}
-            if(State()!=(target|(target!=0 && role=="setup"?8:0)))throw new Exception("startup verification failed");
+            if(State(true)!=(target|(target!=0 && role=="setup"?8:0)))throw new Exception("startup verification failed");
             return 0;
         }catch(Exception failure){
             // Restore each changed registration independently. Failed task restoration
@@ -304,7 +345,7 @@ sealed class Startup : ServiceBase {
     }
     static int Main(string[] a){
         try{
-            if(a.Length==1&&a[0]=="get")return State();
+            if(a.Length==1&&a[0]=="get")return State(true);
             if(a.Length<2)return 32;
             string role=a.Last();if(role!="serve"&&role!="setup")return 32;
             if(a.Length==2&&a[0]=="launch"){

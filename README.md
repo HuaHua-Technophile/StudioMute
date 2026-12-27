@@ -3,7 +3,7 @@
 <a name="studiomute-062"></a>
 <div align="center">
 
-# StudioMute 0.8.6
+# StudioMute 0.8.7
 
 </div>
 

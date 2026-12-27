@@ -73,7 +73,8 @@ sealed partial class SettingsWindow
             if (closing || selected == null) return;
             if (!string.Equals(Path.GetExtension(selected.Path), ".txt", StringComparison.OrdinalIgnoreCase))
                 throw new IOException();
-            await File.WriteAllTextAsync(selected.Path, report);
+            var path = selected.Path;
+            await Task.Run(() => FeedbackReport.Export(path, report));
             savedFeedbackDraft = draft;
             if (!closing && page == Logs) result.Text = draft == CurrentDraft
                 ? "已将预览内容保存为文本，尚未提交。"

@@ -302,6 +302,9 @@ sealed partial class SettingsWindow
             AutomationProperties.SetName(group,$"设备 {HostName(host)}");
             area.Children.Add(PageBar(group));
         }
+        AddStartupCard();
+    }
+    void AddStartupCard(){
         // The dashboard is rebuilt for edits, probes and device discovery. Read startup
         // settings once so those operations preserve the user's pending selection.
         if(startupCard==null){

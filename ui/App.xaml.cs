@@ -235,8 +235,12 @@ sealed partial class SettingsWindow : Window
         };
         AppWindow.Closing+=(sender,e)=>{
             if(savingFeedback){e.Cancel=true;result.Text="请等待反馈文件保存完成。";return;}
-            if(!closing&&!busy&&!confirming&&HasFeedbackDraft==false&&AcceptRestoredEdits())return;
-            if(closing||allowClose||(!dirty&&!HasFeedbackDraft))return;
+            if(closing||allowClose)return;
+            if(!confirming&&!busy)AcceptRestoredEdits();
+            // A debounced slider change may not yet be on disk. Surface a
+            // failed save before Closed, while cancellation is still possible.
+            if(appearancePending&&!confirming)FlushAppearance();
+            if(!appearancePending&&!dirty&&!HasFeedbackDraft)return;
             e.Cancel=true;
             if(!confirming&&!busy) _=ConfirmClose();
         };
@@ -273,7 +277,7 @@ sealed partial class SettingsWindow : Window
             pollReady=true;
             UpdatePolling();
         };
-        Closed+=(_,_)=>{FlushAppearance();closing=true;poll.Stop();recheckEdits.Stop();stateReader.Dispose();};
+        Closed+=(_,_)=>{closing=true;appearanceTimer.Stop();poll.Stop();recheckEdits.Stop();stateReader.Dispose();};
     }
     void UpdatePolling(){
         bool active=pollReady&&!closing&&Visible&&configVersion!=null&&!dirty&&loadError==null;
@@ -289,7 +293,7 @@ sealed partial class SettingsWindow : Window
         try{
             var status=(await Call("ensure",ActiveRule)).GetString();
             if(closing)return;
-            resident.Text=status=="RUNNING"?"后台已连接":"后台待命";
+            resident.Text=loadError!=null?"未加载规则":status=="RUNNING"?"后台已连接":"后台待命";
             if(loadError==null && !dirty && page==Desk)
                 result.Text=status=="IDLE"&&configVersion!=null?"后台待命。检查快捷键后可重新应用规则。":
                     configVersion==null?"可先读取工程，也可以手动绑定通道。":"关闭窗口后后台继续运行。完全退出请右键托盘图标。";
@@ -341,9 +345,11 @@ sealed partial class SettingsWindow : Window
             var bytes=Encoding.UTF8.GetBytes(text);
             if(bytes.Length>MaxJsonBytes)throw new IOException("偏好文件超过 256 KB。");
             Directory.CreateDirectory(Folder);
-            tmp=Path.Combine(Folder,$".preferences-{Guid.NewGuid():N}.tmp");
-            using(var f=new FileStream(tmp,FileMode.CreateNew,FileAccess.Write,FileShare.None))
+            var candidate=Path.Combine(Folder,$".preferences-{Guid.NewGuid():N}.tmp");
+            using(var f=new FileStream(candidate,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
+                tmp=candidate;
                 f.Write(bytes);
+            }
             // A second editor can update devices while the appearance timer is pending.
             var identity=Encoding.UTF8.GetBytes(Path.GetFullPath(Personal).ToUpperInvariant());
             var key=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(identity));
@@ -362,7 +368,7 @@ sealed partial class SettingsWindow : Window
         finally{try{if(tmp!=null)File.Delete(tmp);}catch(IOException){}catch(UnauthorizedAccessException){}}
     }
     void Mark(){
-        if(closing)return;
+        if(closing||loadError!=null)return;
         ClearRuleGuidance();
         recheckEdits.Stop();
         recheckEdits.Start();
@@ -409,6 +415,15 @@ sealed partial class SettingsWindow : Window
         if(page==Appearance && !appearancePending)result.Text=preferenceError??AppearanceHint;
         else if(page!=Appearance && result.Text==AppearanceHint)result.Text=loadError??"选择规则后可编辑音轨、快捷键与浮窗。";
         heading.Text=Pages[page].title;summary.Text=Pages[page].subtitle;
+        if(loadError!=null&&page is Desk or Hotkeys or Overlay){
+            // Never expose the fallback Rule as an editable target. Keep
+            // diagnostics and the option to turn off login startup accessible.
+            area.Children.Add(Card("未加载规则","\uE7BA",
+                Text(loadError),Note("请先备份并修复配置文件，再点击「重新读取规则」。"),
+                Btn("查看反馈与日志",()=>Go(Logs))));
+            if(page==Desk)AddStartupCard();
+            return;
+        }
         if(page is Hotkeys or Overlay)area.Children.Add(RuleSelector());
         switch(page){
             case Desk:Dashboard();break;
@@ -469,7 +484,7 @@ sealed partial class SettingsWindow : Window
             catch(Exception ex){App.TraceEvent("startup timeout",ex.GetType().Name);}
             throw new TimeoutException("启动设置超时，请检查授权窗口并重新读取启动状态。");
         }
-        if(p.ExitCode>15||p.ExitCode<0){
+        if(!StartupResult.Valid(args,p.ExitCode)){
             var detail=await stderr;
             throw new IOException("启动设置未完成，请检查权限后刷新。"+detail.Trim());
         }
@@ -507,6 +522,7 @@ sealed partial class SettingsWindow : Window
             startupRole.SelectedIndex=(actual&8)!=0||index==0&&!File.Exists(Config)&&File.Exists(Path.Combine(AppContext.BaseDirectory,"agent-only.flag"))?1:0;
             StartupHint();
             startupStatus.Text=index<0?"发现多个启动项，请选择一种方式并重新应用。":
+                StartupResult.Inactive(actual)?$"{startupMode.SelectedItem}已注册，但被禁用或登录条件已更改。请重新应用或选择「无」。":
                 $"本机 {Environment.MachineName}  ·  当前启动方式  {startupMode.SelectedItem}"+(index==0?"":$"  ·  {startupRole.SelectedItem}");
         }catch(Exception ex){if(!closing)startupStatus.Text=ex.Message;}
         finally{
@@ -690,8 +706,9 @@ sealed partial class SettingsWindow : Window
     bool confirming,allowClose,needsReload;
     enum PrimaryStep { Save, Reload, Setup, Return, Apply, None }
     PrimaryStep NextStep(){
+        if(loadError!=null)return PrimaryStep.Reload;
         if(dirty)return PrimaryStep.Save;
-        if(loadError!=null||needsReload)return PrimaryStep.Reload;
+        if(needsReload)return PrimaryStep.Reload;
         if(configVersion==null)return page==Desk?PrimaryStep.Setup:PrimaryStep.None;
         if(page!=Desk)return PrimaryStep.Return;
         if(states.Length!=all.Count)return PrimaryStep.Apply;
@@ -727,6 +744,21 @@ sealed partial class SettingsWindow : Window
         confirming=true;
         try{
             var draft=HasFeedbackDraft;
+            if(appearancePending){
+                var appearanceAnswer=await new ContentDialog{
+                    XamlRoot=nav.XamlRoot,Title="外观尚未保存",
+                    Content=result.Text+"\n关闭会丢失本窗口未保存的外观修改。",
+                    PrimaryButtonText="重试保存",CloseButtonText="继续编辑",
+                    SecondaryButtonText=dirty||draft?"放弃外观并继续":"放弃外观并关闭",
+                    DefaultButton=ContentDialogButton.Close
+                }.ShowAsync();
+                if(closing||appearanceAnswer==ContentDialogResult.None)return;
+                if(appearanceAnswer==ContentDialogResult.Primary){
+                    FlushAppearance();
+                    if(appearancePending)return;
+                }
+                if(!dirty&&!draft){allowClose=true;Close();return;}
+            }
             var dialog=new ContentDialog{
                 XamlRoot=nav.XamlRoot,
                 Title=draft?"反馈草稿尚未保存":"规则尚未保存",

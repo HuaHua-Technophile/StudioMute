@@ -104,10 +104,30 @@ fn same_session(pid: u32) -> bool {
             && host == client
     }
 }
+// An SSH agent needs the interactive Studio One title, but not the keyboard
+// session's rule states or the ability to operate the listener's rules.
 fn allowed_client(exe: &std::path::Path, host: &std::path::Path, op: &str, local: bool) -> bool {
     exe.parent() == host.parent()
-        && (image_is(exe, "studiomute-core.exe")
+        && ((image_is(exe, "studiomute-core.exe")
+            && (op == "title"
+                || local && matches!(op, "states" | "status" | "mute" | "live" | "toggle")))
             || (local && op == "states" && image_is(exe, "StudioMute.Settings.exe")))
+}
+#[test]
+fn remote_core_can_read_only_the_title() {
+    use std::path::Path;
+    let host = Path::new(r"C:\App\studiomute-core.exe");
+    let other = Path::new(r"C:\Other\studiomute-core.exe");
+    for op in ["states", "status", "mute", "live", "toggle"] {
+        assert!(allowed_client(host, host, op, true));
+        assert!(!allowed_client(host, host, op, false));
+        assert!(!allowed_client(other, host, op, true));
+    }
+    for local in [true, false] {
+        assert!(allowed_client(host, host, "title", local));
+        assert!(!allowed_client(other, host, "title", local));
+        assert!(!allowed_client(host, host, "unknown", local));
+    }
 }
 #[test]
 fn settings_can_only_poll_the_same_install_and_session() {
@@ -291,10 +311,79 @@ pub fn remote_title() -> Answer {
     }
 }
 fn same_bindings(c: &Config, disk: &Config) -> bool {
+    // The listener owns hotkeys, foreground scope, overlays and discovery.
+    // Matching channels alone doesn't prove the loaded configuration is
+    // current. Dragging only changes screen/position/x/y in the desktop
+    // thread; those four fields may legitimately differ from the IPC copy.
     c.rules.len() == disk.rules.len()
-        && c.bindings_ref()
-            .zip(disk.bindings_ref())
-            .all(|(x, y)| x.enabled == y.enabled && x.id == y.id && x.same_target(y))
+        && c.bindings_ref().zip(disk.bindings_ref()).all(|(x, y)| {
+            x.id == y.id
+                && x.enabled == y.enabled
+                && x.same_target(y)
+                && x.label == y.label
+                && x.toggle_key == y.toggle_key
+                && x.mute_key == y.mute_key
+                && x.live_key == y.live_key
+                && x.hold_mute_key == y.hold_mute_key
+                && x.hold_live_key == y.hold_live_key
+                && x.apps == y.apps
+                && x.advertise == y.advertise
+                && x.mode == y.mode
+                && x.style == y.style
+                && x.color == y.color
+                && x.warn_color == y.warn_color
+                && x.live_color == y.live_color
+                && x.radius == y.radius
+                && x.opacity == y.opacity
+                && x.size == y.size
+                && x.duration == y.duration
+                && x.through == y.through
+                && x.draggable == y.draggable
+                && x.exclude_capture == y.exclude_capture
+                && x.topmost == y.topmost
+                && x.animate == y.animate
+        })
+}
+
+#[test]
+fn only_drag_coordinates_can_differ_from_loaded_settings() {
+    let profile = Config {
+        rules: vec![Config {
+            id: "second".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    // Exercise every serialized field in both the parent and a child.
+    // New profile fields must be considered explicitly by same_bindings.
+    let initial = serde_json::to_value(&profile).unwrap();
+    for row in [None, Some(0_usize)] {
+        let source = row.map_or(&initial, |i| &initial["rules"][i]);
+        for (name, old) in source.as_object().unwrap() {
+            if name == "rules" {
+                continue;
+            }
+            let replacement = match old {
+                Value::String(s) => json!(format!("{s}X")),
+                Value::Bool(b) => json!(!b),
+                Value::Number(n) => json!(n.as_i64().unwrap() + 1),
+                Value::Array(_) if name == "tracks" => json!([3]),
+                _ => panic!("missing fixture for {name}"),
+            };
+            let mut changed = initial.clone();
+            let target = match row {
+                Some(i) => &mut changed["rules"][i],
+                None => &mut changed,
+            };
+            target[name] = replacement;
+            let disk: Config = serde_json::from_value(changed).unwrap();
+            assert_eq!(
+                same_bindings(&profile, &disk),
+                matches!(name.as_str(), "screen" | "position" | "x" | "y"),
+                "row {row:?}, field {name}"
+            );
+        }
+    }
 }
 #[test]
 fn state_polling_checks_disk_identity_without_cloning_bindings() {
@@ -324,8 +413,12 @@ fn serve_one(f: &mut File, c: Option<&Config>) -> Answer {
     }
     let image = user_image(client)?;
     let host = std::env::current_exe().map_err(err)?;
-    let local = image_is(&image, "StudioMute.Settings.exe") && same_session(client);
-    if !allowed_client(&image, &host, "states", local) {
+    let local = same_session(client);
+    // Before receiving the operation admit either kind of reader. Check the
+    // actual request separately below, before touching the DAW or any rules.
+    if !allowed_client(&image, &host, "states", local)
+        && !allowed_client(&image, &host, "title", local)
+    {
         return Err("客户端与后台不是同一安装或会话".into());
     }
     let n = readable(f, Duration::from_millis(500))?;
@@ -337,7 +430,7 @@ fn serve_one(f: &mut File, c: Option<&Config>) -> Answer {
     let v = packet(&buf)?;
     let op = v["op"].as_str().ok_or("无效请求")?;
     if !allowed_client(&image, &host, op, local) {
-        return Err("设置窗口仅可查询后台状态".into());
+        return Err("客户端无权在此会话执行该操作".into());
     }
     if op == "title" {
         return midi::studio().map(|s| s.1);

@@ -15,6 +15,43 @@ internal static class FeedbackReport
             !string.IsNullOrWhiteSpace(Description) && this != saved;
     }
 
+    // Complete all writes before replacing a selected file. If the target was
+    // originally absent, a competing writer must not be overwritten.
+    internal static void Export(string path, string report)
+    {
+        var original = new FileInfo(path);
+        bool existed = original.Exists;
+        var temp = Path.Combine(original.DirectoryName!, $".StudioMute-feedback-{Guid.NewGuid():N}.tmp");
+        bool owned = false;
+        try
+        {
+            using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                owned = true;
+                stream.Write(Encoding.UTF8.GetBytes(report));
+                stream.Flush(true);
+            }
+            if (existed)
+            {
+                var current = new FileInfo(path);
+                if (!current.Exists || original.Length != current.Length ||
+                    original.LastWriteTimeUtc != current.LastWriteTimeUtc)
+                    throw new IOException("目标文件已更改，请重新选择。");
+                File.Replace(temp, path, null);
+            }
+            else File.Move(temp, path);
+            owned = false;
+        }
+        finally
+        {
+            if (owned)
+            {
+                try { File.Delete(temp); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            }
+        }
+    }
+
     internal static LogTail ReadTail(string path)
     {
         try
