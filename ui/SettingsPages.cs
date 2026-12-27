@@ -31,10 +31,41 @@ sealed partial class SettingsWindow
             $"{(rule.group=="exclusive" && i==0?"轮换":ActionNames[i])}   {key}").OfType<string>();
         return string.Join("     ·     ",commands);
     }
-    static Border PageBar(params UIElement[] rows){
-        var panel=GlassCard(Col(rows));
-        panel.Padding=new Thickness(18,10,18,10);
-        return panel;
+    static Border PageBar(params UIElement[] rows)=>GlassCard(Col(rows));
+
+    // Use available content width, not monitor width. Keep the same controls
+    // and tab order when the navigation pane opens or the window is resized.
+    static Grid FormColumns(double minimumWidth,params FrameworkElement[] fields){
+        var grid=new Grid{ColumnSpacing=SectionGap,RowSpacing=ControlGap};
+        foreach(var field in fields){
+            field.VerticalAlignment=VerticalAlignment.Bottom;
+            grid.Children.Add(field);
+        }
+        int previous=0;
+        void Layout(double width){
+            int count=Math.Clamp((int)((width+grid.ColumnSpacing)/(minimumWidth+grid.ColumnSpacing)),1,fields.Length);
+            // Balance the last row; e.g. seven channels fit in 4+3 rather than 6+1.
+            int rowCount=(fields.Length+count-1)/count;
+            count=(fields.Length+rowCount-1)/rowCount;
+            if(previous==count)return;
+            previous=count;
+            grid.ColumnDefinitions.Clear();
+            grid.RowDefinitions.Clear();
+            for(int i=0;i<count;i++)grid.ColumnDefinitions.Add(new());
+            for(int i=0;i<fields.Length;i++){
+                if(i%count==0)grid.RowDefinitions.Add(new(){Height=GridLength.Auto});
+                // For 3 fields on 2 lines give the first field (display picker)
+                // a full line; keep the remaining two selectors side by side.
+                bool lead=fields.Length==3&&count==2;
+                int slot=lead&&i>0?i+1:i;
+                Grid.SetColumn(fields[i],slot%count);
+                Grid.SetRow(fields[i],slot/count);
+                Grid.SetColumnSpan(fields[i],lead&&i==0?2:1);
+            }
+        }
+        Layout(0);
+        grid.SizeChanged+=(_,e)=>Layout(e.NewSize.Width);
+        return grid;
     }
     // Editing or selecting a device rebuilds the page. Move focus only after
     // an explicit action, never on a background status or discovery refresh.
@@ -51,7 +82,7 @@ sealed partial class SettingsWindow
     Rule? focusBinding,focusCard;
     string draftHost="";
     bool targetChosen;
-    Border RuleCard(Rule r){
+    FrameworkElement RuleCard(Rule r){
         int idx=all.IndexOf(r);
         bool exclusive=r.group=="exclusive";
         string binding=r.song.Length>0?r.song+"   ·   按通道标识校验":"手动绑定";
@@ -88,14 +119,13 @@ sealed partial class SettingsWindow
                 "静音状态未确认。请先核对机架，切换静音可能会开启声音。";
             hint.Visibility=hint.Text.Length==0?Visibility.Collapsed:Visibility.Visible;
         });
-        var actions=Row(popup,edit);
-        actions.Spacing=6;
+        var actions=Row(Badge(idx),popup,edit);
         var controls=Split(Row(toggle,mute,live),inspect);
         controls.Visibility=r.enabled?Visibility.Visible:Visibility.Collapsed;
-        var row=Col(Split(label,Row(Badge(idx),actions)),Split(target,ConnectionAction(r)),
+        var row=Col(Split(label,actions),Split(target,ConnectionAction(r)),
             controls,hint,GuidancePanel(r),ShortcutPanel(r));
         row.Spacing=7;
-        return all.Count==1?new Border{Child=row}:GlassCard(row);
+        return row;
     }
 
     readonly Dictionary<string,bool> deviceExpanded=new(StringComparer.OrdinalIgnoreCase);
@@ -200,7 +230,7 @@ sealed partial class SettingsWindow
         if(read)_=Run("tracks",new Rule{host=host});
     }
     Border TargetPicker(bool first){
-        var line=new Grid{ColumnSpacing=12};
+        var line=new Grid{ColumnSpacing=SectionGap};
         line.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
         line.ColumnDefinitions.Add(new());
         var title=Text("机架电脑",15,true);
@@ -244,8 +274,11 @@ sealed partial class SettingsWindow
             foreach(var group in all.GroupBy(r=>r.host,StringComparer.OrdinalIgnoreCase).OrderByDescending(g=>g.Any(r=>r.enabled))){
                 var host=group.Key;
                 var body=Col();
-                foreach(var rule in group)
+                foreach(var rule in group){
+                    if(body.Children.Count!=0)
+                        body.Children.Add(new Border{Height=1,Background=navLine,Margin=new Thickness(0,2,0,2)});
                     body.Children.Add(ReferenceEquals(rule,editingRule)?BindingEditor(rule):RuleCard(rule));
+                }
                 area.Children.Add(PageBar(Foldout(HostName(host),body,deviceExpanded.GetValueOrDefault(host,true),
                     v=>deviceExpanded[host]=v)));
             }
@@ -267,7 +300,7 @@ sealed partial class SettingsWindow
             AutomationProperties.SetName(reload,"重新读取");
             ToolTipService.SetToolTip(reload,"重新读取启动设置");
             startupActions=new ContentControl{Content=Row(startupApply,reload),VerticalAlignment=VerticalAlignment.Center};
-            var options=new Grid{ColumnSpacing=10};
+            var options=new Grid{ColumnSpacing=SectionGap};
             options.ColumnDefinitions.Add(new(){Width=new GridLength(2,GridUnitType.Star)});
             options.ColumnDefinitions.Add(new(){Width=new GridLength(3,GridUnitType.Star)});
             options.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
@@ -306,7 +339,9 @@ sealed partial class SettingsWindow
         ToolTipService.SetToolTip(done,"返回规则列表，保留未保存的编辑");
         var clone=Btn("复制",()=>{selected=all.IndexOf(r);AddRule(true);});clone.IsEnabled=all.Count<32;
         var remove=Btn("移除",()=>{selected=all.IndexOf(r);RemoveRule();});remove.IsEnabled=all.Count>1;
-        var content=Col(Split(Text("编辑绑定",17,true),Row(clone,remove,done)),Split(name,enable),choice);
+        enable.VerticalAlignment=VerticalAlignment.Bottom;
+        var content=Col(Split(Text("编辑绑定",17,true),Row(clone,remove,done)),
+            FormColumns(220,Split(name,enable),choice));
         void EditManual(int primary,IEnumerable<int> extra,string action){
             if(!r.ChangeManualScope(primary,extra,action))return;
             confirmedTargets.Remove(r);
@@ -320,16 +355,14 @@ sealed partial class SettingsWindow
         var group=Choice("联动方式",["同时控制","互斥切换"],r.group=="exclusive"?1:0,
             i=>EditManual(r.track,r.tracks,i==1?"exclusive":"all"),120);
         group.IsEnabled=r.tracks.Length>0;
-        var extras=Col();
-        foreach(var numbers in Enumerable.Range(1,8).Where(t=>t!=r.track).Chunk(4)){
-            var row=Row();
-            foreach(var n in numbers){
-                var check=Check(n.ToString("00"),r.tracks.Contains(n),v=>{
-                    EditManual(r.track,v?r.tracks.Append(n):r.tracks.Where(t=>t!=n),r.group);
-                });check.MinWidth=50;
-                AutomationProperties.SetName(check,$"附加通道 {n:00}");row.Children.Add(check);
-            }
-            extras.Children.Add(row);
+        var extras=new List<FrameworkElement>();
+        foreach(var n in Enumerable.Range(1,8).Where(t=>t!=r.track)){
+            var check=Check(n.ToString("00"),r.tracks.Contains(n),v=>{
+                EditManual(r.track,v?r.tracks.Append(n):r.tracks.Where(t=>t!=n),r.group);
+            });
+            check.MinWidth=50;
+            AutomationProperties.SetName(check,$"附加通道 {n:00}");
+            extras.Add(check);
         }
         if(r.trackId.Length>0){
             content.Children.Add(Split(Text(r.song,16,true),Badge(all.IndexOf(r))));
@@ -338,9 +371,9 @@ sealed partial class SettingsWindow
             })));
         }else{
             content.Children.Add(InlineSection("手动绑定",Note("只按当前分组的编号控制。切换工程或重排通道后，请重新核对。")));
-            content.Children.Add(Row(manual,group));
+            content.Children.Add(FormColumns(160,manual,group));
             content.Children.Add(Note("附加通道（可选） · 勾选后可设置联动方式。"));
-            content.Children.Add(extras);
+            content.Children.Add(FormColumns(64,extras.ToArray()));
             var confirm=Btn(confirmedTargets.Contains(r)?"再次确认手动通道":"确认手动通道",()=>{
                 ConfirmTarget(r);Mark();Render();
                 result.Text=$"已确认 {HostName(r.host)} · {Channels(r)} · {(r.group=="exclusive"?"互斥切换":"同时控制")}。可启用规则。";
@@ -373,7 +406,7 @@ sealed partial class SettingsWindow
             content.Children.Add(ConnectionAction(r));
             content.Children.Add(ShortcutPanel(r));
         }
-        return PageBar(content);
+        return content;
     }
     // A fresh read opens the new snapshot. Ordinary re-renders retain its
     // disclosure state without holding on to obsolete song data.
@@ -422,7 +455,18 @@ sealed partial class SettingsWindow
             var output=string.IsNullOrWhiteSpace(tr.output)?"未识别输出":tr.output;
             AutomationProperties.SetName(bind,$"{action} {HostName(host)} {num} {tr.name}");
             AutomationProperties.SetHelpText(bind,$"{num} {tr.name}，输入 {source}，输出 {output}，{(target==null?"新规则":target.label)}");
-            var labels=Col(InlineSection($"{num}   {TruncateLabel(tr.name,22)}",Note($"{source} → {output}")));
+            var channelName=Text(TruncateLabel(tr.name,64),15,true);
+            channelName.TextTrimming=TextTrimming.CharacterEllipsis;
+            channelName.TextWrapping=TextWrapping.NoWrap;
+            ToolTipService.SetToolTip(channelName,tr.name);
+            var channel=new Grid{ColumnSpacing=4};
+            channel.ColumnDefinitions.Add(new(){Width=new GridLength(24)});
+            channel.ColumnDefinitions.Add(new());
+            channel.Children.Add(Text(num,14,true));
+            Grid.SetColumn(channelName,1);
+            channel.Children.Add(channelName);
+            var labels=Col(FormColumns(150,channel,Note($"{source} → {output}")));
+            labels.Spacing=3;
             if(chosen.Length>0)labels.Children.Add(Note($"已绑定 {string.Join("、",chosen.Select(r=>r.label))}"));
             rows.Children.Add(Split(labels,chosen.Length==1?Row(Badge(all.IndexOf(chosen[0])),bind):bind));
         }
@@ -531,7 +575,7 @@ sealed partial class SettingsWindow
     }
     // Reserve the title's width and wrap only the supporting text on narrow windows.
     static Grid InlineSection(string title,TextBlock detail,string? glyph=null){
-        var grid=new Grid{ColumnSpacing=14};
+        var grid=new Grid{ColumnSpacing=SectionGap};
         grid.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
         grid.ColumnDefinitions.Add(new());
         var label=Text(title,17,true);
@@ -729,11 +773,13 @@ sealed partial class SettingsWindow
         var dot=new Border{Width=20,Height=20,CornerRadius=new CornerRadius(10),BorderThickness=new Thickness(1),BorderBrush=new SolidColorBrush(Windows.UI.Color.FromArgb(145,149,149,149)),VerticalAlignment=VerticalAlignment.Bottom,Margin=new Thickness(0,0,0,6)};
         void Paint(string v){dot.Background=ColorValid(v)?new SolidColorBrush(Windows.UI.Color.FromArgb(255,Convert.ToByte(v[1..3],16),Convert.ToByte(v[3..5],16),Convert.ToByte(v[5..7],16))):null;}
         Paint(value);
-        var input=Input(title,value,105,v=>{apply(v);Paint(v);Mark();},7);input.Width=105;
+        var input=Input(title,value,105,v=>{apply(v);Paint(v);Mark();},7);
         input.PlaceholderText="#RRGGBB";
         ToolTipService.SetToolTip(input,"输入十六进制颜色，例如 #DC2626");
         AutomationProperties.SetHelpText(input,"颜色格式为 #RRGGBB，例如 #DC2626");
-        return Row(dot,input);
+        var colorField=Split(input,dot);
+        colorField.ColumnSpacing=8;
+        return colorField;
     }
     bool overlayDetailsOpen;
     void OverlayPage(){
@@ -759,7 +805,7 @@ sealed partial class SettingsWindow
             if(v){drag.IsChecked=false;r.draggable=false;}
             Mark();
         });
-        var interactions=Split(Note("开启拖动会关闭鼠标穿透。拖动后的位置随预览结束保存。"),Row(drag,pass));
+        var interactions=Split(Note("拖动与鼠标穿透互斥。预览结束自动保存位置，有其他修改时请一起保存。"),Row(drag,pass));
         var anchor=Note("");
         NumberBox[] boxes=[Num("水平偏移 · px",r.x,0,8192,v=>r.x=v),Num("垂直偏移 · px",r.y,0,8192,v=>r.y=v),
             Num("字号 · px",r.size,12,64,v=>r.size=v),Num("圆角 · px",r.radius,0,128,v=>r.radius=v)];
@@ -812,19 +858,19 @@ sealed partial class SettingsWindow
         AutomationProperties.SetName(refresh,"刷新显示器");
         ToolTipService.SetToolTip(refresh,"刷新显示器");
         var screen=Split(displays,refresh);
-        screen.ColumnSpacing=5;
+        screen.ColumnSpacing=6;
         boxes[2].ValueChanged+=(_,_)=>{if(r.style=="edge")anchor.Text=$"四周边框 · {r.size/4} px";};
         Describe();
         area.Children.Add(PageBar(Split(InlineSection("浮窗预览",hint),PreviewButton()),
-            Split(screen,Row(mode,style)),duration));
-        var metrics=new Grid{ColumnSpacing=12,RowSpacing=8};
+            FormColumns(184,screen,mode,style),duration));
+        var metrics=new Grid{ColumnSpacing=SectionGap,RowSpacing=ControlGap};
         for(int i=0;i<2;i++){metrics.ColumnDefinitions.Add(new());metrics.RowDefinitions.Add(new(){Height=GridLength.Auto});}
         for(int i=0;i<boxes.Length;i++){Grid.SetColumn(boxes[i],i%2);Grid.SetRow(boxes[i],i/2);metrics.Children.Add(boxes[i]);}
         area.Children.Add(PageBar(InlineSection("位置与大小",anchor,"\uE740"),Split(metrics,board),interactions));
         var details=Col(
-            Row(Tint("静音",r.color,v=>r.color=v),Tint("开启",r.liveColor,v=>r.liveColor=v),Tint("异常",r.warnColor,v=>r.warnColor=v)),
-            Row(Num("不透明度 · %",r.opacity,20,100,v=>r.opacity=v),
-                Check("始终置顶",r.topmost,v=>{r.topmost=v;Mark();}),Check("渐显动画",r.animate,v=>{r.animate=v;Mark();})),
+            FormColumns(146,Tint("静音",r.color,v=>r.color=v),Tint("开启",r.liveColor,v=>r.liveColor=v),Tint("异常",r.warnColor,v=>r.warnColor=v)),
+            Split(Num("不透明度 · %",r.opacity,20,100,v=>r.opacity=v),
+                Row(Check("始终置顶",r.topmost,v=>{r.topmost=v;Mark();}),Check("渐显动画",r.animate,v=>{r.animate=v;Mark();}))),
             Split(Note("隐藏效果取决于捕获方式，直播前请检查实际画面。"),
                 Check("尝试从录屏和直播中隐藏",r.excludeCapture,v=>{r.excludeCapture=v;Mark();})));
         area.Children.Add(PageBar(Foldout("颜色、透明度与录屏",details,overlayDetailsOpen,v=>overlayDetailsOpen=v)));

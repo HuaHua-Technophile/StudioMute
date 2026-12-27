@@ -103,8 +103,10 @@ sealed partial class SettingsWindow : Window
     static string HostName(string host)=>host.Equals(LocalKey,StringComparison.OrdinalIgnoreCase)?"本机":host;
     static string Canonical(string host)=>host.Trim()=="本机"||host.Trim().Equals(LocalKey,StringComparison.OrdinalIgnoreCase)?LocalKey:host.Trim();
     static string Channels(Rule r)=>"通道 "+string.Join("、",r.tracks.Prepend(r.track).Select(t=>t.ToString("00")));
-    readonly StackPanel shell=new(){Spacing=12,MaxWidth=1040,MinWidth=552,Padding=new Thickness(20,16,20,20)};
-    readonly StackPanel area=new(){Spacing=13};
+    // Shared dimensions are in effective pixels. Let WinUI measure the viewport at the current DPI.
+    const double PageWidth=1140,PageInset=16,SectionGap=12,ControlGap=8;
+    readonly StackPanel shell=new(){Spacing=SectionGap,MaxWidth=PageWidth,Padding=new Thickness(PageInset,14,PageInset,16)};
+    readonly StackPanel area=new(){Spacing=SectionGap};
     readonly TextBlock heading=Text("控制面板",24,true);
     readonly ProgressBar progress=new(){IsIndeterminate=true,Visibility=Visibility.Collapsed,Height=3,VerticalAlignment=VerticalAlignment.Top};
     readonly Button revert,save;
@@ -112,7 +114,8 @@ sealed partial class SettingsWindow : Window
     readonly TextBlock result=Text("",13);
     readonly TextBlock resident=Text("检测后台…",13,true);
     readonly TextBlock saveState=Note("配置已加载");
-    readonly ScrollViewer scroll=new(){HorizontalScrollBarVisibility=ScrollBarVisibility.Auto};
+    readonly ScrollViewer scroll=new(){HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,
+        HorizontalScrollMode=ScrollMode.Disabled,HorizontalContentAlignment=HorizontalAlignment.Stretch};
     readonly NavigationView nav=new(){IsBackButtonVisible=NavigationViewBackButtonVisible.Collapsed,IsSettingsVisible=false,PaneDisplayMode=NavigationViewPaneDisplayMode.Auto,ExpandedModeThresholdWidth=850,OpenPaneLength=202,AlwaysShowHeader=false};
     readonly List<Rule> all=[];
     readonly List<Action> refreshers=[];
@@ -208,28 +211,41 @@ sealed partial class SettingsWindow : Window
         startupMode.SelectionChanged+=(_,_)=>StartupHint();
         startupRole.SelectionChanged+=(_,_)=>StartupHint();
         StartupHint();
-        var titles=new Grid{ColumnSpacing=14};
+        var titles=new Grid{ColumnSpacing=SectionGap,RowSpacing=3,VerticalAlignment=VerticalAlignment.Center};
+        titles.RowDefinitions.Add(new(){Height=GridLength.Auto});
+        titles.RowDefinitions.Add(new(){Height=GridLength.Auto});
         titles.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
         titles.ColumnDefinitions.Add(new());
         Grid.SetColumn(summary,1);
         titles.Children.Add(heading);
         titles.Children.Add(summary);
         var badges=Col(resident,saveState);
-        badges.Spacing=5;
+        badges.Spacing=3;
+        badges.VerticalAlignment=VerticalAlignment.Center;
+        resident.TextAlignment=saveState.TextAlignment=TextAlignment.Right;
         badges.HorizontalAlignment=HorizontalAlignment.Right;
         var header=GlassCard(Split(titles,badges));
-        header.Padding=new Thickness(18,10,18,10);
+        bool? stacked=null;
+        header.SizeChanged+=(_,args)=>{
+            bool narrow=args.NewSize.Width<710;
+            if(stacked==narrow)return;
+            stacked=narrow;
+            Grid.SetColumn(summary,narrow?0:1);
+            Grid.SetRow(summary,narrow?1:0);
+            Grid.SetColumnSpan(summary,narrow?2:1);
+        };
         shell.Children.Add(header);
         shell.Children.Add(area);scroll.Content=shell;
-        scroll.SizeChanged+=(_,args)=>shell.Width=Math.Clamp(args.NewSize.Width-16,552,1040);
         result.IsTextSelectionEnabled=true;
         AutomationProperties.SetLiveSetting(result,Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
         save=Btn("保存更改",PrimaryAction,true);
         revert=Btn("撤销更改",RevertRules);
         ToolTipService.SetToolTip(revert,"重新读取已保存的规则，不影响外观和启动设置");
         ruleActions=Row(revert,save);
-        footer=Col(Split(new ScrollViewer{MaxHeight=74,Content=result},ruleActions));
-        footer.Padding=new Thickness(20,11,20,12);
+        var statusLine=Split(new ScrollViewer{MaxHeight=74,Content=result,VerticalAlignment=VerticalAlignment.Center},ruleActions);
+        statusLine.MaxWidth=PageWidth;
+        statusLine.Padding=new Thickness(PageInset,9,PageInset,9);
+        footer=Col(statusLine);
         var grid=new Grid();
         grid.RowDefinitions.Add(new(){Height=new GridLength(1,GridUnitType.Star)});
         grid.RowDefinitions.Add(new(){Height=GridLength.Auto});
@@ -479,7 +495,7 @@ sealed partial class SettingsWindow : Window
     static TextBlock Note(string t){var n=Text(t,13);n.Opacity=.75;return n;}
     static StackPanel Stack(bool horizontal,params UIElement[] items)
     {
-        var panel=new StackPanel{Spacing=12,Orientation=horizontal?Orientation.Horizontal:Orientation.Vertical};
+        var panel=new StackPanel{Spacing=horizontal?ControlGap:10,Orientation=horizontal?Orientation.Horizontal:Orientation.Vertical};
         foreach(var i in items)panel.Children.Add(i);
         return panel;
     }
@@ -487,7 +503,7 @@ sealed partial class SettingsWindow : Window
     static StackPanel Col(params UIElement[] items)=>Stack(false,items);
     static Grid Split(UIElement left,FrameworkElement right)
     {
-        var g=new Grid{ColumnSpacing=14};
+        var g=new Grid{ColumnSpacing=SectionGap};
         g.ColumnDefinitions.Add(new(){Width=new GridLength(1,GridUnitType.Star)});
         g.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
         Grid.SetColumn(right,1);g.Children.Add(left);g.Children.Add(right);
@@ -501,7 +517,7 @@ sealed partial class SettingsWindow : Window
     }
     static Border Card(string t,string glyph,params UIElement[] items)
     {
-        var box=Col();if(t.Length>0)box.Children.Add(Split(Text(t,17,true),new FontIcon{Glyph=glyph,FontSize=16,Opacity=.75}));
+        var box=Col();if(t.Length>0)box.Children.Add(Row(Icon(glyph),Text(t,17,true)));
         foreach(var item in items)box.Children.Add(item);
         return GlassCard(box);
     }

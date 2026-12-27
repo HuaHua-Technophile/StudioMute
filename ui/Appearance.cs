@@ -124,7 +124,7 @@ sealed partial class SettingsWindow
         finally{choosingFile=false;}
     }
     static Grid AppearanceOptions(string[] names,int index,Action<int> changed,UIElement[]? samples=null,int transient=-1){
-        var grid=new Grid{ColumnSpacing=8};
+        var grid=new Grid{ColumnSpacing=6};
         var buttons=new List<Button>();
         var labels=new List<TextBlock>();
         void Select(int i){
@@ -132,7 +132,7 @@ sealed partial class SettingsWindow
                 bool selected=j==i;
                 labels[j].Text=selected?"✓ "+names[j]:names[j];
                 buttons[j].BorderThickness=new Thickness(selected?2:1);
-                buttons[j].Padding=new Thickness(selected?4:5,selected?8:9,selected?4:5,selected?8:9);
+                buttons[j].Padding=new Thickness(selected?4:5,selected?5:6,selected?4:5,selected?5:6);
                 if(selected)buttons[j].BorderBrush=new SolidColorBrush(Windows.UI.Color.FromArgb(255,84,143,192));
                 else buttons[j].ClearValue(Control.BorderBrushProperty);
                 AutomationProperties.SetHelpText(buttons[j],j==i?"已选中":"切换到"+names[j]);
@@ -142,12 +142,18 @@ sealed partial class SettingsWindow
             int n=i;
             grid.ColumnDefinitions.Add(new(){Width=new GridLength(1,GridUnitType.Star)});
             var b=Btn(names[i],()=>{if(n!=transient)Select(n);changed(n);});
-            b.Padding=new Thickness(5,9,5,9);
             b.HorizontalAlignment=HorizontalAlignment.Stretch;
             b.HorizontalContentAlignment=HorizontalAlignment.Stretch;
             var text=Text(names[i],14,true);labels.Add(text);
             text.HorizontalAlignment=HorizontalAlignment.Center;
-            b.Content=samples==null?text:Col(samples[i],text);
+            if(samples==null)b.Content=text;
+            else{
+                var preview=new Grid{Height=30};
+                preview.Children.Add(samples[i]);
+                var tile=Col(preview,text);
+                tile.Spacing=5;
+                b.Content=tile;
+            }
             AutomationProperties.SetName(b,names[i]);
             Grid.SetColumn(b,i);grid.Children.Add(b);buttons.Add(b);
         }
@@ -158,7 +164,19 @@ sealed partial class SettingsWindow
         var brush=new LinearGradientBrush{StartPoint=new(0,0),EndPoint=new(1,.8)};
         brush.GradientStops.Add(new(){Color=Rgb(left),Offset=0});
         brush.GradientStops.Add(new(){Color=Rgb(right),Offset=1});
-        return new Border{Background=brush,Height=36,CornerRadius=new CornerRadius(5)};
+        return new Border{Background=brush,CornerRadius=new CornerRadius(5)};
+    }
+    // Keep option labels aligned even when switching between different theme profiles.
+    static Grid AppearanceLine(string title,string glyph,FrameworkElement content){
+        var grid=new Grid{ColumnSpacing=12};
+        grid.ColumnDefinitions.Add(new(){Width=new GridLength(116)});
+        grid.ColumnDefinitions.Add(new());
+        var label=Row(Icon(glyph),Text(title,17,true));
+        label.VerticalAlignment=VerticalAlignment.Center;
+        grid.Children.Add(label);
+        Grid.SetColumn(content,1);
+        grid.Children.Add(content);
+        return grid;
     }
     Action<bool,bool>? refreshBackground;
     partial void OnBackgroundAvailabilityChanged(bool highContrast,bool available){
@@ -167,9 +185,8 @@ sealed partial class SettingsWindow
     Grid TintControls(){
         var swatch=new Border{Width=22,Height=22,CornerRadius=new CornerRadius(5),BorderThickness=new Thickness(1),
             BorderBrush=new SolidColorBrush(Windows.UI.Color.FromArgb(125,140,150,163))};
-        var title=Text("背景颜色");
         var automatic=Btn("自动",()=>{personal.tintColor="";UpdateAppearance();});
-        var custom=new Button{Content="自定义颜色…"};
+        var custom=new Button{Content="自定义颜色…",CornerRadius=new CornerRadius(6)};
         var value=Note("");
         void Refresh(){
             var s=personal.tintColor;
@@ -195,15 +212,19 @@ sealed partial class SettingsWindow
             popup.ShowAt(custom);
         };
         Refresh();
-        return Split(title,Row(swatch,value,automatic,custom));
+        var details=Row(swatch,value);
+        details.VerticalAlignment=VerticalAlignment.Center;
+        return AppearanceLine("背景颜色","\uE7B3",Split(details,Row(automatic,custom)));
     }
     void AppearancePage(){
         area.Children.Add(GlassStatus);
-        area.Children.Add(Card("界面主题","\uE790",
-            AppearanceOptions(["跟随系统","浅色","深色"],Array.IndexOf(ThemeKeys,personal.theme),SwitchTheme)));
+        area.Children.Add(PageBar(AppearanceLine("界面主题","\uE790",
+            AppearanceOptions(["跟随系统","浅色","深色"],Array.IndexOf(ThemeKeys,personal.theme),SwitchTheme))));
         var clear=MakeSlider("背景透明度",100-personal.clearOpacity,100,"%",v=>personal.clearOpacity=100-v);
-        var settings=Card("背景设置","\uE7B3",TintControls(),clear);
+        var settings=PageBar(TintControls(),clear);
         var imageName=Note("");
+        imageName.TextWrapping=TextWrapping.NoWrap;
+        imageName.TextTrimming=TextTrimming.CharacterEllipsis;
         var useImage=Btn("使用上次图片",()=>{
             if(!LocalImage(personal.imagePath)){ChooseImage();return;}
             pictureRevision++;
@@ -225,7 +246,8 @@ sealed partial class SettingsWindow
             personal.blurLevel=i;
             UpdateAppearance();
         });
-        var blur=PageBar(InlineSection("背景模糊",Note("同时模糊桌面和图片，透明度不变。"),"\uE81E"),levels);
+        var blur=PageBar(AppearanceLine("背景模糊","\uE81E",levels));
+        ToolTipService.SetToolTip(blur,"同时模糊桌面和图片，透明度不变。");
         area.Children.Add(settings);
         area.Children.Add(picture);
         area.Children.Add(blur);
@@ -238,6 +260,7 @@ sealed partial class SettingsWindow
             opacity.Visibility=Show(personal.background!="solid");
             useImage.Visibility=Show(personal.background!="image"&&personal.imagePath.Length>0);
             imageName.Text=personal.background=="image"?"已选图片 · "+Path.GetFileName(personal.imagePath):"本地 JPG、PNG 或 BMP，最大 32 MB";
+            ToolTipService.SetToolTip(imageName,imageName.Text);
         }
         refreshBackground=Sync;
         settings.Unloaded+=(_,_)=>{if(refreshBackground==Sync)refreshBackground=null;};
@@ -252,8 +275,8 @@ sealed partial class SettingsWindow
             int v=(int)Math.Round(e.NewValue);
             label.Text=v+suffix;set(v);UpdateAppearance(true);
         };
-        var title=Text(name);title.MinWidth=90;
-        var g=new Grid{ColumnSpacing=14};
+        var title=Text(name);title.MinWidth=116;
+        var g=new Grid{ColumnSpacing=12};
         g.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
         g.ColumnDefinitions.Add(new(){Width=new GridLength(1,GridUnitType.Star)});
         g.ColumnDefinitions.Add(new(){Width=GridLength.Auto});

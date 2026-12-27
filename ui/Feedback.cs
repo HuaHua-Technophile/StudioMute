@@ -116,6 +116,35 @@ sealed partial class SettingsWindow
         finally { savingFeedback = false; }
     }
 
+    // Resize only the grid slots. Rebuilding either text box loses its caret and selection.
+    static Grid FeedbackFields(TextBox description, TextBox preview)
+    {
+        var fields = new Grid { ColumnSpacing = 12, RowSpacing = 0 };
+        fields.ColumnDefinitions.Add(new());
+        fields.ColumnDefinitions.Add(new());
+        fields.RowDefinitions.Add(new(){Height=GridLength.Auto});
+        fields.RowDefinitions.Add(new(){Height=GridLength.Auto});
+        fields.Children.Add(description);
+        fields.Children.Add(preview);
+        bool? wide = null;
+        void Arrange(double width)
+        {
+            bool sideBySide = width >= 650;
+            if (sideBySide == wide) return;
+            wide = sideBySide;
+            fields.RowSpacing = sideBySide ? 0 : 8;
+            Grid.SetColumnSpan(description, sideBySide ? 1 : 2);
+            Grid.SetColumnSpan(preview, sideBySide ? 1 : 2);
+            Grid.SetColumn(preview, sideBySide ? 1 : 0);
+            Grid.SetRow(preview, sideBySide ? 0 : 1);
+            description.MinHeight = sideBySide ? 148 : 84;
+            preview.MinHeight = sideBySide ? 148 : 112;
+        }
+        Arrange(0);
+        fields.SizeChanged += (_,args) => Arrange(args.NewSize.Width);
+        return fields;
+    }
+
     void BuildFeedback()
     {
         result.Text = feedbackNotice.Length == 0
@@ -125,13 +154,13 @@ sealed partial class SettingsWindow
         var preview = new TextBox
         {
             Header = "反馈预览", IsReadOnly = true, AcceptsReturn = true,
-            TextWrapping = TextWrapping.Wrap, MinHeight = 104, MaxHeight = 180
+            TextWrapping = TextWrapping.Wrap, MaxHeight = 190
         };
         var description = new TextBox
         {
             Header = "问题或建议", PlaceholderText = "请写下操作步骤、预期效果和实际情况。",
             Text = feedbackDraft, MaxLength = FeedbackTransport.Limit * 2, AcceptsReturn = true,
-            TextWrapping = TextWrapping.Wrap, MinHeight = 68, MaxHeight = 135
+            TextWrapping = TextWrapping.Wrap, MaxHeight = 190
         };
         var counter = Note("");
         var send = Btn("发送给作者", () => _ = SendFeedbackAsync(preview.Text, CurrentDraft), true);
@@ -168,10 +197,16 @@ sealed partial class SettingsWindow
         });
         Update();
         send.Click += (_, _) => Update();
+        var refresh = Btn("刷新日志", Render);
+        refresh.Content = Icon("\uE72C", 15);
+        refresh.Width = refresh.Height = 32;
+        refresh.Padding = new Thickness(0);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(refresh,"刷新日志");
+        ToolTipService.SetToolTip(refresh,"刷新日志和摘要");
+        var privacy = Note("摘要只含事件计数与最近的事件顺序，省略设备名、工程、音轨名和日志原文。");
         area.Children.Add(PageBar(InlineSection("向作者反馈",Note("预览内容将发送至 pc.hua31.com，请勿填写账号、密码或私人路径。"),"\uE939"),
-            description, Split(attach, Btn("刷新日志", Render)),
-            Note("摘要只含事件计数与最近的事件顺序，省略设备名、工程、音轨名和日志原文。"),
-            preview, counter, Row(send, copy, export)));
+            FeedbackFields(description, preview), Split(privacy, Row(attach, refresh)),
+            Split(counter, Row(copy, export, send))));
         AddReportingSettings();
 
         void AddLog(string title, string name, FeedbackReport.LogTail snapshot)
@@ -181,6 +216,7 @@ sealed partial class SettingsWindow
             view.IsTextSelectionEnabled = true;
             var location = Note(Path.Combine(Path.GetTempPath(), name));
             location.IsTextSelectionEnabled = true;
+            location.TextWrapping = TextWrapping.Wrap;
             area.Children.Add(new Expander
             {
                 Header = title + "   ·   " + (snapshot.Lines.Length == 0 ? snapshot.Notice : $"最近 {snapshot.Lines.Length} 行"),
@@ -189,7 +225,7 @@ sealed partial class SettingsWindow
                 Content = Col(location, new ScrollViewer { MaxHeight = 230, Content = view })
             });
         }
-        area.Children.Add(Note("原始日志仅供本机排查，按时间倒序显示。"));
+        area.Children.Add(InlineSection("运行日志",Note("原始日志仅供本机排查，按时间倒序显示。"),"\uE9F9"));
         AddLog("后台日志", "StudioMute-core.log", core);
         AddLog("界面日志", "StudioMute-ui.log", ui);
     }

@@ -56,26 +56,23 @@ sealed partial class SettingsWindow
             ToolTipService.SetToolTip(b,label);
             return b;
         }
+        // Reserve AutoSuggestBox's native query slot, to the right of its clear
+        // button. One native input paints the full fill, outline and focus line.
+        // An arrow opens suggestions; it must never submit a query over SSH.
+        box.QueryIcon=new FontIcon {Glyph="\uE70D",Opacity=0};
+        box.MinHeight=36;
         var drop=ActionButton("展开电脑列表","\uE70D");
-        // Keep the native clear button and text hit area separate from the chevron.
-        var clearBrush=new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-        foreach(var key in new[]{"TextControlBackground","TextControlBackgroundPointerOver",
-            "TextControlBackgroundFocused","TextControlBorderBrush","TextControlBorderBrushPointerOver",
-            "TextControlBorderBrushFocused"})box.Resources[key]=clearBrush;
-        drop.Width=32;
-        drop.Height=32;
-        drop.Background=clearBrush;
+        drop.Style=(Style)Application.Current.Resources["SubtleButtonStyle"];
+        drop.Width=36;
+        drop.Height=double.NaN;
+        drop.MinHeight=0;
+        drop.VerticalAlignment=VerticalAlignment.Stretch;
+        drop.HorizontalAlignment=HorizontalAlignment.Right;
         drop.BorderThickness=new Thickness(0);
         drop.Content=Icon("\uE70D",12);
-        var input=Split(box,drop);
-        input.ColumnSpacing=0;
-        var frame=new Border{CornerRadius=new CornerRadius(5),Child=input,
-            BorderThickness=new Thickness(1),BorderBrush=new SolidColorBrush(Ink(0x888888,76))};
-        void PaintFrame(){
-            frame.Background=new SolidColorBrush(Ink(box.ActualTheme==ElementTheme.Dark?0xFFFFFFu:0u,16));
-        }
-        box.ActualThemeChanged+=(_,_)=>PaintFrame();
-        box.Loaded+=(_,_)=>PaintFrame();
+        var frame=new Grid();
+        frame.Children.Add(box);
+        frame.Children.Add(drop);
         Action<string>? pendingAction=null;
         const string prompt="选择电脑，或输入 SSH 别名、主机名、IP";
         void CancelAction(){

@@ -71,7 +71,7 @@ sealed partial class SettingsWindow
     static Color Ink(uint rgb, int alpha=255) => Color.FromArgb((byte)alpha,(byte)(rgb>>16),(byte)(rgb>>8),(byte)rgb);
 
     static Border GlassCard(UIElement box) {
-        var card=new Border {CornerRadius=new CornerRadius(19),Padding=new Thickness(20,17,20,18),
+        var card=new Border {CornerRadius=new CornerRadius(14),Padding=new Thickness(PageInset,12,PageInset,12),
             BorderThickness=new Thickness(1), Child=box};
         card.Loaded+=(_,_)=>{
             if(card.XamlRoot?.Content is Grid root && root.Resources.ContainsKey("GlassFace")){
