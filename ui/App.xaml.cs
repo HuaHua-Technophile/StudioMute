@@ -68,6 +68,7 @@ sealed class UiSettings
     public string background {get;set;}="aurora";
     public string imagePath {get;set;}="";
     public int opacity {get;set;}=65;
+    public int blurLevel {get;set;}
     public int blur {get;set;}=28;
     // Accept the obsolete 0.7.0 flag during strict deserialization only.
     [System.Text.Json.Serialization.JsonPropertyName("preciseFrost")]
