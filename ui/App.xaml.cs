@@ -182,10 +182,9 @@ sealed partial class SettingsWindow : Window
     }
     string device=LocalKey;
     StackPanel footer=null!;
-    const int Desk=0,Hotkeys=1,Overlay=2,Appearance=3,Logs=4,About=5;
+    const int Desk=0,Overlay=1,Appearance=2,Logs=3,About=4;
     static readonly (string title,string glyph,string subtitle)[] Pages=[
         ("控制面板","\uE80F","静音状态以机架反馈为准。"),
-        ("全局快捷键","\uE765","点击输入框录入按键。"),
         ("状态浮窗","\uE8B9","设置样式、位置和显示时机。"),
         ("外观设置","\uE771","主题同步到托盘，背景仅用于设置窗口。"),
         ("反馈与日志","\uE939","发送前可预览报告内容。"),
@@ -239,11 +238,11 @@ sealed partial class SettingsWindow : Window
         nav.Content=grid;Content=BuildGlass(nav);
         nav.SelectionChanged+=(_,args)=>{
             if(args.SelectedItem is NavigationViewItem {Tag:int index}){
-                if(index is Desk or Hotkeys or Overlay)
+                if(index is Desk or Overlay)
                     result.Text=loadError??(dirty?"修改尚未生效。按 Ctrl+S 保存全部规则。":
                         needsReload?"规则已更改，请重新读取。":
                         index==Desk?"关闭设置后，后台仍会运行。":
-                        configVersion==null?"设置可先预填，确认绑定并启用规则后才会控制声音。":
+                        configVersion==null?"浮窗可先预览，绑定并启用规则后生效。":
                         "切换规则不会改变机架的静音状态。");
                 if(page==Overlay && index!=Overlay)EndPreview();
                 page=index;Render();scroll.ChangeView(null,0,null,true);
@@ -251,7 +250,7 @@ sealed partial class SettingsWindow : Window
         };
         nav.KeyDown+=(_,e)=>{
             if(e.Handled||busy||closing||confirming||e.Key!=VirtualKey.S||!dirty||
-               page is not (Desk or Hotkeys or Overlay))return;
+               page is not (Desk or Overlay))return;
             static bool Down(VirtualKey key)=>(InputKeyboardSource.GetKeyStateForCurrentThread(key)&CoreVirtualKeyStates.Down)!=0;
             if(Down(VirtualKey.Control)&&!Down(VirtualKey.Menu)&&!Down(VirtualKey.Shift)){
                 e.Handled=true;
@@ -293,7 +292,7 @@ sealed partial class SettingsWindow : Window
             if(needsReload!=exists){
                 needsReload=exists;
                 UpdateRuleActions();
-                if(page is Desk or Hotkeys or Overlay)
+                if(page is Desk or Overlay)
                     result.Text=needsReload?"其他窗口已保存规则，可直接重新读取。":"尚未保存规则。";
             }
         };
@@ -423,7 +422,7 @@ sealed partial class SettingsWindow : Window
         recheckEdits.Stop();
         saveState.Text=configVersion==null?"尚无规则":"已保存";
         resident.Text=configVersion==null?"尚未配置":"正在读取状态";
-        if(page is Desk or Hotkeys or Overlay)result.Text="已恢复原值，无需保存。";
+        if(page is Desk or Overlay)result.Text="已恢复原值，无需保存。";
         UpdateRuleActions();
         RefreshBadges();
         return true;
@@ -437,11 +436,14 @@ sealed partial class SettingsWindow : Window
         save.IsEnabled=loadError==null||!dirty;
         ToolTipService.SetToolTip(save,hint);
         revert.Visibility=dirty?Visibility.Visible:Visibility.Collapsed;
-        ruleActions.Visibility=(page is Desk or Hotkeys or Overlay) && NextStep()!=PrimaryStep.None
+        ruleActions.Visibility=(page is Desk or Overlay) && NextStep()!=PrimaryStep.None
             ?Visibility.Visible:Visibility.Collapsed;
     }
     void Go(int index){if(index==page)Render();else nav.SelectedItem=nav.MenuItems[index];}
+    long shortcutView;
     void Render(){
+        shortcutView++;
+        if(page!=Desk)shortcutRule=null;
         if(closing)return;
         if(previewRule!=null&&(page!=Overlay||previewRule!=ActiveRule))EndPreview();
         area.Children.Clear();refreshers.Clear();
@@ -450,7 +452,7 @@ sealed partial class SettingsWindow : Window
         if(page==Appearance && !appearancePending)result.Text=preferenceError??AppearanceHint;
         else if(page!=Appearance && result.Text==AppearanceHint)result.Text=loadError??"选择规则后可编辑音轨、快捷键与浮窗。";
         heading.Text=Pages[page].title;summary.Text=page==Desk&&IsStarter&&!targetChosen?"选择电脑即可读取已保存的工程。":Pages[page].subtitle;
-        if(loadError!=null&&page is Desk or Hotkeys or Overlay){
+        if(loadError!=null&&page is Desk or Overlay){
             // Never expose the fallback Rule as an editable target. Keep
             // diagnostics and the option to turn off login startup accessible.
             area.Children.Add(Card("未加载规则","\uE7BA",
@@ -459,10 +461,9 @@ sealed partial class SettingsWindow : Window
             if(page==Desk)AddStartupCard();
             return;
         }
-        if(page is Hotkeys or Overlay)area.Children.Add(RuleSelector());
+        if(page==Overlay)area.Children.Add(RuleSelector());
         switch(page){
             case Desk:Dashboard();break;
-            case Hotkeys:ShortcutPage();break;
             case Overlay:OverlayPage();break;
             case Appearance:AppearancePage();break;
             case Logs:LogPage();break;
@@ -817,7 +818,7 @@ sealed partial class SettingsWindow : Window
             if(closing||answer==ContentDialogResult.None)return;
             if(answer==ContentDialogResult.Primary){
                 if(draft){if(page!=Logs)Go(Logs);return;}
-                if(page is not (Desk or Hotkeys or Overlay))Go(Desk);
+                if(page is not (Desk or Overlay))Go(Desk);
                 await Run("save");
                 if(dirty||closing||HasFeedbackDraft)return;
             }
@@ -927,7 +928,7 @@ sealed partial class SettingsWindow : Window
             }
             needsReload=checkingConfig;
             if(needsReload){
-                if(page is Desk or Hotkeys or Overlay)
+                if(page is Desk or Overlay)
                     result.Text="规则已更改或暂时无法读取。请点击「重新读取规则」。";
             }else if(explicitRequest&&page==Desk)result.Text="后台状态读取失败。"+ex.Message;
         }}
@@ -945,7 +946,12 @@ sealed partial class SettingsWindow : Window
             while(collecting&&!closing)await Task.Delay(25);
             if(closing)return;
             var r=source??ActiveRule;
-            if(cmd=="save"){EndPreview();SyncPositions();}
+            if(cmd=="save"){
+                EndPreview();
+                SyncPositions();
+                await VerifyEditedShortcuts();
+                if(closing)return;
+            }
             if(cmd is "mute" or "live" or "toggle"){
                 if(loadError!=null||dirty||configVersion==null||!File.Exists(Config))throw new Exception("请先保存并启用，再控制通道。");
                 if(!r.enabled)throw new Exception("此规则已停用。");
@@ -985,6 +991,8 @@ sealed partial class SettingsWindow : Window
                 var snap=reply.Deserialize<Snapshot>(json)??throw new Exception("无法读取工程快照。");
                 CheckSnapshot(snap);
                 projects[r.host]=snap;
+                if(targetChosen&&device==r.host&&ActiveRule.host==r.host&&TargetBound(ActiveRule))
+                    shortcutRule=ActiveRule;
                 result.Text=$"已读取 {snap.tracks.Length} 条工程记录，显示的是最后保存时的快照。";
                 Render();
                 return;

@@ -282,8 +282,36 @@ mod tests {
         }
     }
     #[test]
+    fn missing_or_empty_shortcuts_do_not_register_or_poll() {
+        let saved: Config = serde_json::from_str(
+            r#"{"host":"local","track":1,"rules":[{"host":"local","track":2,"toggleKey":""}]}"#,
+        )
+        .unwrap();
+        let mut rules = saved.bindings();
+        rules.push(Config::default());
+        let keys = Keys::bind(&rules).unwrap();
+        assert!(keys.0.is_empty());
+        assert!(!keys.needs_sampling());
+        assert!(keys.hotkey(FIRST as usize).is_none());
+    }
+    #[test]
+    fn explicit_shortcuts_survive_round_trip() {
+        let saved: Config = serde_json::from_str(
+            r#"{"host":"local","track":2,"toggleKey":"Ctrl+Alt+F8","muteKey":"F9","liveKey":"F10","holdMuteKey":"Mouse4","holdLiveKey":"Mouse5"}"#,
+        )
+        .unwrap();
+        let restored = serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
+        let keys = Keys::parse(&[restored]).unwrap();
+        assert_eq!(keys.0.len(), 5);
+        assert_eq!(keys.0[0].key, 119);
+        assert_eq!(keys.0[0].mods, MOD_CONTROL | MOD_ALT);
+    }
+    #[test]
     fn a_slow_poll_releases_pending_input_only_on_success() {
-        let config = Config::default();
+        let config = Config {
+            toggle_key: "Ctrl+Alt+F8".into(),
+            ..Config::default()
+        };
         let key = Keys::parse(std::slice::from_ref(&config)).unwrap().0[0].clone();
         let (tx, _) = mpsc::channel();
         let mut worker = Worker::new(0, config, tx, Arc::new(AtomicBool::new(false)));
@@ -309,7 +337,6 @@ mod tests {
     fn force_mute_interrupts_hold_without_duplicate_dispatch() {
         let config = Config {
             mute_key: "F9".into(),
-            toggle_key: String::new(),
             ..Config::default()
         };
         let key = Keys::parse(std::slice::from_ref(&config)).unwrap().0[0].clone();
@@ -338,10 +365,12 @@ mod tests {
     #[test]
     fn scoped_dupes() {
         let a = Config {
+            toggle_key: "F9".into(),
             apps: "game.exe, Editor".into(),
             ..Default::default()
         };
         let mut b = Config {
+            toggle_key: "F9".into(),
             apps: "other.exe".into(),
             ..Default::default()
         };

@@ -26,7 +26,7 @@ sealed class Rule
     public string song {get;set;}="";
     public string trackId {get;set;}="";
     public string group {get;set;}="all";
-    public string toggleKey {get;set;}="Ctrl+Alt+F8";
+    public string toggleKey {get;set;}="";
     public string muteKey {get;set;}="";
     public string liveKey {get;set;}="";
     public string holdMuteKey {get;set;}="";

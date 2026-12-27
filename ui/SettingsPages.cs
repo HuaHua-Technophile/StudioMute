@@ -58,8 +58,6 @@ sealed partial class SettingsWindow
         string link=r.tracks.Length==0?"":exclusive?"   ·   互斥":"   ·   联动";
         var label=Text(r.label,20,true);
         var target=Note($"{Channels(r)}{link}   ·   {binding}");
-        var keys=ShortcutSummary(r);
-        var editKeys=Btn(keys.Length==0?"设置快捷键":"快捷键",()=>EditRule(r,Hotkeys));
         var inspect=Btn("检查状态",()=>_=CheckRuleAsync(r));
         var toggle=Btn(exclusive?"轮换音轨":"切换静音",()=>_=Run("toggle",r),true);
         var mute=Btn(r.tracks.Length==0?"静音":"全部静音",()=>_=Run("mute",r));
@@ -68,7 +66,7 @@ sealed partial class SettingsWindow
         if(focusCard==r){focusCard=null;FocusOnRender(edit);}
         var popup=Btn("浮窗",()=>EditRule(r,Overlay));
         var hint=Note("");
-        foreach(var b in new[]{inspect,toggle,mute,live,edit,editKeys,popup})
+        foreach(var b in new[]{inspect,toggle,mute,live,edit,popup})
             AutomationProperties.SetHelpText(b,$"{r.label}，{HostName(r.host)}，{Channels(r)}");
         refreshers.Add(()=>{
             var connected=states.Length==all.Count&&!dirty&&loadError==null;
@@ -82,7 +80,7 @@ sealed partial class SettingsWindow
             mute.IsEnabled=live.IsEnabled=enabled&&known;
             hint.Text=loadError!=null?"请先修复配置。":
                 dirty?"保存后可控制新目标，原快捷键可能仍在生效。":
-                !r.enabled?"规则已停用。打开「编辑绑定」后可启用。":
+                !r.enabled?"":
                 !connected?"等待后台反馈。若长时间未更新，请检查设备和机架。":
                 status=="DISABLED"?"后台已停用此规则，请核对配置。":
                 known?"":
@@ -90,9 +88,14 @@ sealed partial class SettingsWindow
                 "静音状态未确认。请先核对机架，切换静音可能会开启声音。";
             hint.Visibility=hint.Text.Length==0?Visibility.Collapsed:Visibility.Visible;
         });
-        return Card("","",Split(Col(label,target),Badge(idx)),
-            Split(Row(toggle,mute,live),inspect),hint,GuidancePanel(r),
-            Split(Note(keys.Length==0?"尚未设置快捷键":keys),Row(editKeys,popup,edit)));
+        var actions=Row(popup,edit);
+        actions.Spacing=6;
+        var controls=Split(Row(toggle,mute,live),inspect);
+        controls.Visibility=r.enabled?Visibility.Visible:Visibility.Collapsed;
+        var row=Col(Split(label,Row(Badge(idx),actions)),Split(target,ConnectionAction(r)),
+            controls,hint,GuidancePanel(r),ShortcutPanel(r));
+        row.Spacing=7;
+        return all.Count==1?new Border{Child=row}:GlassCard(row);
     }
 
     readonly Dictionary<string,bool> deviceExpanded=new(StringComparer.OrdinalIgnoreCase);
@@ -122,6 +125,7 @@ sealed partial class SettingsWindow
     }
     void ConfirmTarget(Rule r){
         confirmedTargets.Add(r);
+        shortcutRule=r;
     }
     void ChangeTarget(Rule r,string host){
         r.host=host;
@@ -186,6 +190,7 @@ sealed partial class SettingsWindow
             editingRule=null;
             focusBinding=null;
         }
+        shortcutRule=null;
         device=host;
         targetChosen=true;
         deviceExpanded[host]=true;
@@ -195,12 +200,15 @@ sealed partial class SettingsWindow
         if(read)_=Run("tracks",new Rule{host=host});
     }
     Border TargetPicker(bool first){
-        var panel=Col(Text("Studio One 所在电脑",17,true),DevicePicker(first));
-        if(!first){
+        var title=Text("Studio One 所在电脑",17,true);
+        var panel=Col();
+        if(first)panel.Children.Add(title);
+        else{
             var refresh=Btn("刷新状态",()=>_=RefreshStates());
             refreshers.Add(()=>refresh.IsEnabled=!dirty&&loadError==null&&configVersion!=null);
-            panel.Children.Add(Split(Note($"{all.Count(r=>r.enabled)} 条规则已启用"),refresh));
+            panel.Children.Add(Split(title,refresh));
         }
+        panel.Children.Add(DevicePicker(first));
         if(targetChosen){
             var host=device;
             bool local=host==LocalKey;
@@ -337,7 +345,6 @@ sealed partial class SettingsWindow
                 result.Text=$"已确认 {HostName(r.host)} · {Channels(r)} · {(r.group=="exclusive"?"互斥切换":"同时控制")}。可启用规则。";
             });confirm.IsEnabled=loadError==null;content.Children.Add(confirm);
         }
-        var next=Btn("设置快捷键",()=>EditRule(r,Hotkeys));
         // Single fresh draft only. Choosing a strip must never register a
         // shortcut by itself or silently commit other edits.
         var activate=Btn("启用并保存",()=>{
@@ -348,7 +355,7 @@ sealed partial class SettingsWindow
             Mark();
             _=Run("save");
         },true);
-        ToolTipService.SetToolTip(activate,"保存首条规则和发现开关，立即应用快捷键。不会发送静音指令。");
+        ToolTipService.SetToolTip(activate,"保存并启用首条规则。未设置快捷键时可使用面板控制。");
         var hint=Note("");
         void UpdateNextStep(){
             bool quick=(configVersion==null||firstDraft==r)&&all.Count==1&&confirmedTargets.Contains(r)&&!r.enabled;
@@ -357,10 +364,14 @@ sealed partial class SettingsWindow
             hint.Text=!confirmedTargets.Contains(r)&&r.trackId.Length==0?"确认主通道，或刷新工程后选择音轨。":
                 quick?(keys.Length==0?"保存后可使用面板控制。":keys):
                 !r.enabled?"核对目标后勾选「启用规则」，再保存。":
-                keys.Length==0?"可设置快捷键，或保存后使用控制面板。":keys;
+                keys.Length==0?"保存后可使用控制面板。":keys;
         }
         refreshers.Add(UpdateNextStep);
-        content.Children.Add(Split(hint,Row(next,Btn("浮窗",()=>EditRule(r,Overlay)),activate)));
+        content.Children.Add(Split(hint,Row(Btn("浮窗",()=>EditRule(r,Overlay)),activate)));
+        if(TargetBound(r)){
+            content.Children.Add(ConnectionAction(r));
+            content.Children.Add(ShortcutPanel(r));
+        }
         return PageBar(content);
     }
     // A fresh read opens the new snapshot. Ordinary re-renders retain its
@@ -441,7 +452,9 @@ sealed partial class SettingsWindow
         if(index<0)return false;
         selected=number-1;
         focusedConflict=(rule,index,key,external);
-        Go(Hotkeys);
+        shortcutRule=rule;
+        deviceExpanded[rule.host]=true;
+        Go(Desk);
         return true;
     }
     string? SuggestKey(){
@@ -512,13 +525,12 @@ sealed partial class SettingsWindow
         grid.Children.Add(detail);
         return grid;
     }
-    void ShortcutPage(){
-        var r=ActiveRule;
+    StackPanel ShortcutEditor(Rule r){
         var list=Col();
-        const string idle="Backspace 清空，Esc 结束，Tab 切换。";
+        const string idle="点击录入 · Backspace 清空 · Esc 结束";
         var guide=Note(idle);
         AutomationProperties.SetLiveSetting(guide,Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
-        if(!r.enabled)list.Children.Add(Note(IsStarter?"可先录入按键，绑定音轨并启用后生效。":"规则已停用，可在「编辑绑定」中启用。"));
+
         string[] values=r.Keys().ToArray();
         var warning=Text("",13,true);
         AutomationProperties.SetLiveSetting(warning,Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
@@ -564,7 +576,7 @@ sealed partial class SettingsWindow
             warning.Text=errors.FirstOrDefault(s=>s!=null)??"";
             warning.Visibility=warning.Text.Length>0?Visibility.Visible:Visibility.Collapsed;
             suggestedIndex=Array.FindIndex(errors,error=>error!=null);
-            if(suggestedIndex<0&&values[0].Length==0)suggestedIndex=0;
+
             suggested=suggestedIndex>=0?SuggestKey():null;
             suggestionRow.Visibility=suggested==null?Visibility.Collapsed:Visibility.Visible;
             if(suggested!=null){
@@ -574,22 +586,27 @@ sealed partial class SettingsWindow
         }
         list.Children.Add(warning);
         list.Children.Add(suggestionRow);
+        var layout=new Grid{ColumnSpacing=20,RowSpacing=7};
+        layout.ColumnDefinitions.Add(new());
+        layout.ColumnDefinitions.Add(new());
+        for(int i=0;i<6;i++)layout.RowDefinitions.Add(new(){Height=GridLength.Auto});
+        var rows=new List<Grid>();
         Action<string>[] assign=[v=>r.toggleKey=v,v=>r.muteKey=v,v=>r.liveKey=v,v=>r.holdMuteKey=v,v=>r.holdLiveKey=v];
         for(int i=0;i<values.Length;i++){
             var n=i;
-            var field=new TextBox{PlaceholderText="未设置",Text=values[i],MinWidth=150,IsReadOnly=true};
+            var field=new TextBox{PlaceholderText="未设置",Text=values[i],MinWidth=100,IsReadOnly=true};
             fields.Add(field);
             string titleText=ActionTitle(r,n);
             AutomationProperties.SetName(field,titleText);
             var clear=new Button{Content=Icon("\uE894"),VerticalAlignment=VerticalAlignment.Bottom,CornerRadius=new CornerRadius(6)};
             ToolTipService.SetToolTip(clear,"清空"+titleText+"快捷键");
             clear.Click+=(_,_)=>Set("");
-            clear.IsEnabled=values[i].Length>0;
+            clear.Visibility=values[i].Length>0?Visibility.Visible:Visibility.Collapsed;
             AutomationProperties.SetName(clear,"清空"+titleText+"快捷键");
             AutomationProperties.SetHelpText(clear,"清空"+titleText+"快捷键");
             void Set(string v){
                 if(field.Text!=v){
-                    field.Text=values[n]=v;assign[n](v);clear.IsEnabled=v.Length>0;Mark();
+                    field.Text=values[n]=v;assign[n](v);clear.Visibility=v.Length>0?Visibility.Visible:Visibility.Collapsed;Mark();
                     CheckBindings();
                 }
                 if(field.FocusState!=FocusState.Unfocused)
@@ -598,7 +615,7 @@ sealed partial class SettingsWindow
             setters.Add(Set);
             if(conflict is {} target&&target.rule==r&&target.index==n){
                 field.Loaded+=(_,_)=>field.DispatcherQueue.TryEnqueue(()=>{
-                    if(!closing&&field.IsLoaded&&page==Hotkeys&&r==ActiveRule){
+                    if(!closing&&field.IsLoaded&&page==Desk&&r==shortcutRule){
                         field.StartBringIntoView();
                         field.Focus(FocusState.Programmatic);
                     }
@@ -639,25 +656,49 @@ sealed partial class SettingsWindow
                 var item=new MenuFlyoutItem{Text=title};
                 item.Click+=(_,_)=>Set(key);options.Items.Add(item);
             }
-            var more=new DropDownButton{Content="更多",Flyout=options};
+            var more=new Button{Content=Icon("\uE712",14),Flyout=options,Width=32,Height=32,Padding=new Thickness(0)};
+            ToolTipService.SetToolTip(more,"鼠标侧键或 Tab");
+            clear.Width=clear.Height=32;clear.Padding=new Thickness(0);
             AutomationProperties.SetName(more,titleText+"的更多按键");
             AutomationProperties.SetHelpText(more,titleText+"的鼠标侧键与 Tab 选项");
             var row=new Grid{ColumnSpacing=10};
             row.ColumnDefinitions.Add(new(){Width=new GridLength(74)});
             row.ColumnDefinitions.Add(new());
             row.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
-            var actions=Row(more,clear);
+            var actions=Row(more,clear);actions.Spacing=4;
             Grid.SetColumn(field,1);Grid.SetColumn(actions,2);
             row.Children.Add(Text(titleText,14,true));row.Children.Add(field);row.Children.Add(actions);
-            list.Children.Add(row);
+            rows.Add(row);
+            layout.Children.Add(row);
         }
+        layout.Children.Add(guide);
+        bool? wide=null;
+        void ArrangeKeys(double width){
+            bool two=width>=664;
+            if(wide==two)return;
+            wide=two;
+            for(int i=0;i<rows.Count;i++){
+                int slot=i==0?0:i+1;
+                Grid.SetRow(rows[i],two?slot/2:i);
+                Grid.SetColumn(rows[i],two?slot%2:0);
+                Grid.SetColumnSpan(rows[i],two?1:2);
+            }
+            Grid.SetColumn(guide,two?1:0);
+            Grid.SetRow(guide,two?0:5);
+            Grid.SetColumnSpan(guide,two?1:2);
+        }
+        ArrangeKeys(0);
+        layout.SizeChanged+=(_,e)=>ArrangeKeys(e.NewSize.Width);
+        list.Children.Add(layout);
         CheckBindings();
-        area.Children.Add(PageBar(InlineSection("按键录入",guide,"\uE765"),list,
-            Note("按住操作需要实时反馈，断线或退出后请检查音轨。单个字母或数字可能影响打字。")));
+        var editor=Col(list,Note("按住操作依赖实时反馈，断线后请检查音轨。单键可能影响打字。"));
+        editor.Spacing=7;list.Spacing=6;
         var apps=Input("前台应用",r.apps,230,v=>{r.apps=v;Mark();CheckBindings();},500);
         apps.PlaceholderText="例如 game.exe, obs64.exe";
-        area.Children.Add(PageBar(InlineSection("生效范围",Note("留空时全局生效。多个程序名用逗号分隔。"),"\uE8A7"),
-            Split(apps,ApplicationPicker(apps)),Note("限定应用后，按键和鼠标侧键仍会传给前台应用。")));
+        var scope=Col(Split(apps,ApplicationPicker(apps)),
+            Note("留空时全局生效。多个程序名用逗号分隔，限定后按键仍会传给前台应用。"));
+        editor.Children.Add(Foldout("生效范围",scope,r.apps.Length>0,_=>{}));
+        return editor;
     }
     NumberBox Num(string title,int value,int min,int max,Action<int> setter){
         var field=new NumberBox{Header=title,Minimum=min,Maximum=max,Value=Math.Clamp(value,min,max),SpinButtonPlacementMode=NumberBoxSpinButtonPlacementMode.Inline,MinWidth=125,SmallChange=1};

@@ -58,7 +58,7 @@ impl Default for Config {
             host: "local".into(),
             track: 2,
             label: "AI".into(),
-            toggle_key: "Ctrl+Alt+F8".into(),
+            toggle_key: String::new(),
             mute_key: String::new(),
             live_key: String::new(),
             screen: String::new(),
