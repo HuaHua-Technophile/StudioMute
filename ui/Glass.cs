@@ -82,6 +82,33 @@ sealed partial class SettingsWindow
         return card;
     }
 
+    Grid? caption;
+    void ConfigureCaption(){
+        if(glassRoot==null||!Microsoft.UI.Windowing.AppWindowTitleBar.IsCustomizationSupported())return;
+        try{
+            var bar=new Grid{Height=32,VerticalAlignment=VerticalAlignment.Top,
+                Background=new SolidColorBrush(Colors.Transparent)};
+            var brand=Row(new Image{Width=18,Height=18,Source=new BitmapImage(
+                new Uri(System.IO.Path.Combine(AppContext.BaseDirectory,"StudioMute.png")))},Text("StudioMute",14,true));
+            brand.Margin=new Thickness(12,0,160,0);
+            brand.VerticalAlignment=VerticalAlignment.Center;
+            brand.IsHitTestVisible=false;
+            bar.Children.Add(brand);
+            caption=bar;
+            glassRoot.Children.Add(bar);
+            nav.IsTitleBarAutoPaddingEnabled=false;
+            nav.Margin=new Thickness(0,32,0,0);
+            ExtendsContentIntoTitleBar=true;
+            SetTitleBar(bar);
+        }catch(Exception ex){
+            App.Log(ex,"extend caption");
+            if(caption!=null)glassRoot.Children.Remove(caption);
+            caption=null;
+            nav.Margin=new Thickness(0);
+            nav.IsTitleBarAutoPaddingEnabled=true;
+            ExtendsContentIntoTitleBar=false;
+        }
+    }
     Grid BuildGlass(NavigationView menu) {
         var root=glassRoot=new Grid();
         // A narrow highlight above the neutral rim keeps cards distinct on busy desktops.
@@ -159,9 +186,10 @@ sealed partial class SettingsWindow
         paneTint.Color=high?paper:paper with {A=188};
         footer.Background=new SolidColorBrush(high?paper:paper with {A=207});
         var title=AppWindow.TitleBar;
-        title.BackgroundColor=title.ButtonBackgroundColor=paper;
+        var face=caption!=null&&!high?Colors.Transparent:paper;
+        title.BackgroundColor=title.ButtonBackgroundColor=face;
         title.ForegroundColor=title.ButtonForegroundColor=text;
-        title.InactiveBackgroundColor=title.ButtonInactiveBackgroundColor=paper;
+        title.InactiveBackgroundColor=title.ButtonInactiveBackgroundColor=face;
         title.InactiveForegroundColor=title.ButtonInactiveForegroundColor=text;
         ApplyBackground();
     }

@@ -205,7 +205,7 @@ sealed partial class SettingsWindow : Window
         ReadSettings();
         NormalizeAppearance();
         InitPreview();
-        nav.PaneHeader=Row(new Image{Width=27,Height=27,Source=new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(new Uri(Path.Combine(AppContext.BaseDirectory,"StudioMute.png")))},Text("StudioMute",18,true));
+
         foreach(var (title,glyph) in Pages)nav.MenuItems.Add(new NavigationViewItem{Content=title,Icon=Icon(glyph),Tag=nav.MenuItems.Count});
         startupMode.SelectionChanged+=(_,_)=>StartupHint();
         startupRole.SelectionChanged+=(_,_)=>StartupHint();
@@ -228,6 +228,7 @@ sealed partial class SettingsWindow : Window
         grid.Children.Add(scroll);Grid.SetRow(footer,1);grid.Children.Add(footer);
         grid.Children.Add(progress);
         nav.Content=grid;Content=BuildGlass(nav);
+        ConfigureCaption();
         nav.SelectionChanged+=(_,args)=>{
             if(args.SelectedItem is NavigationViewItem {Tag:int index}){
                 if(index is Desk or Overlay)
