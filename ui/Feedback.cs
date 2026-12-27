@@ -129,7 +129,7 @@ sealed partial class SettingsWindow
         bool? wide = null;
         void Arrange(double width)
         {
-            bool sideBySide = width >= 650;
+            bool sideBySide = width >= 560;
             if (sideBySide == wide) return;
             wide = sideBySide;
             fields.RowSpacing = sideBySide ? 0 : 8;
@@ -203,32 +203,36 @@ sealed partial class SettingsWindow
         refresh.Padding = new Thickness(0);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(refresh,"刷新日志");
         ToolTipService.SetToolTip(refresh,"刷新日志和摘要");
-        var privacy = Note("摘要只含事件计数与最近的事件顺序，省略设备名、工程、音轨名和日志原文。");
-        area.Children.Add(PageBar(InlineSection("向作者反馈",Note("预览内容将发送至 pc.hua31.com，请勿填写账号、密码或私人路径。"),"\uE939"),
-            FeedbackFields(description, preview), DetailActions(privacy, Row(attach, refresh)),
+        const string summary = "摘要只含事件计数与最近的事件顺序，省略设备名、工程、音轨名和日志原文。";
+        ToolTipService.SetToolTip(attach, summary);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(attach, summary);
+        var heading = InlineSection("向作者反馈", Note("正文按原文发送，仅日志摘要脱敏。发送前请检查预览。"), "\uE939");
+        area.Children.Add(PageBar(DetailActions(heading, attach),
+            FeedbackFields(description, preview),
             DetailActions(counter, Row(copy, export, send))));
         AddReportingSettings();
 
-        var logs=Col();
-        void AddLog(string title, string name, FeedbackReport.LogTail snapshot)
+        Expander LogView(string title, string name, FeedbackReport.LogTail snapshot)
         {
             var view = Text(string.Join(Environment.NewLine, snapshot.Lines.Reverse()), 12);
             view.FontFamily = new FontFamily("Consolas");
             view.IsTextSelectionEnabled = true;
-            var location = Note(Path.Combine(Path.GetTempPath(), name));
+            var location = Note(name);
             location.IsTextSelectionEnabled = true;
             location.TextWrapping = TextWrapping.Wrap;
-            logs.Children.Add(new Expander
+            return new Expander
             {
                 Header = title + "   ·   " + (snapshot.Lines.Length == 0 ? snapshot.Notice : $"最近 {snapshot.Lines.Length} 行"),
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 HorizontalContentAlignment = HorizontalAlignment.Stretch,
                 Content = Col(location, new ScrollViewer { MaxHeight = 230, Content = view })
-            });
+            };
         }
-        logs.Children.Add(InlineSection("运行日志",Note("原始日志仅供本机排查，按时间倒序显示。"),"\uE9F9"));
-        AddLog("后台日志", "StudioMute-core.log", core);
-        AddLog("界面日志", "StudioMute-ui.log", ui);
-        area.Children.Add(PageBar(logs));
+        var backend = LogView("后台日志", "StudioMute-core.log", core);
+        var frontend = LogView("界面日志", "StudioMute-ui.log", ui);
+        var logs = FormColumns(300, backend, frontend);
+        // Expanding one log must not move the other header down.
+        backend.VerticalAlignment = frontend.VerticalAlignment = VerticalAlignment.Top;
+        area.Children.Add(PageBar(Split(InlineSection("运行日志", Note("原始日志仅供本机排查，按时间倒序显示。"), "\uE9F9"), refresh), logs));
     }
 }

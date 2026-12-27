@@ -1,7 +1,7 @@
 ﻿[Setup]
 AppId={{4C735B01-94D1-4DBD-9D7C-3E8DC9C12B4B}
 AppName=StudioMute
-AppVersion=0.9.34
+AppVersion=0.9.35
 AppPublisher=StudioMute contributors
 DefaultDirName={localappdata}\Programs\StudioMute
 DisableDirPage=yes
@@ -15,7 +15,7 @@ MinVersion=10.0.19041
 SetupIconFile=assets\StudioMute.ico
 UninstallDisplayIcon={app}\StudioMute.Settings.exe
 OutputDir=release
-OutputBaseFilename=StudioMute-0.9.34-Setup-x64
+OutputBaseFilename=StudioMute-0.9.35-Setup-x64
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
@@ -137,7 +137,7 @@ begin
       Result := (CompareText(Link.TargetPath, ExpandConstant('{app}\StudioMute.Settings.exe')) = 0)
       and (Link.Arguments = '');
   except
-    Log('Unrecognized shortcut kept: ' + Path);
+    Log('Unrecognized shortcut kept');
   end;
 end;
 

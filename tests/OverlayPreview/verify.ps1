@@ -105,7 +105,7 @@ try {
     Assert-Preview ($residents.Count -eq 1 -and $residents[0].CommandLine -match '\sidle$') 'one idle listener, no demo'
     $owner = $residents[0].ProcessId
     $windows = [OverlayProbe90]::Find($owner)
-    Assert-Preview ($windows.Count -eq 1 -and [OverlayProbe90]::Caption($windows[0]) -like 'preview-A*') 'visible first preview'
+    Assert-Preview ($windows.Count -eq 1 -and [OverlayProbe90]::Caption($windows[0]) -eq 'StudioMute') 'visible first preview'
     $hwnd = $windows[0]
     $initial = [OverlayProbe90]::Bounds($hwnd)
     foreach ($i in 1..12) {
@@ -114,7 +114,7 @@ try {
         Show-TestPreview $rule
         $current = [OverlayProbe90]::Find($owner)
         Assert-Preview ($current.Count -eq 1 -and $current[0] -eq $hwnd -and
-            [OverlayProbe90]::Caption($hwnd) -like "preview-$i *") "replacement $i reused the same HWND"
+            [OverlayProbe90]::Caption($hwnd) -eq 'StudioMute') "replacement $i reused the same HWND"
     }
     $bounds = [OverlayProbe90]::Bounds($hwnd)
     Assert-Preview ($initial[2] - $bounds[2] -eq 72) 'position follows adjustments'

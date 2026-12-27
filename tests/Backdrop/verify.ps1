@@ -3,7 +3,7 @@
 .SYNOPSIS
 Verify desktop blur and the independent, opaque custom-picture mode.
 .EXAMPLE
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/Backdrop/verify.ps1 -Zip release/StudioMute-0.9.34-Portable-x64.zip
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/Backdrop/verify.ps1 -Zip release/StudioMute-0.9.35-Portable-x64.zip
 .NOTES
 Use an interactive Windows desktop with transparency enabled and a trusted local portable build.
 This test temporarily puts two windows on top. Only sample points belonging to the test window
@@ -169,6 +169,11 @@ try{
   if($values["picture$alpha"][0] -gt 4){throw "desktop leaked through image at opacity $alpha"}
  }
  if($values.picture100[5] -lt 8 -or $values.picture100[5] -le $values.picture50[5] -or $values.picture50[5] -le $values.picture0[5]){throw 'custom image opacity did not change stripe contrast'}
+ Set-BackdropSlider 图片模糊 100 imageBlur 100
+ Confirm-BackdropState opacity 100
+ Measure-Backdrop 'blurredImage'
+ if($values.blurredImage[0] -gt 4 -or $values.blurredImage[5] -ge $values.picture100[5]){throw 'picture blur did not reduce contrast'}
+ Set-BackdropSlider 图片模糊 0 imageBlur 0
  Select-BackdropOption 桌面透视 background solid
  Confirm-BackdropState blurLevel 3
  Select-BackdropOption 关闭 blurLevel 0
@@ -184,5 +189,4 @@ try{
  if($f){$f.Dispose()}
  if($p -and !$p.HasExited -and $p.Path -eq $exe){[void]$p.CloseMainWindow();[void]$p.WaitForExit(5000)}
  if(Get-Process studiomute-core -ErrorAction SilentlyContinue|Where-Object {$_.Path -eq $core}){& $core stop}
- if(Test-Path "$run\StudioMute-ui.log"){Get-Content "$run\StudioMute-ui.log" -Tail 3 -Encoding utf8}
 }

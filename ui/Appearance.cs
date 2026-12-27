@@ -48,10 +48,10 @@ sealed partial class SettingsWindow
         if(next==personal.theme)return;
         pictureRevision++;
         personal.backgrounds[personal.theme]=new(personal.clearOpacity,personal.tintColor,personal.background,
-            personal.imagePath,personal.opacity,personal.blurLevel);
+            personal.imagePath,personal.opacity,personal.blurLevel,personal.imageBlur);
         personal.theme=next;
         if(personal.backgrounds.Remove(next,out var saved)){
-            (personal.clearOpacity,personal.tintColor,personal.background,personal.imagePath,personal.opacity,personal.blurLevel)=saved;
+            (personal.clearOpacity,personal.tintColor,personal.background,personal.imagePath,personal.opacity,personal.blurLevel,personal.imageBlur)=saved;
             NormalizeBackground();
         }
         UpdateAppearance();
@@ -64,6 +64,7 @@ sealed partial class SettingsWindow
             personal.blurLevel=2;
         }
         personal.opacity=Math.Clamp(personal.opacity,0,100);
+        personal.imageBlur=Math.Clamp(personal.imageBlur,0,MaxImageBlur);
         personal.blurLevel=Math.Clamp(personal.blurLevel,0,3);
         personal.clearOpacity=Math.Clamp(personal.clearOpacity,0,100);
         personal.tintColor=ColorValid(personal.tintColor)?personal.tintColor.ToUpperInvariant():"";
@@ -126,7 +127,7 @@ sealed partial class SettingsWindow
             current=null;
             UpdateAppearance();
             if(page==Appearance)Render();
-        }catch(Exception ex){if(!closing&&revision==pictureRevision&&page==Appearance)result.Text="无法载入背景。"+ex.Message;}
+        }catch(Exception ex){App.TraceEvent("picture",ex.GetType().Name);if(!closing&&revision==pictureRevision&&page==Appearance)result.Text="无法载入背景。请选择 32 MB 以内、总像素不超过 4800 万的本地图片。";}
         finally{choosingFile=false;}
     }
     static Grid AppearanceOptions(string[] names,int index,Action<int> changed,int transient=-1){
@@ -247,14 +248,16 @@ sealed partial class SettingsWindow
         });
         var blur=AppearanceLine("背景模糊","\uE81E",levels);
         ToolTipService.SetToolTip(blur,"模糊窗口后方的桌面和程序，保持背景透明度不变。");
-        var settings=PageBar(TintControls(),clear,blur,opacity);
+        var imageBlur=MakeSlider("图片模糊",personal.imageBlur,MaxImageBlur,"",v=>personal.imageBlur=v);
+        ToolTipService.SetToolTip(imageBlur,"0 保留原图清晰度。仅模糊图片，不改变图片透明度。");
+        var settings=PageBar(TintControls(),clear,blur,opacity,imageBlur);
         area.Children.Add(mode);
         area.Children.Add(settings);
         static Visibility Show(bool on)=>on?Visibility.Visible:Visibility.Collapsed;
         void Sync(bool high,bool available){
             mode.Visibility=settings.Visibility=Show(!high);
             clear.Visibility=blur.Visibility=Show(!imageMode&&available);
-            opacity.Visibility=Show(imageMode);
+            opacity.Visibility=imageBlur.Visibility=Show(imageMode);
         }
         refreshBackground=Sync;
         settings.Unloaded+=(_,_)=>{if(refreshBackground==Sync)refreshBackground=null;};

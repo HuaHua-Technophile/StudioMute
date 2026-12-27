@@ -8,3 +8,12 @@
 *.zip
 /release/
 /audit/
+.env
+.env.*
+.ssh/
+*.key
+*.pem
+*.pfx
+*.log
+config.json
+preferences.json

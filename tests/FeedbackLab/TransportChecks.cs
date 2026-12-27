@@ -18,7 +18,7 @@ internal static class TransportChecks
         {
             Calls++;
             Check(request.Method == HttpMethod.Post &&
-                request.RequestUri?.AbsoluteUri == "https://pc.hua31.com/api/feedback" &&
+                request.RequestUri?.AbsoluteUri == "https://feedback.invalid/api/feedback" &&
                 request.Content?.Headers.ContentType?.MediaType == "application/json" &&
                 request.Headers.Authorization == null && !request.Headers.Contains("Cookie") &&
                 !request.Headers.Contains("Origin"), "HTTPS request metadata");
@@ -44,7 +44,7 @@ internal static class TransportChecks
     internal static async Task Run()
     {
         var fake = new Handler();
-        using var client = new HttpClient(fake);
+        using var client = new HttpClient(fake){BaseAddress=new Uri("https://feedback.invalid/")};
         foreach (var invalid in new[] { "", " \t\uFEFF\u200B\u200D", "bad\0text",
             new string('x',2001), "www.a www.b http://c HTTPS://www.d" })
             Check(await FeedbackTransport.SendAsync(client,"1.2.3",invalid) == FeedbackOutcome.Invalid,

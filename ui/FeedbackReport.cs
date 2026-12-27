@@ -102,7 +102,7 @@ internal static class FeedbackReport
                 ["serve" or "idle" or "demo", "start"] => "后台启动",
                 ["serve" or "idle" or "demo", "exited"] => "后台退出",
                 ["serve" or "idle" or "demo", "failed"] => "后台启动或运行失败",
-                ["provision", "Ok(\"READY\")"] => "MIDI 端口就绪",
+                ["provision", "ready" or "Ok(\"READY\")"] => "MIDI 端口就绪",
                 ["provision", ..] => "MIDI 端口未就绪",
                 ["overlay", ..] => "浮窗异常",
                 [_, "feedback", "UNKNOWN"] => "音轨状态未知",

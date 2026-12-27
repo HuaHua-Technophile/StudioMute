@@ -6,6 +6,7 @@ use std::{cell::RefCell, collections::HashMap};
 #[derive(Clone)]
 struct Row {
     text: String,
+    status: String,
     state: String,
     color: u32,
 }
@@ -22,21 +23,26 @@ struct Card {
     through: bool,
 }
 struct SavedDrop {
-    ids: Vec<usize>,
     monitor: String,
     x: i32,
     y: i32,
 }
 impl SavedDrop {
-    fn apply(self, rules: &mut [Config]) {
-        for i in self.ids {
-            let c = &mut rules[i];
-            c.position = "top-left".into();
-            if !matches!(c.screen.as_str(), "all" | "active" | "mouse") {
-                c.screen.clone_from(&self.monitor);
-            }
-            c.x = self.x;
-            c.y = self.y;
+    fn apply(&self, c: &mut Config, screen: &str) {
+        c.position = "top-left".into();
+        c.screen = match screen {
+            "all" | "active" | "mouse" => screen.to_owned(),
+            _ => self.monitor.clone(),
+        };
+        c.x = self.x;
+        c.y = self.y;
+    }
+
+    fn apply_to_disk(&self, disk: &mut Config) {
+        let screen = disk.screen.clone();
+        self.apply(disk, &screen);
+        for rule in &mut disk.rules {
+            self.apply(rule, &screen);
         }
     }
 }
@@ -84,26 +90,20 @@ pub(super) fn capture_drop(h: HWND) -> bool {
     }
     if let Some((sink, screen)) = card.draft {
         if let Some((name, x, y)) = drop_position(h, &screen) {
-            sink.record(card.ids, name, x, y);
+            sink.record(name, x, y);
         }
         return false;
     }
     // Window handles are recycled between rules after a visibility change.
-    // Keep the original row IDs and drop coordinates until the save message
+    // Keep the shared drop coordinates until the save message
     // runs. A repeated drop on this HWND supersedes the older one.
     let Some((monitor, x, y)) = drop_position(h, "") else {
         return false;
     };
     DROPS.with(|drops| {
-        drops.borrow_mut().insert(
-            h as usize,
-            SavedDrop {
-                ids: card.ids,
-                monitor,
-                x,
-                y,
-            },
-        )
+        drops
+            .borrow_mut()
+            .insert(h as usize, SavedDrop { monitor, x, y })
     });
     true
 }
@@ -142,24 +142,7 @@ fn visible(c: &Config, state: &str, until: Option<Instant>) -> bool {
         _ => true,
     }
 }
-// A grouped list has one HWND and a single drag target. Sharing that window
-// must not discard another rule's appearance or monitor-following behavior.
-fn can_group(a: &Config, b: &Config) -> bool {
-    a.style == "list"
-        && b.style == "list"
-        && a.screen == b.screen
-        && a.position == b.position
-        && a.x == b.x
-        && a.y == b.y
-        && a.exclude_capture == b.exclude_capture
-        && a.topmost == b.topmost
-        && a.through == b.through
-        && a.draggable == b.draggable
-        && a.size == b.size
-        && a.radius == b.radius
-        && a.opacity == b.opacity
-        && a.animate == b.animate
-}
+
 fn monitor_target(mouse: bool) -> String {
     unsafe {
         let monitor = if mouse {
@@ -181,13 +164,19 @@ fn monitor_target(mouse: bool) -> String {
 }
 fn row(c: &Config, state: &str, demo: bool) -> Row {
     let (label, color) = state_info(state, c);
+    let name = c.label.chars().take(40).collect::<String>();
     let text = format!(
-        "{}  ·  {label}{}",
-        c.label.chars().take(40).collect::<String>(),
+        "{name}{}{}",
+        if c.style == "list" {
+            String::new()
+        } else {
+            format!("  ·  {label}")
+        },
         if demo { "  (预览)" } else { "" }
     );
     Row {
         text,
+        status: label.into(),
         state: state.to_owned(),
         color: rgb(color),
     }
@@ -221,6 +210,10 @@ impl Card {
             through: c.through || c.style == "edge",
         }
     }
+    fn status_width(&self) -> i32 {
+        // Reserve one aligned state column regardless of current feedback.
+        width("静音状态未知", self.size, true).max(6 * self.size) + self.size
+    }
     fn dimensions(&self, r: RECT) -> (i32, i32) {
         let z = self.size;
         let line = self
@@ -237,7 +230,10 @@ impl Card {
                 (line + 7 * z / 2).max(width(&self.detail, (z * 3 / 4).max(11), false) + 7 * z / 2),
                 z * 4,
             ),
-            "list" => (line + 7 * z / 2, z * 2 * self.rows.len() as i32 + z / 2),
+            "list" => (
+                line + 7 * z / 2 + self.status_width(),
+                z * 2 * self.rows.len() as i32 + z / 2,
+            ),
             _ => (line + 7 * z / 2, z * 5 / 2),
         };
         (
@@ -435,10 +431,16 @@ pub(super) fn paint(h: HWND) {
             match c.style.as_str() {
                 "edge" => {}
                 "list" => {
+                    let split = (r.right - c.status_width()).max(z * 5 / 2);
                     for (i, row) in c.rows.iter().enumerate() {
                         let y = z / 4 + z * 2 * i as i32;
                         glyph(dc, z * 5 / 4, y + z, z, &row.state, row.color);
-                        text(dc, &row.text, z, ink, line(y, y + 2 * z), true);
+                        let mut name = line(y, y + 2 * z);
+                        let mut status = line(y, y + 2 * z);
+                        name.right = split - z / 2;
+                        status.left = split;
+                        text(dc, &row.text, z, ink, name, true);
+                        text(dc, &row.status, z, ink, status, true);
                     }
                 }
                 "icon" => glyph(
@@ -597,7 +599,7 @@ impl Surface {
             if GetWindowLongW(h, GWL_EXSTYLE) as u32 & !WS_EX_TOPMOST != ex {
                 SetWindowLongW(h, GWL_EXSTYLE, ex as i32);
             }
-            let title = wide(&card.rows[0].text);
+            let title = wide("StudioMute");
             SetWindowTextW(h, title.as_ptr());
             self.alpha = (c.opacity.clamp(20, 100) * 255 / 100) as u8;
             if c.animate && !self.used {
@@ -800,19 +802,6 @@ impl Overlays {
         if !manual && s.value == next {
             return;
         }
-        if s.value != next {
-            diagnostic(&format!(
-                "rule={} feedback {}",
-                i + 1,
-                match next {
-                    "LIVE" => "LIVE",
-                    "MUTED" => "MUTED",
-                    "MIXED" => "MIXED",
-                    "DISABLED" => "DISABLED",
-                    _ => "UNKNOWN",
-                }
-            ))
-        }
         let was_visible = visible(c, &s.value, s.until);
         s.value.clear();
         s.value.push_str(next);
@@ -895,8 +884,8 @@ impl Overlays {
     }
     fn paint_all(&mut self, rules: &[Config]) -> Result<(), String> {
         self.dirty = false;
-        // One composition pass for actual and temporary cards. Real cards
-        // keep their positions and take precedence in the collision layout.
+        // A global preview replaces every real card, even when the user is
+        // editing a draft whose IDs do not match the saved configuration.
         let mock = self
             .preview
             .as_ref()
@@ -918,16 +907,16 @@ impl Overlays {
         let screens = displays();
         for (screen_idx, (name, area)) in screens.iter().enumerate() {
             let mut occupied = Vec::new();
-            for (rows, demo) in [(rules, false), (mock, true)] {
+            {
+                let demo = !mock.is_empty();
+                let rows = if demo { mock } else { rules };
                 let mut cards: Vec<Card> = Vec::new();
                 for (i, c) in rows.iter().enumerate() {
                     let state = if demo {
                         ["MUTED", "LIVE", "UNKNOWN"][i % 3]
                     } else {
                         let s = &self.status[i];
-                        if self.preview.as_ref().is_some_and(|p| p.suppresses(c))
-                            || !visible(c, &s.value, s.until)
-                        {
+                        if !visible(c, &s.value, s.until) {
                             continue;
                         }
                         &s.value
@@ -945,9 +934,7 @@ impl Overlays {
                     }
                     let r = row(c, state, demo);
                     if c.style == "list"
-                        && let Some(card) = cards
-                            .iter_mut()
-                            .find(|card| can_group(&rows[card.ids[0]], c))
+                        && let Some(card) = cards.last_mut()
                         && (card.rows.len() as i32 + 1) * card.size * 2 + card.size / 2
                             <= area.bottom - area.top
                     {
@@ -1016,84 +1003,105 @@ impl Overlays {
         let Some(drop) = DROPS.with(|drops| drops.borrow_mut().remove(&(h as usize))) else {
             return;
         };
-        let _save = {
-            let Ok(guard) = Claim::take("Save") else {
-                return;
-            };
-            let Ok(disk) = read_config() else { return };
-            if serde_json::to_value(disk.bindings()).ok() != serde_json::to_value(&rules).ok() {
-                diagnostic("overlay save skipped: configuration changed");
-                self.dirty = true;
-                return;
-            }
-            Some(guard)
+        self.dirty = true;
+        let Ok(_save) = Claim::take("Save") else {
+            return;
         };
-        let previous = rules.to_vec();
-        drop.apply(rules);
+        let Ok(mut disk) = read_config() else {
+            return;
+        };
+        if serde_json::to_value(disk.bindings()).ok() != serde_json::to_value(&rules).ok() {
+            diagnostic("overlay save skipped: configuration changed");
+            return;
+        }
+        // Preserve all non-position fields on disk so dragging a legacy
+        // profile cannot invalidate the listener's configuration check.
+        drop.apply_to_disk(&mut disk);
+        if encode_config(&disk)
+            .and_then(|bytes| replace_config(&path()?, &bytes))
+            .is_err()
         {
-            let mut cfg = rules[0].clone();
-            cfg.rules = rules[1..].to_vec();
-            if encode_config(&cfg)
-                .and_then(|bytes| replace_config(&path()?, &bytes))
-                .is_err()
-            {
-                rules.clone_from_slice(&previous);
-                diagnostic("overlay save failed")
+            diagnostic("overlay save failed")
+        } else {
+            for rule in rules {
+                drop.apply(rule, &disk.screen);
             }
         }
-        self.dirty = true;
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn drop_follows_captured_rows_even_when_window_is_reassigned() {
-        let mut rules = vec![Config::default(); 5];
-        for (rule, name) in rules
-            .iter_mut()
-            .zip(["old", "active", "mouse", "all", "other"])
-        {
-            rule.screen = name.to_string();
+    fn shared_drop_preserves_monitor_policy_and_original_rule_styles() {
+        for (old, new) in [
+            ("old", "new"),
+            ("mouse", "mouse"),
+            ("active", "active"),
+            ("all", "all"),
+        ] {
+            let mut c = Config {
+                screen: old.into(),
+                rules: vec![Config {
+                    style: "icon".into(),
+                    ..Config::default()
+                }],
+                ..Config::default()
+            };
+            SavedDrop {
+                monitor: "new".into(),
+                x: 362,
+                y: 245,
+            }
+            .apply_to_disk(&mut c);
+            for row in c.bindings_ref() {
+                assert_eq!(
+                    (row.screen.as_str(), row.position.as_str(), row.x, row.y),
+                    (new, "top-left", 362, 245)
+                );
+            }
+            assert_eq!(c.rules[0].style, "icon");
         }
-        SavedDrop {
-            ids: vec![0, 1, 2, 3],
-            monitor: "new".into(),
-            x: 362,
-            y: 245,
-        }
-        .apply(&mut rules);
-        for (rule, screen) in rules.iter().zip(["new", "active", "mouse", "all", "other"]) {
-            assert_eq!(rule.screen, screen);
-        }
-        for rule in &rules[..4] {
-            assert_eq!(
-                (rule.position.as_str(), rule.x, rule.y),
-                ("top-left", 362, 245)
-            );
-        }
-        assert_eq!(rules[4].x, Config::default().x);
     }
     #[test]
-    fn grouped_lists_preserve_per_window_settings() {
-        let a = Config {
-            style: "list".into(),
+    fn shared_overlay_keeps_targets_and_single_style() {
+        let mut c = Config {
+            style: "edge".into(),
+            enabled: false,
+            mode: "error".into(),
+            screen: "mouse".into(),
+            opacity: 40,
             ..Config::default()
         };
-        let mut b = a.clone();
-        b.label.push('2');
-        assert!(can_group(&a, &b));
-        b.radius += 1;
-        assert!(!can_group(&a, &b));
-        b = a.clone();
-        b.animate = !a.animate;
-        assert!(!can_group(&a, &b));
-        b = a.clone();
-        b.opacity -= 1;
-        assert!(!can_group(&a, &b));
-        b = a.clone();
-        b.screen = "mouse".into();
-        assert!(!can_group(&a, &b));
+        assert_eq!(c.bindings()[0].style, "edge");
+        c.rules.push(Config {
+            label: "origin".into(),
+            track: 3,
+            toggle_key: "F9".into(),
+            ..Config::default()
+        });
+        let rules = c.bindings();
+        for row in &rules {
+            assert_eq!(
+                (
+                    row.style.as_str(),
+                    row.mode.as_str(),
+                    row.screen.as_str(),
+                    row.opacity
+                ),
+                ("list", "error", "mouse", 40)
+            );
+        }
+        assert!(rules[1].enabled);
+        assert_eq!(
+            (
+                rules[1].label.as_str(),
+                rules[1].track,
+                rules[1].toggle_key.as_str()
+            ),
+            ("origin", 3, "F9")
+        );
+        assert_eq!(c.style, "edge");
     }
     #[test]
     fn placement() {

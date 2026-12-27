@@ -9,7 +9,7 @@ using Microsoft.UI.Xaml.Media.Imaging;
 using System.Runtime.InteropServices;
 using System.Globalization;
 using Windows.Foundation;
-using Windows.Graphics.Imaging;
+
 using Windows.UI;
 using Windows.UI.ViewManagement;
 
@@ -137,7 +137,7 @@ sealed partial class SettingsWindow
             glassClosed=true;
 
             if(attached)RemoveWindowSubclass(hwnd,backgroundProc,1);
-            surface.Children.Clear();
+            ReleasePicture();
         };
         return root;
     }
@@ -327,26 +327,6 @@ sealed partial class SettingsWindow
         OnBackgroundAvailabilityChanged(wasHigh,transparentAvailable);
     }
 
-    static async Task<WriteableBitmap> DecodeArtwork(string path){
-        if(!LocalImage(path))throw new IOException("Invalid artwork path.");
-        using var source=File.OpenRead(path);
-        using var stream=source.AsRandomAccessStream();
-        var decoder=await BitmapDecoder.CreateAsync(stream);
-        uint w=decoder.PixelWidth,h=decoder.PixelHeight;
-        if(!ValidDimensions(w,h))throw new IOException("Invalid artwork dimensions.");
-        double scale=Math.Min(1,2560.0/Math.Max(w,h));
-        var transform=new BitmapTransform{
-            ScaledWidth=Math.Max(1u,(uint)Math.Round(w*scale)),
-            ScaledHeight=Math.Max(1u,(uint)Math.Round(h*scale))
-        };
-        using var image=await decoder.GetSoftwareBitmapAsync(BitmapPixelFormat.Bgra8,BitmapAlphaMode.Premultiplied,
-            transform,ExifOrientationMode.RespectExifOrientation,ColorManagementMode.ColorManageToSRgb);
-        var bitmap=new WriteableBitmap(image.PixelWidth,image.PixelHeight);
-        image.CopyToBuffer(bitmap.PixelBuffer);
-        bitmap.Invalidate();
-        return bitmap;
-    }
-
     void ApplyBackground(){
         if(glassRoot is not Grid root||closing||glassClosed)return;
         bool dark=root.ActualTheme==ElementTheme.Dark;
@@ -358,12 +338,14 @@ sealed partial class SettingsWindow
         if(current!=key){
             current=key;
             imageError="";
-            surface.Children.Clear();
-            if(picture&&personal.opacity>0)LoadGlassImage(file);
+            ReleasePicture();
+
         }
         surface.Opacity=picture?Math.Clamp(personal.opacity,0,100)/100d:0;
-        if(picture&&personal.opacity<=0)surface.Children.Clear();
-        else if(picture&&surface.Children.Count==0&&imageError.Length==0)LoadGlassImage(file);
+        if(picture&&personal.opacity>0){
+            if(!pictureLoading&&pictureVisual==null&&imageError.Length==0)LoadGlassImage(file);
+            ApplyPictureBlur();
+        }else if(pictureLoading||pictureVisual!=null)ReleasePicture();
         glassMessage=imageError;
         if(picture||wasHigh){
             backing.Color=tint;
@@ -385,19 +367,6 @@ sealed partial class SettingsWindow
             glassMessage="当前系统无法模糊桌面，已保留透明背景。";
     }
 
-    async void LoadGlassImage(string file){
-        var image=new Image{Stretch=Stretch.UniformToFill};
-        surface.Children.Add(image);
-        bool Active()=>!closing&&!glassClosed&&surface.Children.FirstOrDefault()==image;
-        try{
-            var bitmap=await DecodeArtwork(file);
-            if(Active())image.Source=bitmap;
-        }catch(Exception){
-            if(!Active())return;
-            surface.Children.Clear();
-            glassMessage=imageError="图片无法读取，已显示底色。请更换图片或切回桌面透视。";
-        }
-    }
     // WinUI 3 desktop has no CoreWindow for HighContrastChanged. Observe only
     // system material and accessibility notifications, never move/paint ticks.
     delegate nint Subclass(nint window,uint message,nint w,nint l,nuint id,nuint data);

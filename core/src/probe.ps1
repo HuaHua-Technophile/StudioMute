@@ -7,8 +7,7 @@ $root="$env:APPDATA\PreSonus"
 $agent="$env:LOCALAPPDATA\Programs\StudioMute\studiomute-core.exe"
 if($ps.Count){
  $info=($ps|ForEach-Object {
-  $title=($_.MainWindowTitle -replace '[\r\n]',' ').Trim()
-  "Studio One $($_.ProductVersion) 运行中 $title".Trim()
+  "Studio One $($_.ProductVersion) 运行中"
  }) -join ', '
  $v=($ps[0].ProductVersion -split '\.')[0]
 }else{

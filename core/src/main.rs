@@ -101,7 +101,32 @@ impl Config {
     }
     fn bindings(&self) -> Vec<Self> {
         let mut first = self.clone();
-        let rest = std::mem::take(&mut first.rules);
+        // The root owns the indicator. Older files may still carry per-rule
+        // copies: project only the display fields, never the input or target.
+        let mut rest = std::mem::take(&mut first.rules);
+        if !rest.is_empty() {
+            first.style = "list".into();
+        }
+        for child in &mut rest {
+            child.screen.clone_from(&first.screen);
+            child.position.clone_from(&first.position);
+            child.mode.clone_from(&first.mode);
+            child.style.clone_from(&first.style);
+            child.color.clone_from(&first.color);
+            child.live_color.clone_from(&first.live_color);
+            child.warn_color.clone_from(&first.warn_color);
+            child.opacity = first.opacity;
+            child.size = first.size;
+            child.radius = first.radius;
+            child.duration = first.duration;
+            child.x = first.x;
+            child.y = first.y;
+            child.through = first.through;
+            child.draggable = first.draggable;
+            child.exclude_capture = first.exclude_capture;
+            child.topmost = first.topmost;
+            child.animate = first.animate;
+        }
         std::iter::once(first).chain(rest).collect()
     }
     fn same_target(&self, b: &Self) -> bool {
@@ -502,7 +527,11 @@ fn main() {
             Ok(_) => 10,
             Err(_) => 20,
         };
-        diagnostic(&format!("provision {:?}", result));
+        diagnostic(match code {
+            0 => "provision ready",
+            10 => "provision restart",
+            _ => "provision failed",
+        });
         reply(result.map(Value::String), false);
         std::process::exit(code);
     }

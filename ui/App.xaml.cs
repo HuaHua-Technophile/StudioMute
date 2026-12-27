@@ -63,7 +63,7 @@ public partial class App : Application
 }
 
 
-sealed record BackgroundSettings(int clearOpacity,string tintColor,string background,string imagePath,int opacity,int blurLevel);
+sealed record BackgroundSettings(int clearOpacity,string tintColor,string background,string imagePath,int opacity,int blurLevel,int imageBlur=0);
 
 sealed class UiSettings
 {
@@ -82,6 +82,7 @@ sealed class UiSettings
     public string imagePath {get;set;}="";
     public int opacity {get;set;}=65;
     public int blurLevel {get;set;}=2;
+    public int imageBlur {get;set;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public int? blur {get;set;}
     // Accept the obsolete 0.7.0 flag during strict deserialization only.
@@ -131,6 +132,7 @@ sealed partial class SettingsWindow : Window
     int selected,page,epoch;
     bool dirty,busy,collecting,closing,advertise,started;
     Rule ActiveRule=>all[selected];
+    Rule OverlaySettings=>all[0];
     UiSettings personal=new();
     string? configVersion,preferenceVersion,preferenceError;
     const int MaxJsonBytes=256*1024;
@@ -150,12 +152,13 @@ sealed partial class SettingsWindow : Window
         }catch(FileNotFoundException){return null;}
         catch(DirectoryNotFoundException){return null;}
     }
-    static Rule[] ParseRules(string text){
+    static Rule[] ParseRules(string text,bool normalizeOverlay=true){
         var root=JsonSerializer.Deserialize<Rule>(text,fileJson)??throw new FormatException("绑定为空。");
         if(root.rules==null||root.rules.Length>=32||root.rules.Any(r=>r?.rules?.Length!=0))
             throw new FormatException("通道绑定数量超限或配置格式无效。");
         var rows=root.rules.Prepend(root).ToArray();
         root.rules=[];
+        if(normalizeOverlay)Rule.ShareOverlay(rows);
         var ids=new HashSet<string>(StringComparer.Ordinal);
         foreach(var r in rows){
             if(r.id==null||!ids.Add(r.id)||string.IsNullOrWhiteSpace(r.host)||r.label==null||
@@ -181,6 +184,7 @@ sealed partial class SettingsWindow : Window
         var before=ParseRules(configVersion);
         var after=ParseRules(current);
         Rule.MergePositions(before,after,all);
+        Rule.ShareOverlay(all);
         configVersion=current;
         if(page==Overlay)Render();
     }
@@ -236,8 +240,7 @@ sealed partial class SettingsWindow : Window
                     result.Text=loadError??(dirty?"修改尚未生效。按 Ctrl+S 保存全部绑定。":
                         needsReload?"绑定已更改，请重新读取。":
                         index==Desk?"关闭设置后，后台仍会运行。":
-                        configVersion==null?"浮窗可先预览，绑定通道并启用后生效。":
-                        "切换控制规则只更改浮窗的设置对象，不会切换静音。");
+                        "所有控制规则共用浮窗设置。预览不会切换静音。");
                 if(page==Overlay && index!=Overlay)EndPreview();
                 var previous=page;
                 page=index;Render();scroll.ChangeView(null,0,null,true);
@@ -348,7 +351,8 @@ sealed partial class SettingsWindow : Window
             all.AddRange(list);
         }catch(Exception ex){
             all.Clear();all.Add(new(){enabled=false});
-            loadError="配置读取失败，请先备份并修复配置。"+ex.Message;
+            App.TraceEvent("configuration",ex.GetType().Name);
+            loadError="配置读取失败，请先备份并修复配置。";
         }
         try{
             preferenceVersion=ReadJson(Personal);
@@ -359,7 +363,7 @@ sealed partial class SettingsWindow : Window
             personal=new();
         }
         personal.hosts=(personal.hosts??[]).Where(s=>!string.IsNullOrWhiteSpace(s)).Select(Canonical).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        result.Text=loadError??preferenceError??"选择已绑定的通道，可修改快捷键和浮窗。";
+        result.Text=loadError??preferenceError??"点击「编辑」可设置快捷键。";
         device=ActiveRule.host;targetChosen=SingleBoundHost();
     }
 
@@ -390,11 +394,12 @@ sealed partial class SettingsWindow : Window
                 preferenceVersion=text;
             }finally{gate.ReleaseMutex();}
             return true;
-        }catch(Exception ex){App.TraceEvent("preferences",ex.GetType().Name);result.Text="保存偏好失败。"+ex.Message;return false;}
+        }catch(Exception ex){App.TraceEvent("preferences",ex.GetType().Name);result.Text="保存偏好失败，请检查配置目录的写入权限。";return false;}
         finally{try{if(tmp!=null)File.Delete(tmp);}catch(IOException){}catch(UnauthorizedAccessException){}}
     }
     void Mark(){
         if(closing||loadError!=null)return;
+        if(page==Overlay)Rule.ShareOverlay(all);
         QueuePreviewUpdate();
         ClearRuleGuidance();
         recheckEdits.Stop();
@@ -455,13 +460,12 @@ sealed partial class SettingsWindow : Window
     long shortcutView;
     void Render(){
         shortcutView++;
-        if(page!=Desk)shortcutRule=null;
         if(closing)return;
-        if(previewRule!=null&&(page!=Overlay||previewRule!=ActiveRule))EndPreview();
+        if(previewRule!=null&&(page!=Overlay||previewRule!=OverlaySettings))EndPreview();
         area.Children.Clear();refreshers.Clear();
         UpdateRuleActions();
         if(page==Appearance && !appearancePending)result.Text=preferenceError??AppearanceHint;
-        else if(page!=Appearance && result.Text==AppearanceHint)result.Text=loadError??"选择已绑定的通道，可修改快捷键和浮窗。";
+        else if(page!=Appearance && result.Text==AppearanceHint)result.Text=loadError??"点击「编辑」可设置快捷键。";
         if(loadError!=null&&page is Desk or Overlay){
             // Never expose the fallback Rule as an editable target. Keep
             // diagnostics and the option to turn off login startup accessible.
@@ -471,7 +475,6 @@ sealed partial class SettingsWindow : Window
             if(page==Desk)AddStartupCard();
             return;
         }
-        if(page==Overlay)area.Children.Add(PageBar(RuleSelector()));
         switch(page){
             case Desk:Dashboard();break;
             case Overlay:OverlayPage();break;
@@ -532,8 +535,8 @@ sealed partial class SettingsWindow : Window
             throw new TimeoutException("启动设置超时，请检查授权窗口并重新读取启动状态。");
         }
         if(!StartupResult.Valid(args,p.ExitCode)){
-            var detail=await stderr;
-            throw new IOException("启动设置未完成，请检查权限后刷新。"+detail.Trim());
+            _=await stderr;
+            throw new IOException("启动设置未完成，请检查权限后刷新。");
         }
         return p.ExitCode;
     }
@@ -551,7 +554,7 @@ sealed partial class SettingsWindow : Window
             mode>0&&startupRole.SelectedIndex==1?"仅检查端口，不加载快捷键。":
             changed&&mode==0?"应用后取消自启，当前会话不受影响。":
             changed?"应用后于下次登录生效。":
-            mode==0&&configVersion==null?"默认关闭。使用快捷键与浮窗前，请先绑定通道并保存。":"";
+            "";
         startupHint.Visibility=startupHint.Text.Length==0?Visibility.Collapsed:Visibility.Visible;
     }
     async Task StartupSettings(bool apply){
@@ -620,7 +623,8 @@ sealed partial class SettingsWindow : Window
             p.StandardInput.Close();
             await p.WaitForExitAsync(token);
             var stdout=(await output)?.Trim()??"";
-            if(stdout.Length==0)throw new Exception((await stderr).Trim() is {Length:>0} msg?msg:"未收到控制程序反馈。");
+            _=await stderr;
+            if(stdout.Length==0)throw new Exception("未收到控制程序反馈。");
             using var doc=JsonDocument.Parse(stdout);
             var root=doc.RootElement;
             if(!root.GetProperty("ok").GetBoolean())throw new Exception(root.TryGetProperty("error",out var er)?er.ToString():root.GetProperty("result").ToString());
@@ -707,12 +711,13 @@ sealed partial class SettingsWindow : Window
             refreshers.Clear();
             all.Remove(target);
             confirmedTargets.Remove(target);
-            editingRule=firstDraft=focusCard=focusBinding=shortcutRule=null;
+            editingRule=firstDraft=focusCard=focusBinding=null;
             focusedConflict=null;
             if(all.Count==0){
                 // The core stores the discovery setting on a disabled root.
                 // Never carry the removed host, channel ID or hotkeys into it.
                 all.Add(new Rule{enabled=false,id=configVersion==null?"":DiscoveryPlaceholderId});
+                OverlaySettings.CopyOverlayFrom(target);
                 projects.Clear();
                 targetChosen=false;
                 device=LocalKey;
@@ -732,16 +737,6 @@ sealed partial class SettingsWindow : Window
         }catch(Exception ex){if(!closing)result.Text="移除未完成。"+ex.Message;}
         finally{confirming=false;}
     }
-    Grid RuleSelector(){
-        var chooser=Choice(null!,all.Select((r,i)=>IsStarter?"尚未绑定通道":
-            $"{i+1:00}   {r.label}   ·   {HostName(r.host)}   ·   {Channels(r)}").ToArray(),selected,i=>{if(i!=selected){selected=i;Render();}});
-        AutomationProperties.SetName(chooser,"当前控制规则");
-        ToolTipService.SetToolTip(chooser,IsStarter?"尚未选择设备和通道":$"{ActiveRule.label} · {HostName(ActiveRule.host)} · {Channels(ActiveRule)}");
-        if(IsStarter)return Split(chooser,Btn("选择通道",()=>{Go(Desk);FocusSetup();}));
-        chooser.VerticalAlignment=VerticalAlignment.Center;
-        var remove=Btn("移除",RemoveRule);
-        return DetailActions(InlineField("控制规则",chooser),Row(Btn("编辑",GoBinding),Btn("新增",()=>{Go(Desk);FocusSetup();}),Btn("复制",CopyBinding),remove));
-    }
     static bool ColorValid(string? s)=>s is {Length:7} && s[0]=='#'&&s.AsSpan(1).IndexOfAnyExcept("0123456789abcdefABCDEF".AsSpan())<0;
     static void ValidateVisuals(Rule r){
         if(string.IsNullOrWhiteSpace(r.label)||r.label.Contains('\0')||!ColorValid(r.color)||!ColorValid(r.warnColor)||!ColorValid(r.liveColor))
@@ -755,6 +750,7 @@ sealed partial class SettingsWindow : Window
     }
     Rule Root(){
         if(loadError!=null)throw new Exception(loadError);
+        Rule.ShareOverlay(all);
         // The core checks conflicts by app scope, including key aliases.
         for(int i=0;i<all.Count;i++){
             var r=all[i];
@@ -780,8 +776,11 @@ sealed partial class SettingsWindow : Window
     }
     Rule Preview(Rule r){
         var demo=r.Copy();
-        if(r.style=="list")demo.rules=all.Where(x=>x!=r&&r.SharesListSurface(x)).Select(x=>x.Copy()).ToArray();
+        // Keep the user's single-rule style intact when a list is needed.
+        if(all.Count>1)demo.rules=all.Skip(1).Select(x=>x.Copy()).ToArray();
         foreach(var row in demo.rules.Prepend(demo)){
+            if(all.Count>1)row.style="list";
+            if(string.IsNullOrWhiteSpace(row.label))row.label=DefaultRuleName(row);
             row.apps=row.toggleKey=row.muteKey=row.liveKey=row.holdMuteKey=row.holdLiveKey=row.trackId=row.song="";
             row.trackIds=[];
             row.host=LocalKey;
@@ -1026,8 +1025,6 @@ sealed partial class SettingsWindow : Window
                 var snap=reply.Deserialize<Snapshot>(json)??throw new Exception("无法读取工程快照。");
                 CheckSnapshot(snap);
                 projects[r.host]=snap;
-                if(targetChosen&&device==r.host&&ActiveRule.host==r.host&&TargetBound(ActiveRule))
-                    shortcutRule=ActiveRule;
                 result.Text=!snap.verified?"暂时无法选择通道，请按上方提示确认工程。":
                     snap.bankSize>8||snap.tracks.Length==0?"请核对控制器分组和工程。":
                     "勾选要控制的通道。选中多个后，可联动静音或互斥切换。";
@@ -1051,7 +1048,7 @@ sealed partial class SettingsWindow : Window
 
             if(cmd=="save"){
                 var saved=ReadJson(Config)??throw new IOException("没有找到保存后的配置。");
-                var rows=ParseRules(saved);
+                var rows=ParseRules(saved,normalizeOverlay:false);
                 // A second editor may have changed the file after the core saved it.
                 // A target-only comparison would accept stale hotkeys or overlay edits.
                 var requested=payload.rules.Prepend(payload).ToArray();

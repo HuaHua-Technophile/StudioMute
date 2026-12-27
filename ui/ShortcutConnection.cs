@@ -23,39 +23,27 @@ sealed partial class SettingsWindow
             throw new InvalidOperationException("原位置上的通道已变化。请在 Studio One 保存工程，再点「更改通道」重新选择。");
     }
 
-    Rule? shortcutRule;
-    FrameworkElement ConnectionAction(Rule rule){
-        if(!TargetBound(rule))return Note("请从当前工程重新选择通道。");
-        var connect=Btn("快捷键",()=>{
-            selected=all.IndexOf(rule);
-            shortcutRule=rule;
-            expandKeys=rule;
-            GoBinding();
-        });
-        ToolTipService.SetToolTip(connect,"连接 Studio One 并核对通道后设置快捷键。");
-        return ActionLabel(connect,"\uE765");
-    }
 
     StackPanel ShortcutPanel(Rule rule){
         var panel=Col();
-        if(shortcutRule!=rule||!TargetBound(rule)){
+        if(editingRule!=rule||!TargetBound(rule)){
             panel.Visibility=Visibility.Collapsed;
             return panel;
         }
         var view=shortcutView;
-        bool Current()=>!closing&&page==Desk&&view==shortcutView&&shortcutRule==rule;
+        bool Current()=>!closing&&page==Desk&&view==shortcutView&&editingRule==rule;
         var message=Note($"正在核对 {HostName(rule.host)} 的 Studio One…");
         panel.Children.Add(message);
         async Task Check(){
             try{
                 await VerifyShortcutTarget(rule);
                 if(!Current())return;
-                bool conflict=focusedConflict?.rule==rule;
+
                 var editor=ShortcutEditor(rule);
-                var fold=Foldout("快捷键（可选）",editor,conflict||expandKeys==rule||rule.Keys().Any(k=>k.Length>0),
-                    open=>expandKeys=open?rule:null,"快捷键 "+rule.label);
+
                 panel.Children.Clear();
-                panel.Children.Add(fold);
+                panel.Children.Add(Row(Icon("\uE765"),Text("快捷键（可选）",15,true)));
+                panel.Children.Add(editor);
             }catch(Exception ex){
                 if(!Current())return;
                 message.Text=ex.Message;
@@ -65,7 +53,7 @@ sealed partial class SettingsWindow
         _=Check();
         return panel;
     }
-    Rule? expandKeys;
+
     async Task VerifyEditedShortcuts(){
         var prior=configVersion==null?Array.Empty<Rule>():ParseRules(configVersion);
         for(int i=0;i<all.Count;i++){
@@ -80,7 +68,7 @@ sealed partial class SettingsWindow
                 if(!rule.enabled||old.enabled&&sameTarget)continue;
             }
             try{await VerifyShortcutTarget(rule);}
-            catch(Exception ex){shortcutRule=rule;throw new RuleIssue(i,Desk,$"「{rule.label}」未保存。{ex.Message}");}
+            catch(Exception ex){throw new RuleIssue(i,Desk,$"「{rule.label}」未保存。{ex.Message}");}
         }
     }
 }

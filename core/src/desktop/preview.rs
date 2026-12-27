@@ -118,7 +118,7 @@ impl Pending {
 
 // The generation is attached only to this preview. A deferred repaint cannot
 // apply a previous owner's drag to a new preview, even when HWNDs are reused.
-type DroppedPosition = (Vec<usize>, String, i32, i32);
+type DroppedPosition = (String, i32, i32);
 
 #[derive(Default)]
 pub(super) struct DragSink {
@@ -138,10 +138,8 @@ impl DragSink {
         }
     }
 
-    pub(super) fn record(&self, ids: Vec<usize>, screen: String, x: i32, y: i32) {
-        if ids.contains(&0)
-            && let Some(file) = &self.receipt
-        {
+    pub(super) fn record(&self, screen: String, x: i32, y: i32) {
+        if let Some(file) = &self.receipt {
             let data = json!({"screen":screen,"position":"top-left","x":x,"y":y}).to_string();
             if file
                 .parent()
@@ -151,7 +149,7 @@ impl DragSink {
                 diagnostic("preview position write failed");
             }
         }
-        *self.pending.borrow_mut() = Some((ids, screen, x, y));
+        *self.pending.borrow_mut() = Some((screen, x, y));
     }
 }
 pub(super) struct Session {
@@ -182,16 +180,14 @@ impl Drop for Session {
 }
 impl Session {
     pub(super) fn apply_drag(&mut self) -> bool {
-        let Some((ids, screen, x, y)) = self.drag.pending.borrow_mut().take() else {
+        let Some((screen, x, y)) = self.drag.pending.borrow_mut().take() else {
             return false;
         };
-        for i in ids {
-            if let Some(rule) = self.rules.get_mut(i) {
-                rule.position = "top-left".into();
-                rule.screen = screen.clone();
-                rule.x = x;
-                rule.y = y;
-            }
+        for rule in &mut self.rules {
+            rule.position = "top-left".into();
+            rule.screen = screen.clone();
+            rule.x = x;
+            rule.y = y;
         }
         true
     }
@@ -199,9 +195,6 @@ impl Session {
         now >= self.expires
             || (!self.process.is_null()
                 && unsafe { WaitForSingleObject(self.process, 0) } != WAIT_TIMEOUT)
-    }
-    pub(super) fn suppresses(&self, c: &Config) -> bool {
-        !c.id.is_empty() && self.rules.iter().any(|r| r.id == c.id)
     }
     pub(super) fn probe(&self, request: &Request, now: Instant) -> bool {
         self.owner == request.owner && self.token == request.token && !self.expired(now)
@@ -261,7 +254,7 @@ mod tests {
         Request::parse(v, None).unwrap()
     }
     #[test]
-    fn primary_drag_only_and_atomic_position_receipt() {
+    fn global_drag_and_atomic_position_receipt() {
         let dir = std::env::temp_dir().join(format!(
             "studiomute-preview-test-{}-{}",
             std::process::id(),
@@ -276,10 +269,8 @@ mod tests {
             receipt: Some(file.clone()),
             ..Default::default()
         };
-        sink.record(vec![1], "wrong".into(), 2, 3);
-        assert!(!file.exists());
-        sink.record(vec![0, 2], "mouse".into(), 40, 50);
-        sink.record(vec![0], "all".into(), 0, 8192);
+        sink.record("mouse".into(), 40, 50);
+        sink.record("all".into(), 0, 8192);
         assert_eq!(
             serde_json::from_slice::<Value>(&fs::read(&file).unwrap()).unwrap(),
             json!({"screen":"all","position":"top-left","x":0,"y":8192})
@@ -294,10 +285,12 @@ mod tests {
         Session::change(&mut active, req("preview", 1), now).unwrap();
         let sink = active.as_ref().unwrap().drag.clone();
         assert!(sink.receipt.is_none());
-        sink.record(vec![0], "mouse".into(), 310, 59);
+        sink.record("mouse".into(), 310, 59);
         Session::change(&mut active, req("preview-update", 1), now).unwrap();
         let p = active.as_mut().unwrap();
+        p.rules.push(Config::default());
         assert!(p.apply_drag());
+        assert_eq!(p.rules[1].x, 310);
         assert!(!p.apply_drag());
         let c = &p.rules[0];
         assert_eq!(
@@ -305,7 +298,7 @@ mod tests {
             ("mouse", "top-left", 310, 59)
         );
         Session::change(&mut active, req("preview", 2), now).unwrap();
-        sink.record(vec![0], "all".into(), 100, 200);
+        sink.record("all".into(), 100, 200);
         assert!(!active.as_mut().unwrap().apply_drag());
     }
     #[test]
@@ -313,14 +306,9 @@ mod tests {
         let now = Instant::now();
         let mut active = None;
         Session::change(&mut active, req("preview", 1), now).unwrap();
-        let rule = Config {
-            id: "1".to_owned(),
-            ..Config::default()
-        };
-        assert!(active.as_ref().unwrap().suppresses(&rule));
-        assert!(!active.as_ref().unwrap().suppresses(&Config::default()));
+        assert_eq!(active.as_ref().unwrap().rules[0].id, "1");
         Session::change(&mut active, req("preview", 2), now).unwrap();
-        assert!(!active.as_ref().unwrap().suppresses(&rule));
+        assert_eq!(active.as_ref().unwrap().rules[0].id, "2");
         assert!(Session::change(&mut active, req("preview-update", 1), now).is_err());
         Session::change(&mut active, req("preview-stop", 1), now).unwrap();
         assert!(active.is_some());

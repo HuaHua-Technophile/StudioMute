@@ -34,11 +34,12 @@ sealed partial class SettingsWindow
             try{pos=System.Text.Json.JsonSerializer.Deserialize<DragPosition>(ReadJson(claimed)??"",fileJson);}
             finally{File.Delete(claimed);}
             if(pos==null||pos.position!="top-left"||pos.x is <0 or >8192||pos.y is <0 or >8192||
-               pos.screen==null||pos.screen.Length>128||!rule.draggable||rule.through||rule.style=="edge"||!all.Contains(rule))return;
+               pos.screen==null||pos.screen.Length>128||!rule.draggable||rule.through||
+               (all.Count==1&&rule.style=="edge")||!all.Contains(rule))return;
             (rule.screen,rule.position,rule.x,rule.y)=(pos.screen,pos.position,pos.x,pos.y);
             draggedRule=rule;
             Mark();
-            if(page==Overlay&&rule==ActiveRule)Render();
+            if(page==Overlay&&rule==OverlaySettings)Render();
             result.Text=OnlyDragChanges(rule)?"位置已更新，预览结束时自动保存。":"位置已更新，请保存更改。";
         }catch(Exception ex){
             App.Log(ex,"preview position");
@@ -54,6 +55,7 @@ sealed partial class SettingsWindow
         var old=prior[all.IndexOf(rule)];
         (old.screen,old.position,old.x,old.y,old.draggable,old.through)=
             (rule.screen,rule.position,rule.x,rule.y,rule.draggable,rule.through);
+        Rule.ShareOverlay(prior);
         return System.Text.Json.JsonSerializer.Serialize(prior)==System.Text.Json.JsonSerializer.Serialize(all);
     }
 
@@ -98,7 +100,7 @@ sealed partial class SettingsWindow
     void StartPreview(){
         if(closing||busy||page!=Overlay||loadError!=null)return;
         draggedRule=null;
-        previewRule=ActiveRule;
+        previewRule=OverlaySettings;
         dragWatch.Start();
         previewRevision++;
         previewToken??=Guid.NewGuid().ToString("N");
@@ -110,7 +112,7 @@ sealed partial class SettingsWindow
     }
 
     void QueuePreviewUpdate(){
-        if(previewToken==null||page!=Overlay||previewRule!=ActiveRule)return;
+        if(previewToken==null||page!=Overlay||previewRule!=OverlaySettings)return;
         previewPending=true;
         if(!previewChanges.IsEnabled)previewChanges.Start();
     }

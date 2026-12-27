@@ -53,7 +53,7 @@ try
     var shared=new Rule {style="list", id="main"};
     var neighbor=shared.Copy();
     neighbor.id="other";neighbor.color="#123456";
-    Require(shared.SharesListSurface(neighbor), "separate row color shares list window");
+    neighbor.track=7;neighbor.label="independent";neighbor.toggleKey="F9";
     foreach(Action<Rule> edit in new Action<Rule>[] {
         r=>r.size++,r=>r.radius++,r=>r.opacity--,r=>r.animate=true,
         r=>r.draggable=true,r=>r.topmost=false,r=>r.through=false,r=>r.excludeCapture=true,
@@ -61,7 +61,11 @@ try
     {
         var separate=neighbor.Copy();
         edit(separate);
-        Require(!shared.SharesListSurface(separate), "preview does not suppress a separate list window");
+        Rule.ShareOverlay(new[]{shared,separate});
+        var expected=shared.Copy();
+        expected.id="other";expected.track=7;expected.label="independent";expected.toggleKey="F9";
+        Require(System.Text.Json.JsonSerializer.Serialize(separate)==System.Text.Json.JsonSerializer.Serialize(expected),
+            "shared overlay preserves control identity and shortcut");
     }
     var linked=new Rule{song="Project",track=2,trackId="A",tracks=[4],trackIds=["B"]};
     Require(linked.MatchesChannels((i,id)=>i==2?id=="A":i==4&&id=="B"),"all channel identities match");

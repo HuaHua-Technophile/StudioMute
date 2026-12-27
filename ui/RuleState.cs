@@ -61,6 +61,19 @@ sealed class Rule
     public bool advertise {get;set;}
     public Rule[] rules {get;set;}=[];
     public Rule Copy()=>JsonSerializer.Deserialize<Rule>(JsonSerializer.Serialize(this))!;
+    // The first row owns the global overlay. Keep the existing wire format so
+    // older readers also receive the same appearance for every control.
+    internal void CopyOverlayFrom(Rule source){
+        screen=source.screen;position=source.position;x=source.x;y=source.y;
+        mode=source.mode;style=source.style;duration=source.duration;
+        color=source.color;liveColor=source.liveColor;warnColor=source.warnColor;
+        opacity=source.opacity;size=source.size;radius=source.radius;
+        through=source.through;draggable=source.draggable;excludeCapture=source.excludeCapture;
+        topmost=source.topmost;animate=source.animate;
+    }
+    internal static void ShareOverlay(IReadOnlyList<Rule> rows){
+        for(int i=1;i<rows.Count;i++)rows[i].CopyOverlayFrom(rows[0]);
+    }
     public IEnumerable<string> Keys()=>[toggleKey,muteKey,liveKey,holdMuteKey,holdLiveKey];
 
     internal bool HasChannelIds()=>!string.IsNullOrWhiteSpace(song)&&!string.IsNullOrWhiteSpace(trackId)&&
@@ -72,14 +85,6 @@ sealed class Rule
         HasChannelIds()&&matches(track,trackId)&&tracks.Zip(trackIds,matches).All(ok=>ok);
 
     static (string screen,string position,int x,int y) LocationOf(Rule r)=>(r.screen,r.position,r.x,r.y);
-
-    // Keep in sync with can_group in core/src/desktop/overlay.rs. A preview
-    // suppresses every supplied rule ID, including those on separate surfaces.
-    internal bool SharesListSurface(Rule other) =>
-        style=="list" && other.style=="list" && LocationOf(this)==LocationOf(other) &&
-        excludeCapture==other.excludeCapture && topmost==other.topmost && through==other.through &&
-        draggable==other.draggable && size==other.size && radius==other.radius &&
-        opacity==other.opacity && animate==other.animate;
 
     // Validate the entire batch before mutating any editor object. Reordered or
     // removed draft rules must not receive a different rule's drag location.

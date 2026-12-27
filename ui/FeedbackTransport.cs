@@ -13,7 +13,7 @@ internal static class FeedbackTransport
 {
     internal const int Limit = 2000;
     internal const int MaxReplyBytes = 8192;
-    private const string Endpoint = "https://pc.hua31.com/api/feedback";
+    private const string Origin = "https://pc.hua31.com/";
     private static readonly Regex Link = new(@"https?://|www\.",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
     private static readonly Regex VersionPattern = new(@"\A[A-Za-z0-9][A-Za-z0-9. _+()-]{0,63}\z",
@@ -29,7 +29,7 @@ internal static class FeedbackTransport
         ConnectTimeout = TimeSpan.FromSeconds(8),
         PooledConnectionLifetime = TimeSpan.FromMinutes(5),
         MaxResponseHeadersLength = 16
-    }) { Timeout = Timeout.InfiniteTimeSpan };
+    }) { BaseAddress = new Uri(Origin), Timeout = Timeout.InfiniteTimeSpan };
 
     internal static int Count(string text) => text.EnumerateRunes().Count();
     internal static bool HasText(string text) => text.Any(c =>
@@ -57,7 +57,7 @@ internal static class FeedbackTransport
         {
             token.ThrowIfCancellationRequested();
             var payload = JsonSerializer.SerializeToUtf8Bytes(new { project = "studiomute", version, content }, JsonOptions);
-            using var request = new HttpRequestMessage(HttpMethod.Post, Endpoint);
+            using var request = new HttpRequestMessage(HttpMethod.Post, "/api/feedback");
             request.Content = new ByteArrayContent(payload);
             request.Content.Headers.ContentType = new("application/json");
             using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token)

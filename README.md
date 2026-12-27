@@ -3,7 +3,7 @@
 <a name="studiomute-062"></a>
 <div align="center">
 
-# StudioMute 0.9.34
+# StudioMute 0.9.35
 
 </div>
 
@@ -48,7 +48,7 @@ A channel binding links a computer and one or more mixer channels to optional sh
 3. In Studio One, add **KORG nanoKONTROL 2** under External Devices. Select **StudioMute B** for both Receive From and Send To. The controller owns A. If another control surface already drives this bank, check its placement before making changes. Never change a working performance setup mid-show.
 4. Choose the desired channels in the active remote bank (up to eight). Verify the actual M button in a test song. Display labels have no effect on routing. Recheck after reordering, hiding tracks, changing banks or songs. Select the host to read the saved song, inspect its routing and bind one channel by its UID.
 5. For a separate cue output, check **Cue mix mute follows channel** in Studio One. This setting affects other cue mixes as well. Independent routing, hardware monitoring and other inputs may still carry sound. Confirm each destination separately.
-6. In **控制面板**, connect to Studio One and open **快捷键** under a bound rule. All five key slots start empty. Choose channels from the verified project first. Opening the shortcut editor checks the running Studio One host. Channel IDs must still match the active saved song. Saving new bindings checks the connection again. Existing shortcuts are retained. F12 is reserved. Shortcut dispatch is suppressed while a recording field has focus. Configure monitor, position, margin, opacity, size, background and visibility in **状态浮窗**. Preview does not send MIDI.
+6. In **控制面板**, connect to Studio One and choose **编辑** on a rule to see its channels and shortcuts. All five key slots start empty. Choose channels from the verified project first. Opening the shortcut editor checks the running Studio One host. Channel IDs must still match the active saved song. Saving new bindings checks the connection again. Existing shortcuts are retained. F12 is reserved. Shortcut dispatch is suppressed while a recording field has focus. Configure monitor, position, margin, opacity, size, background and visibility in **状态浮窗**. Preview does not send MIDI.
 7. Enable the desired rules and choose **保存更改** or press Ctrl+S. Use **撤销更改** to reload saved rules. Appearance and startup preferences are independent. Close the settings window while keeping the tray process running. Double-click the tray icon for settings or right-click to quit. Settings persist in %APPDATA%/StudioMute/config.json. Opening Settings starts the saved listener or reuses the existing one. With no valid configuration the tray stays idle. Closing Settings leaves the listener running. Use the tray exit command to close both. No startup entry is added automatically.
 
 ## Editing and troubleshooting
@@ -56,7 +56,7 @@ A channel binding links a computer and one or more mixer channels to optional sh
 - To remove a binding, including the last one, select **编辑 → 移除 → 确认移除** and then **保存更改**. Use **撤销更改** before saving to restore the saved list. The Studio One song and mixer channels are untouched.
 
 - **采用建议** fills a shortcut that is unused in your rules. Saving checks Windows registration. If registration fails, Settings takes you to the conflicting field. **选取应用** lists applications with windows in your session.
-- **状态浮窗** lets you choose when and where to display the indicator, its style and its size. Use **预览** to check your changes before saving.
+- **状态浮窗** applies to every rule on this computer. Existing configurations use the overlay settings of the first rule. Multiple controls share a list with separate name and status columns. Choose when and where to display the indicator, its style and its size. Use **预览** to check your changes before saving.
 - If another settings window changed the rules, use **重新读取绑定** to reload them. Unsaved edits require explicit discard. Returning all rule values to their original settings removes the save prompt.
 - Use **检查状态** on a saved, enabled rule for a read-only check. The suggested step depends on the host, project and MIDI feedback. **反馈此问题** opens a local draft for review. It preserves existing text and does not send an issue.
 
@@ -64,7 +64,7 @@ A channel binding links a computer and one or more mixer channels to optional sh
 
 Open **反馈与日志** in Settings or right-click the tray icon and choose the same item. Version, edition and the GitHub link are under **关于 StudioMute** below the logs. Describe the problem and review **反馈预览**. The optional summary classifies up to 50 recent entries per log into event counts and a short sequence of events. It omits raw log text. Your description is included as typed, so remove private details before sharing.
 
-Choose **发送给作者** to send the preview directly to the author's private project inbox at `https://pc.hua31.com/api/feedback`. The request contains the project identifier `studiomute`, the app version and the preview text. The log summary is off by default. The complete text may contain up to 2,000 Unicode code points and three links. If delivery fails, keep the window open to retry or use **另存为文本…**. **仅复制** also works offline. No GitHub account or browser is required.
+Choose **发送给作者** to send the preview directly to the author's private project inbox. The request contains the project identifier `studiomute`, the app version and the preview text. The log summary is off by default. The complete text may contain up to 2,000 Unicode code points and three links. If delivery fails, keep the window open to retry or use **另存为文本…**. **仅复制** also works offline. No GitHub account or browser is required.
 
 **自动上报脱敏错误** is on by default. Disable it on **反馈与日志** to stop automatic reports and clear pending markers. The setting is shared by the current user's installed app and core. Portable copies use their own data folder. Changing it does not retract previously sent reports.
 
@@ -78,7 +78,7 @@ Open **外观设置** to select **跟随系统**, **浅色** or **深色**. Each
 
 **桌面透视** starts with 50% transparency and medium blur. Change **背景透明度** to reveal more or less of the desktop and windows behind StudioMute. **背景模糊** changes the blur independently. Choose **关闭** for a sharp view. Windows composition handles this without screen capture.
 
-**自定义图片** displays a local JPEG, PNG or BMP (up to 32 MiB, 48 megapixels and 16,384 pixels per side). **图片透明度** reveals the solid background color. The desktop and blur are disabled in this mode. **清除图片** returns to desktop mode and leaves the original file intact.
+**自定义图片** displays a local JPEG, PNG or BMP (up to 32 MiB, 48 megapixels and 16,384 pixels per side). **图片透明度** reveals the solid background color. **图片模糊** adjusts the image independently from 0 (sharp) to 100. Desktop blur is suspended while the picture is shown. **清除图片** returns to desktop mode and leaves the original file intact.
 
 ### Overlay preview
 

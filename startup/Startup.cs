@@ -381,6 +381,6 @@ sealed class Startup : ServiceBase {
             if(a.Length==3&&(a[0]=="install"||a[0]=="remove")){Admin(a[0]=="install",a[1],role);return 0;}
             if(a.Length==4&&a[0]=="service"){Run(new Startup(a[1],Encoding.Unicode.GetString(Convert.FromBase64String(a[2])),role));return 0;}
             return 32;
-        }catch(Exception e){Console.Error.WriteLine(e.Message);return 40;}
+        }catch(Exception e){Console.Error.WriteLine(e.GetType().Name);return 40;}
     }
 }
