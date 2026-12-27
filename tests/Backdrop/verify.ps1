@@ -1,9 +1,9 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-Verify desktop transmission and picture contrast at every blur preset.
+Verify desktop blur and the independent, opaque custom-picture mode.
 .EXAMPLE
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/Backdrop/verify.ps1 -Zip release/StudioMute-0.9.3-Portable-x64.zip
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/Backdrop/verify.ps1 -Zip release/StudioMute-0.9.31-Portable-x64.zip
 .NOTES
 Use an interactive Windows desktop with transparency enabled and a trusted local portable build.
 This test temporarily puts two windows on top. Only sample points belonging to the test window
@@ -113,7 +113,7 @@ try{
  for($y=0;$y -lt 960;$y+=96){$g.FillRectangle([Drawing.Brushes]::Red,0,$y,1600,48)}
  $bitmap.Save($pic,[Drawing.Imaging.ImageFormat]::Png)
 }finally{$g.Dispose();$bitmap.Dispose()}
-$seed=@{appearanceVersion=5;theme='default';background='solid';clearOpacity=0;imagePath=$pic;opacity=50;blurLevel=0}|ConvertTo-Json -Compress
+$seed=@{appearanceVersion=5;theme='default';imagePath=$pic;opacity=50}|ConvertTo-Json -Compress
 
 $env:TEMP=$env:TMP=$run
 try{
@@ -129,7 +129,7 @@ try{
  $script:values=@{}
  $buttons=$u.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition) |
   Where-Object {$_.Current.ClassName -eq 'Button'} | ForEach-Object {$_.Current.Name}
- foreach($old in 'OLED 黑','亚克力','云母','纯色','透明'){
+ foreach($old in 'OLED 黑','亚克力','云母','纯色','透明','极光','冰川','晚霞'){
   if($old -in $buttons){throw "retired appearance option still present: $old"}
  }
  Select-BackdropOption 浅色 theme light
@@ -141,49 +141,44 @@ try{
  if($lightProfile.clearOpacity -ne 75){throw 'light theme lost its background transparency'}
  Select-BackdropOption 跟随系统 theme default
  $defaultProfile=Get-Content $pref -Raw -Encoding utf8|ConvertFrom-Json
- if($defaultProfile.clearOpacity -ne 0 -or $defaultProfile.background -ne 'solid' -or $defaultProfile.imagePath -ne $pic -or $defaultProfile.opacity -ne 50){throw 'default theme lost its background settings'}
+ if($defaultProfile.clearOpacity -ne 35 -or $defaultProfile.background -ne 'solid' -or $defaultProfile.imagePath -ne $pic -or $defaultProfile.opacity -ne 50){throw 'default theme lost its background settings'}
+ if($defaultProfile.blurLevel -ne 2){throw 'desktop must default to medium blur'}
  Set-BackdropSlider 背景透明度 100 clearOpacity 0
  $keys=@('关闭','轻度','中度','强烈')
- foreach($group in 'desktop','art','opaque','pic','picFull'){
-  switch($group){
-   art {Select-BackdropOption 极光 background aurora;Set-BackdropSlider 图片透明度 100 opacity 0;Set-BackdropSlider 图片透明度 50 opacity 50}
-   opaque {Set-BackdropSlider 图片透明度 0 opacity 100}
-   pic {Select-BackdropOption 使用上次图片 background image;Set-BackdropSlider 图片透明度 50 opacity 50}
-   picFull {Set-BackdropSlider 图片透明度 0 opacity 100}
-  }
-  foreach($i in 0..3){
-   Select-BackdropOption $keys[$i] blurLevel $i
-   $state=Get-Content $pref -Encoding utf8 -Raw|ConvertFrom-Json
-   $expected=if($group -in 'opaque','picFull'){100}else{50}
-   if($state.clearOpacity -ne 0 -or $state.opacity -ne $expected){throw "opacity preference changed $group$i"}
-   Measure-Backdrop "$group$i"
-  }
+ $last=1000
+ foreach($i in 0..3){
+  Select-BackdropOption $keys[$i] blurLevel $i
+  Confirm-BackdropState clearOpacity 0
+  Measure-Backdrop "desktop$i"
+  $r=$values["desktop$i"]
+  if($r[0] -lt 180 -or [math]::Abs($r[0]-$values.desktop0[0]) -gt 4){throw "desktop transmission failed level $i"}
+  $score=($r[1]+$r[2]+$r[3])/$r[0]
+  if($score -ge $last){throw "desktop contrast did not decrease at level $i"}
+  $last=$score
  }
+ # Start with the strongest blur to catch accidental desktop bleed-through.
+ Select-BackdropOption 自定义图片 background image
+ $visible=$u.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition) |
+  Where-Object {!$_.Current.IsOffscreen} | ForEach-Object {$_.Current.Name}
+ foreach($name in '背景透明度','轻度','中度','强烈'){
+  if($name -in $visible){throw "desktop option in picture mode: $name"}
+ }
+ foreach($alpha in 0,50,100){
+  Set-BackdropSlider 图片透明度 (100-$alpha) opacity $alpha
+  Measure-Backdrop "picture$alpha"
+  if($values["picture$alpha"][0] -gt 4){throw "desktop leaked through image at opacity $alpha"}
+ }
+ if($values.picture100[5] -lt 8 -or $values.picture100[5] -le $values.picture50[5] -or $values.picture50[5] -le $values.picture0[5]){throw 'custom image opacity did not change stripe contrast'}
+ Select-BackdropOption 桌面透视 background solid
+ Confirm-BackdropState blurLevel 3
  Select-BackdropOption 关闭 blurLevel 0
- Select-BackdropOption 无 background solid
  Measure-Backdrop 'restore'
- if($values.desktop0[0] -lt 180 -or $values.restore[1] -lt 180){throw 'clear not visible'}
- foreach($group in 'desktop','art','opaque','pic','picFull'){
-  $dc=$values["$group" + "0"][0]
-  $last=1000
-  foreach($i in 0..3){
-   $r=$values["$group$i"]
-   if([math]::Abs($r[0]-$dc) -gt 4){throw "opacity changed $group$i dc=$($r[0]) baseline=$dc"}
-   if($group -in 'opaque','picFull'){
-    if($r[0] -gt 4){throw "opaque picture leaks desktop $group$i"}
-   }else{
-    if($r[0] -lt 25){throw "desktop hidden $group$i"}
-    $score=($r[1]+$r[2]+$r[3])/$r[0]
-    if($score -ge $last){throw "desktop contrast did not decrease $group$i"}
-    $last=$score
-   }
-  }
-  if($group -in 'art','pic'){foreach($i in 0..3){if([math]::Abs($values["$group$i"][0]-127.5) -gt 4.5){throw "50% transmission failed $group$i expected 127.5 +/- 4.5"}}}
-  if($group -in 'pic','picFull'){
-   $c=0..3|ForEach-Object {$values["$group$_"][5]}
-   if($c[0] -lt 8 -or $c[1] -ge $c[0] -or $c[2] -ge $c[1] -or $c[3] -ge $c[2]){throw "image chroma failed $group $c"}
-  }
- }
+ if($values.restore[1] -lt 180){throw 'clear desktop not restored'}
+ Select-BackdropOption 自定义图片 background image
+ Measure-Backdrop 'pictureNoBlur'
+ if($values.pictureNoBlur[0] -gt 4 -or [math]::Abs($values.pictureNoBlur[5]-$values.picture100[5]) -gt 3){throw 'desktop blur changed custom image'}
+ Select-BackdropOption 清除图片 background solid
+ Confirm-BackdropState imagePath ''
  "PASS pid=$($p.Id)"
 }finally{
  if($f){$f.Dispose()}

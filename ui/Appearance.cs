@@ -9,7 +9,6 @@ namespace StudioMute;
 sealed partial class SettingsWindow
 {
     static readonly string[] ThemeKeys=["default","light","dark"];
-    static readonly string[] SceneKeys=["solid","aurora","ice","sunset","image"];
     const int AppearanceVersion=5;
     readonly DispatcherTimer appearanceTimer=new(){Interval=TimeSpan.FromMilliseconds(260)};
     StackPanel ruleActions=null!;
@@ -19,8 +18,9 @@ sealed partial class SettingsWindow
         if(personal.theme=="oled")personal.theme="dark";
         if(!ThemeKeys.Contains(personal.theme))personal.theme="default";
         personal.backgrounds=(personal.backgrounds??new()).Where(p=>ThemeKeys.Contains(p.Key)&&p.Value!=null)
-            .ToDictionary(p=>p.Key,p=>p.Value);
-        if(personal.appearanceVersion<AppearanceVersion){
+            .ToDictionary(p=>p.Key,p=>p.Value.background is "solid" or "image"
+                ?p.Value:p.Value with {background="solid",clearOpacity=35,blurLevel=2});
+        if(preferenceVersion!=null&&personal.appearanceVersion<AppearanceVersion){
             if(personal.background=="clear"){
                 personal.background="solid";
                 personal.opacity=0;
@@ -36,8 +36,8 @@ sealed partial class SettingsWindow
                 int oldBlur=personal.background=="solid"?0:personal.blur??28;
                 personal.blurLevel=oldBlur>15?3:oldBlur>6?2:oldBlur>0||!opaque?1:0;
             }
-            personal.appearanceVersion=AppearanceVersion;
         }
+        personal.appearanceVersion=Math.Max(personal.appearanceVersion,AppearanceVersion);
         personal.material=null;
         personal.tintOpacity=personal.blur=null;
         NormalizeBackground();
@@ -58,7 +58,11 @@ sealed partial class SettingsWindow
         Render();
     }
     void NormalizeBackground(){
-        if(!SceneKeys.Contains(personal.background))personal.background="aurora";
+        if(personal.background is not ("solid" or "image")){
+            personal.background="solid";
+            personal.clearOpacity=35;
+            personal.blurLevel=2;
+        }
         personal.opacity=Math.Clamp(personal.opacity,0,100);
         personal.blurLevel=Math.Clamp(personal.blurLevel,0,3);
         personal.clearOpacity=Math.Clamp(personal.clearOpacity,0,100);
@@ -67,8 +71,10 @@ sealed partial class SettingsWindow
         if(!LocalImage(personal.imagePath)){
             personal.imagePath="";
             if(personal.background=="image"){
-                personal.background="aurora";
-                result.Text="背景图片不可用，已切换为极光。";
+                personal.background="solid";
+                personal.clearOpacity=35;
+                personal.blurLevel=2;
+                result.Text="背景图片不可用，已恢复桌面透视。";
             }
         }
     }
@@ -123,7 +129,7 @@ sealed partial class SettingsWindow
         }catch(Exception ex){if(!closing&&revision==pictureRevision&&page==Appearance)result.Text="无法载入背景。"+ex.Message;}
         finally{choosingFile=false;}
     }
-    static Grid AppearanceOptions(string[] names,int index,Action<int> changed,UIElement[]? samples=null,int transient=-1){
+    static Grid AppearanceOptions(string[] names,int index,Action<int> changed,int transient=-1){
         var grid=new Grid{ColumnSpacing=6};
         var buttons=new List<Button>();
         var labels=new List<TextBlock>();
@@ -146,25 +152,11 @@ sealed partial class SettingsWindow
             b.HorizontalContentAlignment=HorizontalAlignment.Stretch;
             var text=Text(names[i],14,true);labels.Add(text);
             text.HorizontalAlignment=HorizontalAlignment.Center;
-            if(samples==null)b.Content=text;
-            else{
-                var preview=new Grid{Height=30};
-                preview.Children.Add(samples[i]);
-                var tile=Col(preview,text);
-                tile.Spacing=5;
-                b.Content=tile;
-            }
+            b.Content=text;
             AutomationProperties.SetName(b,names[i]);
             Grid.SetColumn(b,i);grid.Children.Add(b);buttons.Add(b);
         }
         Select(index);return grid;
-    }
-    static Border Sample(uint left,uint right){
-        static Windows.UI.Color Rgb(uint c)=>Windows.UI.Color.FromArgb(255,(byte)(c>>16),(byte)(c>>8),(byte)c);
-        var brush=new LinearGradientBrush{StartPoint=new(0,0),EndPoint=new(1,.8)};
-        brush.GradientStops.Add(new(){Color=Rgb(left),Offset=0});
-        brush.GradientStops.Add(new(){Color=Rgb(right),Offset=1});
-        return new Border{Background=brush,CornerRadius=new CornerRadius(5)};
     }
     // Keep option labels aligned even when switching between different theme profiles.
     static Grid AppearanceLine(string title,string glyph,FrameworkElement content){
@@ -220,47 +212,49 @@ sealed partial class SettingsWindow
         area.Children.Add(GlassStatus);
         area.Children.Add(PageBar(AppearanceLine("界面主题","\uE790",
             AppearanceOptions(["跟随系统","浅色","深色"],Array.IndexOf(ThemeKeys,personal.theme),SwitchTheme))));
-        var clear=MakeSlider("背景透明度",100-personal.clearOpacity,100,"%",v=>personal.clearOpacity=100-v);
-        var settings=PageBar(TintControls(),clear);
-        var imageName=Note("");
+        bool imageMode=personal.background=="image";
+        var modes=AppearanceOptions(["桌面透视","自定义图片"],imageMode?1:0,i=>{
+            if((i==1)==imageMode)return;
+            if(i==1&&!LocalImage(personal.imagePath)){ChooseImage();return;}
+            pictureRevision++;
+            personal.background=i==1?"image":"solid";
+            UpdateAppearance();
+            Render();
+        },transient:1);
+        var imageName=Note(Path.GetFileName(personal.imagePath));
         imageName.TextWrapping=TextWrapping.NoWrap;
         imageName.TextTrimming=TextTrimming.CharacterEllipsis;
-        var useImage=Btn("使用上次图片",()=>{
-            if(!LocalImage(personal.imagePath)){ChooseImage();return;}
+        ToolTipService.SetToolTip(imageName,imageName.Text);
+        var replace=Btn("更换图片",ChooseImage);
+        ToolTipService.SetToolTip(replace,"选择本地 JPG、PNG 或 BMP 图片，最大 32 MB。");
+        var forget=Btn("清除图片",()=>{
             pictureRevision++;
-            personal.background="image";
-            UpdateAppearance();Render();
+            personal.imagePath="";
+            personal.background="solid";
+            UpdateAppearance();
+            Render();
         });
+        ToolTipService.SetToolTip(forget,"清除当前主题的图片设置，保留原文件。");
+        var file=DetailActions(imageName,Row(replace,forget));
+        file.Visibility=personal.imagePath.Length>0?Visibility.Visible:Visibility.Collapsed;
+        var mode=PageBar(AppearanceLine("窗口背景","\uE91B",modes),file);
+        var clear=MakeSlider("背景透明度",100-personal.clearOpacity,100,"%",v=>personal.clearOpacity=100-v);
         var opacity=MakeSlider("图片透明度",100-personal.opacity,100,"%",v=>personal.opacity=100-v);
-        var scenes=AppearanceOptions(["无","极光","冰川","晚霞","自定义"],Array.IndexOf(SceneKeys,personal.background),
-            i=>{
-                if(i==4){ChooseImage();return;}
-                pictureRevision++;
-                personal.background=SceneKeys[i];
-                UpdateAppearance();
-                OnBackgroundAvailabilityChanged(wasHigh,transparentAvailable);
-            },[Sample(0x444E60,0x444E60),Sample(0x4FDCC3,0x455DC2),Sample(0xD3F6FF,0x7894B9),
-               Sample(0xFFCA85,0xA34C92),Icon("\uE710")],transient:4);
-        var picture=PageBar(Split(InlineSection("背景图片",imageName,"\uE91B"),useImage),scenes,opacity);
+        ToolTipService.SetToolTip(opacity,"调高图片透明度可露出背景色，不会透出其他窗口。");
         var levels=AppearanceOptions(["关闭","轻度","中度","强烈"],personal.blurLevel,i=>{
             personal.blurLevel=i;
             UpdateAppearance();
         });
-        var blur=PageBar(AppearanceLine("背景模糊","\uE81E",levels));
-        ToolTipService.SetToolTip(blur,"同时模糊桌面和图片，透明度不变。");
+        var blur=AppearanceLine("背景模糊","\uE81E",levels);
+        ToolTipService.SetToolTip(blur,"模糊窗口后方的桌面和程序，保持背景透明度不变。");
+        var settings=PageBar(TintControls(),clear,blur,opacity);
+        area.Children.Add(mode);
         area.Children.Add(settings);
-        area.Children.Add(picture);
-        area.Children.Add(blur);
         static Visibility Show(bool on)=>on?Visibility.Visible:Visibility.Collapsed;
         void Sync(bool high,bool available){
-            settings.Visibility=Show(!high);
-            picture.Visibility=Show(!high);
-            clear.Visibility=Show(available);
-            blur.Visibility=Show(!high&&available);
-            opacity.Visibility=Show(personal.background!="solid");
-            useImage.Visibility=Show(personal.background!="image"&&personal.imagePath.Length>0);
-            imageName.Text=personal.background=="image"?"已选图片 · "+Path.GetFileName(personal.imagePath):"本地 JPG、PNG 或 BMP，最大 32 MB";
-            ToolTipService.SetToolTip(imageName,imageName.Text);
+            mode.Visibility=settings.Visibility=Show(!high);
+            clear.Visibility=blur.Visibility=Show(!imageMode&&available);
+            opacity.Visibility=Show(imageMode);
         }
         refreshBackground=Sync;
         settings.Unloaded+=(_,_)=>{if(refreshBackground==Sync)refreshBackground=null;};

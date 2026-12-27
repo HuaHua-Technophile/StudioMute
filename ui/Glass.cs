@@ -6,7 +6,6 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
-using Microsoft.UI.Xaml.Shapes;
 using System.Runtime.InteropServices;
 using System.Globalization;
 using Windows.Foundation;
@@ -18,7 +17,7 @@ namespace StudioMute;
 
 sealed partial class SettingsWindow
 {
-    // One post-composite Gaussian effect for the entire transparent background.
+    // Desktop blur levels, independent of the XAML tint.
     static float PresetSigma(int level)=>level switch { 1=>4f,2=>14f,3=>32f,_=>0f };
     ClearMaterial? clearMaterial;
     bool glassClosed,queued,themeDirty;
@@ -40,8 +39,6 @@ sealed partial class SettingsWindow
         set {((TextBlock)GlassStatus.Child).Text=value;GlassStatus.Visibility=value.Length==0?Visibility.Collapsed:Visibility.Visible;}
     }
     bool attached;
-
-    readonly Grid artwork=new(){IsHitTestVisible=false};
 
     void ScheduleGlass(bool theme=false){
         themeDirty|=theme;
@@ -122,20 +119,7 @@ sealed partial class SettingsWindow
         menu.Resources["NavigationViewDefaultPaneBackground"]=paneShade;
 
         root.Background=backing;
-        root.Children.Add(artwork);
-        surface.SizeChanged+=(_,_)=>{
-            if(clearMaterial==null||surface.Children.Count==0||surface.Children[0] is Image)return;
-            resizePicture.Stop();
-            resizePicture.Start();
-        };
-        resizePicture.Tick+=(_,_)=>{
-            resizePicture.Stop();
-            if(clearMaterial!=null&&surface.Children.Count>0&&surface.Children[0] is not Image){
-                rasterOwner=null;
-                ScheduleGlass();
-            }
-        };
-        artwork.Children.Add(surface);
+        root.Children.Add(surface);
         root.Children.Add(menu);
         nint hwnd=WinRT.Interop.WindowNative.GetWindowHandle(this);
         backgroundProc=HandleBackground;
@@ -151,7 +135,7 @@ sealed partial class SettingsWindow
         root.ActualThemeChanged+=(_,_)=>ScheduleGlass(true);
         Closed+=(_,_)=>{
             glassClosed=true;
-            resizePicture.Stop();
+
             if(attached)RemoveWindowSubclass(hwnd,backgroundProc,1);
             surface.Children.Clear();
         };
@@ -198,7 +182,7 @@ sealed partial class SettingsWindow
         uint.TryParse(value.AsSpan(1),NumberStyles.AllowHexSpecifier,CultureInfo.InvariantCulture,out var rgb)
             ? Ink(rgb) : fallback;
 
-    // The live desktop and picture share one Windows.UI.Composition graph.
+    // Desktop-only material for transparent mode.
     sealed class ClearMaterial(nint hwnd,Action failed,Action refresh) : SystemBackdrop {
         [StructLayout(LayoutKind.Sequential)]
         struct Options { public int size,type,apartment; }
@@ -211,15 +195,6 @@ sealed partial class SettingsWindow
         Windows.UI.Composition.CompositionColorBrush? clear;
         Wuc.CompositionEffectBrush? blur;
         Wuc.CompositionBackdropBrush? host;
-        Wuc.CompositionColorBrush? tint;
-        Wuc.CompositionSurfaceBrush? picture;
-        Wuc.CompositionDrawingSurface? pixels;
-        BackdropPixels? uploader;
-        public void ReleaseUploader(){
-            try{uploader?.Dispose();}
-            catch(Exception ex){App.TraceEvent("artwork release",ex.HResult.ToString("X"));}
-            uploader=null;
-        }
         bool enabled,unavailable;
         const int UseHostBackdropBrush=17;
         [DllImport("dwmapi.dll")]
@@ -228,10 +203,6 @@ sealed partial class SettingsWindow
         void ReleaseBlur(){
             blur?.Dispose();
             blur=null;
-            tint?.Dispose();
-            tint=null;
-            picture?.Dispose();
-            picture=null;
             ReleaseHost();
         }
 
@@ -245,93 +216,45 @@ sealed partial class SettingsWindow
             }
         }
 
-        public bool Connected=>active!=null;
         public void Reset(){
             try{if(active!=null)active.SystemBackdrop=clear;}
             catch(Exception){failed();}
             ReleaseBlur();
         }
-        public void ReplacePicture(int width=0,int height=0,Windows.Storage.Streams.IBuffer? data=null){
-            var next=data!=null&&compositor!=null
-                ?(uploader??=new BackdropPixels(compositor)).Upload(width,height,data):null;
-            try{if(picture!=null)picture.Surface=next;}
-            catch{next?.Dispose();throw;}
-            var old=pixels;
-            pixels=next;
-            old?.Dispose();
-        }
-
-        void CreateGraph(Wuc.Compositor c){
-            // Source-over order: the live desktop, an optional solid tint, then
-            // one flattened picture. Its single opacity node precedes the filter.
-            using var opacity=new OpacityEffect {
-                Name="Image",Opacity=1,Source=new Wuc.CompositionEffectSourceParameter("art")
-            };
-            using var composite=new CompositeEffect {
-                Mode=Microsoft.Graphics.Canvas.CanvasComposite.SourceOver,
-                Sources={
-                    new Wuc.CompositionEffectSourceParameter("desktop"),
-                    new Wuc.CompositionEffectSourceParameter("tint"),
-                    opacity
-                }
-            };
-            using var effect=new GaussianBlurEffect {
-                Name="Frost",BlurAmount=0,BorderMode=EffectBorderMode.Hard,Source=composite
-            };
-            using var factory=c.CreateEffectFactory(effect,new[]{"Frost.BlurAmount","Image.Opacity"});
-            tint=c.CreateColorBrush(Colors.Transparent);
-            picture=c.CreateSurfaceBrush();
-            picture.Stretch=Wuc.CompositionStretch.UniformToFill;
-            picture.HorizontalAlignmentRatio=picture.VerticalAlignmentRatio=0.5f;
-            picture.Surface=pixels;
-            blur=factory.CreateBrush();
-            blur.SetSourceParameter("tint",tint);
-            blur.SetSourceParameter("desktop",clear);
-            blur.SetSourceParameter("art",pixels==null?clear:picture);
-        }
-
-        public bool SetLayers(float amount,Color color,float opacity){
+        // Only the live desktop goes through the blur brush. The XAML root
+        // paints its tint or opaque picture separately, above the backdrop.
+        public bool SetBlur(float amount){
             if(active==null||compositor==null)return true;
-            if(amount<=0)unavailable=false;
+            if(amount<=0){
+                Reset();
+                unavailable=false;
+                return true;
+            }
+            if(unavailable)return false;
             try{
-                if(amount==0&&pixels==null&&color.A==0){
-                    active.SystemBackdrop=clear;
-                    ReleaseBlur();
-                    return true;
+                if(blur==null){
+                    int on=1;
+                    Marshal.ThrowExceptionForHR(DwmSetWindowAttribute(hwnd,UseHostBackdropBrush,ref on,sizeof(int)));
+                    enabled=true;
+                    host=compositor.CreateHostBackdropBrush();
+                    using var effect=new GaussianBlurEffect{
+                        Name="Frost",BlurAmount=amount,BorderMode=EffectBorderMode.Hard,
+                        Source=new Wuc.CompositionEffectSourceParameter("desktop")
+                    };
+                    using var factory=compositor.CreateEffectFactory(effect,new[]{"Frost.BlurAmount"});
+                    blur=factory.CreateBrush();
+                    blur.SetSourceParameter("desktop",host);
                 }
-                if(blur==null)CreateGraph(compositor);
-                bool useDesktop=amount>0&&color.A<255;
-                if(useDesktop&&host==null&&!unavailable){
-                    try{
-                        int on=1;
-                        Marshal.ThrowExceptionForHR(DwmSetWindowAttribute(hwnd,UseHostBackdropBrush,ref on,sizeof(int)));
-                        enabled=true;
-                        host=compositor.CreateHostBackdropBrush();
-                        blur!.SetSourceParameter("desktop",host);
-                    }catch(Exception ex){
-                        unavailable=true;
-                        ReleaseHost();
-                        App.TraceEvent("desktop blur",ex.HResult.ToString("X"));
-                    }
-                }
-                if(!useDesktop&&host!=null){
-                    blur!.SetSourceParameter("desktop",clear);
-                    ReleaseHost();
-                }
-                tint!.Color=color;
-                blur!.SetSourceParameter("art",pixels==null?clear:picture);
-                blur.Properties.InsertScalar("Image.Opacity",opacity);
-                blur.Properties.InsertScalar("Frost.BlurAmount",useDesktop&&unavailable?0:amount);
+                blur.Properties.InsertScalar("Frost.BlurAmount",amount);
                 active.SystemBackdrop=blur;
-                return !useDesktop||!unavailable;
+                return true;
             }catch(Exception ex){
-                App.Log(ex,"composition graph");
-                try{active.SystemBackdrop=clear;}catch(Exception){failed();}
-                ReleaseBlur();
-                throw;
+                App.Log(ex,"desktop blur");
+                unavailable=true;
+                Reset();
+                return false;
             }
         }
-
         protected override void OnTargetConnected(ICompositionSupportsSystemBackdrop target,XamlRoot root) {
             base.OnTargetConnected(target,root);
             try {
@@ -362,9 +285,6 @@ sealed partial class SettingsWindow
             catch(Exception ex){App.TraceEvent("transparent detach",ex.GetType().Name);}
             finally{
                 ReleaseBlur();
-                pixels?.Dispose();
-                pixels=null;
-                ReleaseUploader();
                 clear?.Dispose();
                 clear=null;
                 compositor?.Dispose();
@@ -376,8 +296,6 @@ sealed partial class SettingsWindow
 
     void DetachBackground(){
         clearMaterial=null;
-        rasterOwner=null;
-        rasterSource=null;
         if(SystemBackdrop!=null)SystemBackdrop=null;
         if(clearFrame)SetClearFrame(false);
     }
@@ -395,7 +313,7 @@ sealed partial class SettingsWindow
                 clearMaterial=new ClearMaterial(WinRT.Interop.WindowNative.GetWindowHandle(this),()=>{
                     transparentFailed=true;
                     ScheduleGlass();
-                },()=>{rasterOwner=null;ScheduleGlass();});
+                },()=>ScheduleGlass());
                 SystemBackdrop=clearMaterial;
                 SetClearFrame(true);
             }
@@ -409,15 +327,6 @@ sealed partial class SettingsWindow
         OnBackgroundAvailabilityChanged(wasHigh,transparentAvailable);
     }
 
-    long imageGeneration;
-    bool imageReady;
-    readonly DispatcherTimer resizePicture=new(){Interval=TimeSpan.FromMilliseconds(160)};
-    ClearMaterial? rasterOwner;
-    UIElement? rasterSource;
-    string renderError="";
-
-    // Decode the local file directly. A hidden XAML Image can return an empty
-    // RenderTargetBitmap before the first layout or on material changes.
     static async Task<WriteableBitmap> DecodeArtwork(string path){
         if(!LocalImage(path))throw new IOException("Invalid artwork path.");
         using var source=File.OpenRead(path);
@@ -438,159 +347,57 @@ sealed partial class SettingsWindow
         return bitmap;
     }
 
-    // Render only the artwork subtree. A live monitor, another HWND,
-    // the navigation pane and text never participate in this one-off upload.
-    async void UpdatePicture(ClearMaterial target){
-        if(!target.Connected)return;
-        UIElement? source=imageReady?surface.Children.FirstOrDefault():null;
-        if(rasterSource==source&&rasterOwner==target)return;
-        rasterSource=source;
-        rasterOwner=target;
-        var generation=++imageGeneration;
-        renderError="";
-        bool Valid()=>generation==imageGeneration&&target==clearMaterial&&target.Connected&&!closing&&!glassClosed;
-        try{
-            // Retain the previous GPU image during resizing and asynchronous
-            // replacement. Removing the picture is the only explicit clear.
-            if(source==null){
-                if(imageReady)target.ReplacePicture();
-                else rasterOwner=null;
-                return;
-            }
-            for(int attempt=0;attempt<2;attempt++){
-                int width=0,height=0;
-                Windows.Storage.Streams.IBuffer? data=null;
-                try{
-                    if(source is Image { Source: WriteableBitmap decoded }){
-                        width=decoded.PixelWidth;
-                        height=decoded.PixelHeight;
-                        data=decoded.PixelBuffer;
-                    }else{
-                        surface.UpdateLayout();
-                        double scale=surface.XamlRoot?.RasterizationScale??1;
-                        var w=surface.ActualWidth*scale;
-                        var h=surface.ActualHeight*scale;
-                        if(w<1||h<1)throw new InvalidOperationException("Artwork not yet arranged.");
-                        double factor=Math.Min(1,2560/Math.Max(w,h));
-                        var bitmap=new RenderTargetBitmap();
-                        await bitmap.RenderAsync(surface,Math.Max(1,(int)(w*factor)),Math.Max(1,(int)(h*factor)));
-                        if(!Valid())return;
-                        data=await bitmap.GetPixelsAsync();
-                        width=bitmap.PixelWidth;
-                        height=bitmap.PixelHeight;
-                    }
-                    if(!Valid())return;
-                    if(width<=0||height<=0||data.Length!=4L*width*height)
-                        throw new InvalidOperationException("Artwork frame incomplete.");
-                    try{target.ReplacePicture(width,height,data);}
-                    catch{target.ReleaseUploader();throw;}
-                    ScheduleGlass();
-                    return;
-                }catch(Exception ex){
-                    if(!Valid())return;
-                    App.TraceEvent("artwork frame",$"attempt={attempt+1} width={width} height={height} bytes={data?.Length} result={ex.HResult:X}");
-                    if(attempt!=0)throw;
-                    await Task.Delay(120);
-                    if(!Valid())return;
-                }
-            }
-        }catch(Exception ex){
-            if(!Valid())return;
-            App.Log(ex,"artwork upload");
-            renderError="背景图片无法合成，已关闭背景模糊。";
-            ScheduleGlass();
-        }
-    }
-
     void ApplyBackground(){
-        if(glassRoot is not Grid root || closing||glassClosed)return;
-        bool dark=root.ActualTheme==ElementTheme.Dark,high=wasHigh;
-        Color paper=high?windowsUi.GetColorValue(UIColorType.Background):Ink(dark?0x101621u:0xF5F8FFu);
-        var tint=high?paper:TintColor(personal.tintColor,paper);
-        PrepareBackground(tint);
-        // At zero opacity, release the image and the effect instead of retaining
-        // an invisible texture. A hidden image can still be changed in Settings.
-        var mode=high||personal.opacity<=0?"solid":personal.background??"solid";
-        var file=mode=="image"?personal.imagePath??"":"";
-        var key=(mode,file,dark);
+        if(glassRoot is not Grid root||closing||glassClosed)return;
+        bool dark=root.ActualTheme==ElementTheme.Dark;
+        Color paper=wasHigh?windowsUi.GetColorValue(UIColorType.Background):Ink(dark?0x101621u:0xF5F8FFu);
+        var tint=wasHigh?paper:TintColor(personal.tintColor,paper);
+        bool picture=!wasHigh&&personal.background=="image";
+        var file=picture?personal.imagePath:"";
+        var key=(picture?"image":"solid",file,dark);
         if(current!=key){
             current=key;
             imageError="";
             surface.Children.Clear();
-            imageReady=mode!="image";
-            if(mode=="image")LoadGlassImage(file,dark);
-            else if(mode!="solid")surface.Children.Add(Artwork(mode,dark));
+            if(picture&&personal.opacity>0)LoadGlassImage(file);
         }
+        surface.Opacity=picture?Math.Clamp(personal.opacity,0,100)/100d:0;
+        if(picture&&personal.opacity<=0)surface.Children.Clear();
+        else if(picture&&surface.Children.Count==0&&imageError.Length==0)LoadGlassImage(file);
         glassMessage=imageError;
-        double opacity=mode=="solid"?0:Math.Clamp(personal.opacity,0,100)/100d;
-        if(clearMaterial is { } target){
-            UpdatePicture(target);
-            artwork.Opacity=0;
-            var color=tint with {A=(byte)((Math.Clamp(personal.clearOpacity,0,100)*255+50)/100)};
-            backing.Color=Colors.Transparent;
-            float sigma=PresetSigma(personal.blurLevel);
-            try{
-                if(renderError!="")throw new InvalidOperationException(renderError);
-                if(!target.SetLayers(wasEffects?sigma:0,color,(float)opacity)||(!wasEffects&&sigma>0))
-                    glassMessage="当前系统无法模糊桌面，已保留透明背景。";
-            }catch(Exception){
-                target.Reset();
-                artwork.Opacity=opacity;
-                backing.Color=color;
-                glassMessage=renderError!=""?renderError:"图形设备不支持合成，已保留原背景。";
-            }
-        }else{
+        if(picture||wasHigh){
             backing.Color=tint;
-            artwork.Opacity=opacity;
-            if(high)glassMessage="高对比度已开启，使用系统配色并暂停背景效果。";
-            else if(transparentFailed)glassMessage="当前系统不支持透明背景，已使用不透明底色。";
+            if(clearMaterial!=null)DetachBackground();
+            OnBackgroundAvailabilityChanged(wasHigh,!wasHigh&&attached&&!transparentFailed);
+            if(wasHigh)glassMessage="高对比度已开启，使用系统配色并暂停背景效果。";
+            return;
         }
+        PrepareBackground(tint);
+        if(clearMaterial is not {} target){
+            backing.Color=tint;
+            if(transparentFailed)glassMessage="当前系统不支持透明背景，已使用不透明底色。";
+            return;
+        }
+        int alpha=(Math.Clamp(personal.clearOpacity,0,100)*255+50)/100;
+        backing.Color=tint with {A=(byte)alpha};
+        float sigma=alpha==255?0:PresetSigma(personal.blurLevel);
+        if(!target.SetBlur(wasEffects?sigma:0)||(!wasEffects&&sigma>0))
+            glassMessage="当前系统无法模糊桌面，已保留透明背景。";
     }
-    async void LoadGlassImage(string file,bool dark) {
+
+    async void LoadGlassImage(string file){
         var image=new Image{Stretch=Stretch.UniformToFill};
         surface.Children.Add(image);
-        bool Active()=>!closing&&surface.Children.FirstOrDefault()==image;
-        void Fallback(){
-            if(!Active())return;
-            surface.Children.Clear();
-            surface.Children.Add(Artwork("aurora",dark));
-            glassMessage=imageError="背景图片不可用，已显示内置背景。";
-            imageReady=true;
-            ScheduleGlass();
-        }
+        bool Active()=>!closing&&!glassClosed&&surface.Children.FirstOrDefault()==image;
         try{
             var bitmap=await DecodeArtwork(file);
-            if(Active()){image.Source=bitmap;imageReady=true;ScheduleGlass();}
-        }catch(Exception){Fallback();}
-    }
-
-    static Viewbox Artwork(string mode,bool dark) {
-        (uint a,uint b,uint c,uint d)=mode switch {
-            "sunset"=>(0xFF8A50u,0xFF5997u,0x894AE5u,0xFFDCA8u),
-            "ice"=>(0x469DB3u,0xBCD8FFu,0x546CBFu,0xC2FFFFu),
-            _=>(0x7653FFu,0x1782F5u,0x11DAC8u,0x85FCDEu)
-        };
-        var mesh=new Canvas{Width=1100,Height=820,Background=Ramp(
-            Ink(dark?0x0B1628u:0xF6FBFFu),Ink(dark?0x1D234Au:0xDDE8FFu),Ink(dark?0x082337u:0xF5FEFFu))};
-        void Orb(double x,double y,double radius,uint color) {
-            var fill=new RadialGradientBrush();
-            fill.GradientStops.Add(new GradientStop{Color=Ink(color,dark?197:165)});
-            fill.GradientStops.Add(new GradientStop{Offset=1,Color=Ink(color,0)});
-            var layer=new Ellipse{Width=radius*2,Height=radius*2,Fill=fill};
-            Canvas.SetLeft(layer,x-radius); Canvas.SetTop(layer,y-radius);
-            mesh.Children.Add(layer);
+            if(Active())image.Source=bitmap;
+        }catch(Exception){
+            if(!Active())return;
+            surface.Children.Clear();
+            glassMessage=imageError="图片无法读取，已显示底色。请更换图片或切回桌面透视。";
         }
-        Orb(75,75,500,a);
-        Orb(789,60,570,b);
-        Orb(900,690,571,c);
-        Orb(460,845,458,d);
-        var arc=new Ellipse{Width=1350,Height=404,StrokeThickness=40,
-            Stroke=Ramp(Ink(d,86),Ink(b,135),Ink(c,45)),
-            RenderTransform=new RotateTransform{Angle=-31}};
-        Canvas.SetLeft(arc,-184);Canvas.SetTop(arc,745);mesh.Children.Add(arc);
-        return new Viewbox{Stretch=Stretch.UniformToFill,Child=mesh};
     }
-
     // WinUI 3 desktop has no CoreWindow for HighContrastChanged. Observe only
     // system material and accessibility notifications, never move/paint ticks.
     delegate nint Subclass(nint window,uint message,nint w,nint l,nuint id,nuint data);

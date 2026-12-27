@@ -73,14 +73,14 @@ sealed class UiSettings
     // Read legacy properties once. They are not emitted after normalization.
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? material {get;set;}
-    public int clearOpacity {get;set;}
+    public int clearOpacity {get;set;}=35;
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public int? tintOpacity {get;set;}
     public string tintColor {get;set;}="";
-    public string background {get;set;}="aurora";
+    public string background {get;set;}="solid";
     public string imagePath {get;set;}="";
     public int opacity {get;set;}=65;
-    public int blurLevel {get;set;}
+    public int blurLevel {get;set;}=2;
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public int? blur {get;set;}
     // Accept the obsolete 0.7.0 flag during strict deserialization only.
