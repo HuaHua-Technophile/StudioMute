@@ -93,7 +93,7 @@ sealed partial class SettingsWindow
         var toggle=Btn(exclusive?"轮换通道":"切换静音",()=>_=Run("toggle",r),true);
         var mute=Btn(r.tracks.Length==0?"静音":"全部静音",()=>_=Run("mute",r));
         var live=Btn(exclusive?"开启主通道":r.tracks.Length==0?"恢复声音":"全部恢复",()=>_=Run("live",r));
-        var edit=Btn("编辑控制",()=>EditBinding(r));
+        var edit=Btn("编辑控制规则",()=>EditBinding(r));
         if(focusCard==r){focusCard=null;FocusOnRender(edit);}
         var popup=Btn("浮窗",()=>EditRule(r,Overlay));
         var hint=Note("");

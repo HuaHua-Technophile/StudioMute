@@ -727,7 +727,7 @@ sealed partial class SettingsWindow : Window
         if(IsStarter)return Split(chooser,Btn("选择通道",()=>{Go(Desk);FocusSetup();}));
         chooser.VerticalAlignment=VerticalAlignment.Center;
         var remove=Btn("移除",RemoveRule);
-        return Split(chooser,Row(Btn("编辑控制",GoBinding),Btn("新增绑定",()=>{Go(Desk);FocusSetup();}),Btn("复制",CopyBinding),remove));
+        return Split(chooser,Row(Btn("编辑控制规则",GoBinding),Btn("新增绑定",()=>{Go(Desk);FocusSetup();}),Btn("复制",CopyBinding),remove));
     }
     static bool ColorValid(string? s)=>s is {Length:7} && s[0]=='#'&&s.AsSpan(1).IndexOfAnyExcept("0123456789abcdefABCDEF".AsSpan())<0;
     static void ValidateVisuals(Rule r){
