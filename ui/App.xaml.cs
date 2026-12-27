@@ -57,19 +57,26 @@ public partial class App : Application
 }
 
 
+sealed record BackgroundSettings(int clearOpacity,string tintColor,string background,string imagePath,int opacity,int blurLevel);
+
 sealed class UiSettings
 {
     public string[] hosts {get;set;}=[];
     public string theme {get;set;}="default";
-    public string material {get;set;}="acrylic";
+    public Dictionary<string,BackgroundSettings> backgrounds {get;set;}=new();
+    // Read legacy properties once. They are not emitted after normalization.
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? material {get;set;}
     public int clearOpacity {get;set;}
-    public int tintOpacity {get;set;}=55;
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public int? tintOpacity {get;set;}
     public string tintColor {get;set;}="";
     public string background {get;set;}="aurora";
     public string imagePath {get;set;}="";
     public int opacity {get;set;}=65;
     public int blurLevel {get;set;}
-    public int blur {get;set;}=28;
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public int? blur {get;set;}
     // Accept the obsolete 0.7.0 flag during strict deserialization only.
     [System.Text.Json.Serialization.JsonPropertyName("preciseFrost")]
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]

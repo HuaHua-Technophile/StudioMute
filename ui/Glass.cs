@@ -2,10 +2,8 @@ using Wuc=Windows.UI.Composition;
 using Microsoft.Graphics.Canvas.Effects;
 using Microsoft.UI;
 using Microsoft.UI.Composition;
-using Microsoft.UI.Composition.SystemBackdrops;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.UI.Xaml.Shapes;
@@ -24,26 +22,19 @@ sealed partial class SettingsWindow
     static float PresetSigma(int level)=>level switch { 1=>4f,2=>14f,3=>32f,_=>0f };
     ClearMaterial? clearMaterial;
     bool glassClosed,queued,themeDirty;
-    bool acrylicAvailable=true,micaAvailable=true;
-    bool acrylicFailed,micaFailed;
-    bool transparentAvailable,transparentFailed,clearFrame;
-    string appliedMaterial="solid";
+    bool transparentAvailable,transparentFailed,clearFrame,refreshFrame;
     readonly SolidColorBrush backing=new();
-    partial void OnMaterialAvailabilityChanged(bool highContrast, bool acrylicSupported, bool micaSupported);
+    partial void OnBackgroundAvailabilityChanged(bool highContrast,bool available);
     readonly AccessibilitySettings contrast = new();
     readonly UISettings windowsUi = new();
     readonly Grid surface = new() { IsHitTestVisible=false };
-    readonly Border frostLayer = new() { IsHitTestVisible=false };
-    readonly Border tintLayer = new() { IsHitTestVisible=false };
     readonly SolidColorBrush paneTint = new();
     readonly SolidColorBrush paneShade = new();
     readonly SolidColorBrush navLine = new();
     readonly LinearGradientBrush cardFace = Ramp(Colors.Transparent, Colors.Transparent, Colors.Transparent);
     readonly LinearGradientBrush cardEdge = Ramp(Colors.Transparent, Colors.Transparent, Colors.Transparent);
     Grid? glassRoot;
-    CompositionEffectBrush? frost;
-    SpriteVisual? filter;
-    (string background,string file,bool dark,bool oled)? current;
+    (string background,string file,bool dark)? current;
     readonly Border GlassStatus=GlassCard(Note(""));
     string glassMessage {
         set {((TextBlock)GlassStatus.Child).Text=value;GlassStatus.Visibility=value.Length==0?Visibility.Collapsed:Visibility.Visible;}
@@ -60,8 +51,8 @@ sealed partial class SettingsWindow
             if(closing||glassClosed||glassRoot==null)return;
             bool refresh=themeDirty;themeDirty=false;
             try{
-                if(refresh)ApplyGlass();else ApplyMaterial();
-            }catch(Exception e){App.Log(e,"glass update");glassMessage="当前图形效果不可用，请切换纯色背景。";}
+                if(refresh)ApplyGlass();else ApplyBackground();
+            }catch(Exception e){App.Log(e,"glass update");glassMessage="当前图形效果不可用，请降低背景透明度。";}
         });
     }
     bool wasHigh,wasEffects;
@@ -118,8 +109,6 @@ sealed partial class SettingsWindow
             }
         };
         artwork.Children.Add(surface);
-        artwork.Children.Add(frostLayer);
-        root.Children.Add(tintLayer);
         root.Children.Add(menu);
         nint hwnd=WinRT.Interop.WindowNative.GetWindowHandle(this);
         backgroundProc=HandleBackground;
@@ -137,49 +126,12 @@ sealed partial class SettingsWindow
             glassClosed=true;
             resizePicture.Stop();
             if(attached)RemoveWindowSubclass(hwnd,backgroundProc,1);
-            ReleaseFilter();
             surface.Children.Clear();
         };
         return root;
     }
-    void ReleaseFilter() {
-        if(filter!=null)ElementCompositionPreview.SetElementChildVisual(frostLayer,null);
-        filter?.Dispose();
-        filter=null;
-        frost?.Dispose();
-        frost=null;
-    }
-
-    // An in-app backdrop samples exactly the artwork below it. Never blur
-    // any labels, controls or foreign desktop windows.
-    void ApplyFilter(float amount) {
-        if(amount<=0){ReleaseFilter();return;}
-        try{
-            if(frost==null){
-                var compositor=ElementCompositionPreview.GetElementVisual(frostLayer).Compositor;
-                using var effect=new GaussianBlurEffect {
-                    Name="Glass", BlurAmount=amount, BorderMode=EffectBorderMode.Hard,
-                    Source=new CompositionEffectSourceParameter("art")
-                };
-                using var factory=compositor.CreateEffectFactory(effect,new[]{"Glass.BlurAmount"});
-                frost=factory.CreateBrush();
-                frost.SetSourceParameter("art",compositor.CreateBackdropBrush());
-                filter=compositor.CreateSpriteVisual();
-                filter.RelativeSizeAdjustment=System.Numerics.Vector2.One;
-                filter.Brush=frost;
-                ElementCompositionPreview.SetElementChildVisual(frostLayer,filter);
-            }
-            frost.Properties.InsertScalar("Glass.BlurAmount",amount);
-        }
-        catch(Exception ex){
-            ReleaseFilter();
-            App.TraceEvent("glass filter",ex.GetType().Name);
-            glassMessage="图形设备不支持磨砂，已保留原背景。";
-        }
-    }
-
     void ApplyGlass() {
-        var theme=personal.theme switch {"dark" or "oled"=>ElementTheme.Dark,"light"=>ElementTheme.Light,_=>ElementTheme.Default};
+        var theme=personal.theme switch {"dark"=>ElementTheme.Dark,"light"=>ElementTheme.Light,_=>ElementTheme.Default};
 
         if(glassRoot is not Grid root || closing)return;
         if(root.RequestedTheme!=theme){
@@ -187,17 +139,14 @@ sealed partial class SettingsWindow
             ScheduleGlass(true);
             return;
         }
-        bool dark=root.ActualTheme==ElementTheme.Dark,oled=personal.theme=="oled";
+        bool dark=root.ActualTheme==ElementTheme.Dark;
         bool high=wasHigh=contrast.HighContrast;
-        bool effects=wasEffects=windowsUi.AdvancedEffectsEnabled;
-        Color paper=high?windowsUi.GetColorValue(UIColorType.Background):Ink(oled?0u:dark?0x101621u:0xF5F8FFu);
+        wasEffects=windowsUi.AdvancedEffectsEnabled;
+        Color paper=high?windowsUi.GetColorValue(UIColorType.Background):Ink(dark?0x101621u:0xF5F8FFu);
         Color text=high?windowsUi.GetColorValue(UIColorType.Foreground):dark?Colors.White:Ink(0x111827);
         if(high){
             Update(cardFace,paper,paper,paper);
             Update(cardEdge,text,text,text);
-        }else if(oled){
-            Update(cardFace,Ink(0x16181F,228),Ink(0,246),Ink(0x03050A,240));
-            Update(cardEdge,Ink(0xCCD7E8,104),Ink(0xB4C2DE,32),Ink(0xD9F4FF,56));
         }else if(dark){
             Update(cardFace,Ink(0x344964,197),Ink(0x131D32,197),Ink(0x192D42,186));
             Update(cardEdge,Ink(0xDCF3FF,185),Ink(0xB0CDFF,37),Ink(0x8FD4F3,96));
@@ -207,60 +156,21 @@ sealed partial class SettingsWindow
         }
         navLine.Color=high?text:Ink(dark?0xFFFFFFu:0x556683u,39);
         paneShade.Color=paper;
-        paneTint.Color=high||oled?paper:paper with {A=188};
-        footer.Background=new SolidColorBrush(high||oled?paper:paper with {A=207});
+        paneTint.Color=high?paper:paper with {A=188};
+        footer.Background=new SolidColorBrush(high?paper:paper with {A=207});
         var title=AppWindow.TitleBar;
         title.BackgroundColor=title.ButtonBackgroundColor=paper;
         title.ForegroundColor=title.ButtonForegroundColor=text;
         title.InactiveBackgroundColor=title.ButtonInactiveBackgroundColor=paper;
         title.InactiveForegroundColor=title.ButtonInactiveForegroundColor=text;
-        ApplyMaterial();
+        ApplyBackground();
     }
     static Color TintColor(string? value,Color fallback) =>
         value is {Length:7} && value[0]=='#' &&
         uint.TryParse(value.AsSpan(1),NumberStyles.AllowHexSpecifier,CultureInfo.InvariantCulture,out var rgb)
             ? Ink(rgb) : fallback;
 
-    // Keep one controller while a tint slider is moving. The base class owns
-    // activation, theme and system policy; do not force a permanently active window.
-    sealed class AcrylicMaterial(Action failed) : SystemBackdrop {
-        DesktopAcrylicController? controller;
-        SystemBackdropConfiguration? configuration;
-        protected override void OnTargetConnected(ICompositionSupportsSystemBackdrop target,XamlRoot root) {
-            base.OnTargetConnected(target,root);
-            try {
-                controller=new DesktopAcrylicController();
-                controller.Kind=DesktopAcrylicKind.Thin;
-                configuration=GetDefaultSystemBackdropConfiguration(target,root);
-                controller.SetSystemBackdropConfiguration(configuration);
-                if(!controller.AddSystemBackdropTarget(target))throw new InvalidOperationException("Acrylic target unavailable");
-            }catch(Exception ex){
-                controller?.Dispose();
-                controller=null;
-                configuration=null;
-                App.TraceEvent("acrylic setup",ex.GetType().Name);
-                failed();
-            }
-        }
-        protected override void OnDefaultSystemBackdropConfigurationChanged(ICompositionSupportsSystemBackdrop target,XamlRoot root) {
-            // The controller observes the configuration bound on connect. Re-querying
-            // a disconnected target here can throw E_INVALIDARG during a theme change.
-        }
-        protected override void OnTargetDisconnected(ICompositionSupportsSystemBackdrop target) {
-            var previous=controller;
-            controller=null;
-            configuration=null;
-            try { previous?.RemoveSystemBackdropTarget(target); }
-            catch(Exception ex){App.TraceEvent("acrylic detach",ex.GetType().Name);}
-            finally {
-                previous?.Dispose();
-                base.OnTargetDisconnected(target);
-            }
-        }
-    }
-
-    // This target lives in Windows.UI.Composition, not WinUI's compositor.
-    // Only opt into desktop alpha while the transparent material is selected.
+    // The live desktop and picture share one Windows.UI.Composition graph.
     sealed class ClearMaterial(nint hwnd,Action failed,Action refresh) : SystemBackdrop {
         [StructLayout(LayoutKind.Sequential)]
         struct Options { public int size,type,apartment; }
@@ -436,70 +346,39 @@ sealed partial class SettingsWindow
         }
     }
 
-    static bool Supported(Func<bool> check){
-        try{return check();}
-        catch(Exception){return false;}
+    void DetachBackground(){
+        clearMaterial=null;
+        rasterOwner=null;
+        rasterSource=null;
+        if(SystemBackdrop!=null)SystemBackdrop=null;
+        if(clearFrame)SetClearFrame(false);
     }
 
-    void ApplyWindowMaterial(Color paper) {
-        var chosen=personal.material;
-        bool enabled=!wasHigh&&wasEffects;
-        acrylicAvailable=enabled&&!acrylicFailed&&Supported(DesktopAcrylicController.IsSupported);
-        micaAvailable=enabled&&!micaFailed&&Supported(MicaController.IsSupported);
+    void PrepareBackground(Color paper){
+        // Keep the same compositor through theme, opacity and blur changes.
         transparentAvailable=!wasHigh&&attached&&!transparentFailed;
-        var actual=chosen switch {
-            "acrylic" when acrylicAvailable => "acrylic",
-            "mica" when micaAvailable => "mica",
-            "transparent" when transparentAvailable => "transparent",
-            _ => "solid"
-        };
-        var tint=wasHigh || chosen=="mica" ? paper : TintColor(personal.tintColor,paper);
         try{
-            if(actual!=appliedMaterial){
-                backing.Color=paper;
-                SystemBackdrop=null;
-                clearMaterial=null;
-                if(clearFrame)SetClearFrame(false);
-                appliedMaterial="solid";
-                if(actual=="acrylic"){
-                    var acrylic=new AcrylicMaterial(()=>{
-                        acrylicFailed=true;
-                        ScheduleGlass();
-                    });
-                    SystemBackdrop=acrylic;
-                }else if(actual=="mica"){
-                    SystemBackdrop=new MicaBackdrop();
-                }else if(actual=="transparent"){
-                    clearMaterial=new ClearMaterial(WinRT.Interop.WindowNative.GetWindowHandle(this),()=>{
-                        transparentFailed=true;
-                        ScheduleGlass();
-                    },()=>{rasterOwner=null;ScheduleGlass();});
-                    SystemBackdrop=clearMaterial;
-                    SetClearFrame(true);
-                }
-                appliedMaterial=actual;
+            if(refreshFrame||!transparentAvailable){
+                refreshFrame=false;
+                DetachBackground();
             }
-            // Some WinAppSDK versions accept controller tint updates but do
-            // not repaint the active material. Apply our tint as an ordinary
-            // translucent layer above DWM and below the artwork instead.
-            backing.Color=actual switch {
-                "acrylic"=>tint with {A=(byte)((Math.Clamp(personal.tintOpacity,0,100)*255+50)/100)},
-                "transparent"=>tint with {A=(byte)((Math.Clamp(personal.clearOpacity,0,100)*255+50)/100)},
-                "mica"=>Colors.Transparent,
-                _=>tint
-            };
+            if(transparentAvailable&&clearMaterial==null){
+                backing.Color=paper;
+                clearMaterial=new ClearMaterial(WinRT.Interop.WindowNative.GetWindowHandle(this),()=>{
+                    transparentFailed=true;
+                    ScheduleGlass();
+                },()=>{rasterOwner=null;ScheduleGlass();});
+                SystemBackdrop=clearMaterial;
+                SetClearFrame(true);
+            }
         }catch(Exception ex){
-            App.TraceEvent("material setup",ex.GetType().Name);
-            if(actual=="acrylic"){acrylicFailed=true;acrylicAvailable=false;}
-            if(actual=="mica"){micaFailed=true;micaAvailable=false;}
-            if(actual=="transparent"){transparentFailed=true;transparentAvailable=false;}
-            backing.Color=tint;
-            SystemBackdrop=null;
-            clearMaterial=null;
-            if(clearFrame)SetClearFrame(false);
-            appliedMaterial="solid";
+            App.TraceEvent("background setup",ex.GetType().Name);
+            transparentFailed=true;
+            transparentAvailable=false;
+            backing.Color=paper;
+            DetachBackground();
         }
-        OnMaterialAvailabilityChanged(wasHigh,acrylicAvailable,micaAvailable);
+        OnBackgroundAvailabilityChanged(wasHigh,transparentAvailable);
     }
 
     long imageGeneration;
@@ -595,16 +474,17 @@ sealed partial class SettingsWindow
         }
     }
 
-    void ApplyMaterial(){
+    void ApplyBackground(){
         if(glassRoot is not Grid root || closing||glassClosed)return;
-        bool dark=root.ActualTheme==ElementTheme.Dark,oled=personal.theme=="oled",high=wasHigh;
-        Color paper=high?windowsUi.GetColorValue(UIColorType.Background):Ink(oled?0u:dark?0x101621u:0xF5F8FFu);
-        ApplyWindowMaterial(paper);
+        bool dark=root.ActualTheme==ElementTheme.Dark,high=wasHigh;
+        Color paper=high?windowsUi.GetColorValue(UIColorType.Background):Ink(dark?0x101621u:0xF5F8FFu);
+        var tint=high?paper:TintColor(personal.tintColor,paper);
+        PrepareBackground(tint);
         // At zero opacity, release the image and the effect instead of retaining
         // an invisible texture. A hidden image can still be changed in Settings.
         var mode=high||personal.opacity<=0?"solid":personal.background??"solid";
         var file=mode=="image"?personal.imagePath??"":"";
-        var key=(mode,file,dark,oled);
+        var key=(mode,file,dark);
         if(current!=key){
             current=key;
             imageError="";
@@ -616,11 +496,9 @@ sealed partial class SettingsWindow
         glassMessage=imageError;
         double opacity=mode=="solid"?0:Math.Clamp(personal.opacity,0,100)/100d;
         if(clearMaterial is { } target){
-            ReleaseFilter();
             UpdatePicture(target);
-            tintLayer.Background=null;
             artwork.Opacity=0;
-            var color=backing.Color;
+            var color=tint with {A=(byte)((Math.Clamp(personal.clearOpacity,0,100)*255+50)/100)};
             backing.Color=Colors.Transparent;
             float sigma=PresetSigma(personal.blurLevel);
             try{
@@ -634,15 +512,11 @@ sealed partial class SettingsWindow
                 glassMessage=renderError!=""?renderError:"图形设备不支持合成，已保留原背景。";
             }
         }else{
-            rasterOwner=null;
-            rasterSource=null;
+            backing.Color=tint;
             artwork.Opacity=opacity;
-            tintLayer.Background=new SolidColorBrush(paper with {A=(byte)(opacity*(oled?218:mode=="image"?100:24))});
-            ApplyFilter(mode=="solid"?0:InAppBlurAmount(personal.blur));
+            if(high)glassMessage="高对比度已开启，使用系统配色并暂停背景效果。";
+            else if(transparentFailed)glassMessage="当前系统不支持透明背景，已使用不透明底色。";
         }
-        if(high)glassMessage="高对比度已开启，使用系统配色并暂停背景效果。";
-        else if(appliedMaterial!=personal.material)
-            glassMessage=!wasEffects&&personal.material!="transparent"?"系统透明效果已关闭，使用纯色底层。":"当前系统不支持所选材质，使用纯色底层。";
     }
     async void LoadGlassImage(string file,bool dark) {
         var image=new Image{Stretch=Stretch.UniformToFill};
@@ -738,8 +612,8 @@ sealed partial class SettingsWindow
         var result=DefSubclassProc(window,message,w,l);
         if(!closing&&!glassClosed&&message is 0x0015 or 0x001A or 0x031A or 0x031E or 0x007E){
             try{
-                acrylicFailed=micaFailed=transparentFailed=false;
-                if(clearFrame&&message==0x031E)appliedMaterial="reset";
+                transparentFailed=false;
+                if(clearFrame&&message==0x031E)refreshFrame=true;
                 ScheduleGlass(true);
             }catch(Exception ex){App.TraceEvent("material notification",ex.GetType().Name);}
         }

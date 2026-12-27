@@ -27,13 +27,6 @@ const DARK: Palette = Palette {
     foreground: 0xfffaf6,
     accent: 0xffc782,
 };
-const OLED: Palette = Palette {
-    background: 0,
-    selected: 0x252525,
-    foreground: 0xffffff,
-    accent: 0xffceb0,
-};
-
 fn system_dark() -> bool {
     let mut val = 1u32;
     let mut len = size_of::<u32>() as u32;
@@ -60,8 +53,7 @@ fn choose(bytes: &[u8], dark: bool) -> Palette {
             .ok();
     match value.as_ref().map(|v| v.theme.as_str()) {
         Some("light") => LIGHT,
-        Some("dark") => DARK,
-        Some("oled") => OLED,
+        Some("dark" | "oled") => DARK,
         _ if dark => DARK,
         _ => LIGHT,
     }
@@ -323,7 +315,7 @@ mod tests {
             assert_eq!(choose(br#"{"theme":"light"}"#, dark), LIGHT);
             assert_eq!(
                 choose(b"\xef\xbb\xbf{\"theme\":\"oled\",\"extra\":true}", dark),
-                OLED
+                DARK
             );
             for bytes in ["", "bad", r#"{"theme":"default"}"#, r#"{"theme":"future"}"#] {
                 assert_eq!(choose(bytes.as_bytes(), dark), auto);

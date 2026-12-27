@@ -3,7 +3,7 @@
 .SYNOPSIS
 Verify desktop transmission and picture contrast at every blur preset.
 .EXAMPLE
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/Backdrop/verify.ps1 -Zip release/StudioMute-0.9.2-Portable-x64.zip
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/Backdrop/verify.ps1 -Zip release/StudioMute-0.9.3-Portable-x64.zip
 .NOTES
 Use an interactive Windows desktop with transparency enabled and a trusted local portable build.
 This test temporarily puts two windows on top. Only sample points belonging to the test window
@@ -72,6 +72,7 @@ function Confirm-BackdropState($prop,$value){
  $p.Refresh();[uint32]$aff=1
  if($p.HasExited -or !$p.Responding -or ![ProbeBackdrop]::GetWindowDisplayAffinity($p.MainWindowHandle,[ref]$aff) -or $aff -ne 0){throw "window failed after $prop $value"}
  $s=Get-Content $pref -Encoding UTF8 -Raw|ConvertFrom-Json
+ if($s.appearanceVersion -ne 5){throw "wrong appearance version"}
  if($s.$prop -ne $value){throw "$prop expected $value actual $($s.$prop)"}
  if((Get-Content "$run\StudioMute-ui.log" -Raw -Encoding utf8) -match 'unhandled |desktop blur [0-9A-F]{3}|glass update |glass filter |transparent setup |composition graph |artwork upload '){throw 'exception logged'}
  "OK pid=$($p.Id) $prop=$value affinity=$aff"
@@ -112,7 +113,7 @@ try{
  for($y=0;$y -lt 960;$y+=96){$g.FillRectangle([Drawing.Brushes]::Red,0,$y,1600,48)}
  $bitmap.Save($pic,[Drawing.Imaging.ImageFormat]::Png)
 }finally{$g.Dispose();$bitmap.Dispose()}
-$seed=@{appearanceVersion=4;theme='default';material='transparent';background='solid';clearOpacity=0;imagePath=$pic;opacity=50;blurLevel=0}|ConvertTo-Json -Compress
+$seed=@{appearanceVersion=5;theme='default';background='solid';clearOpacity=0;imagePath=$pic;opacity=50;blurLevel=0}|ConvertTo-Json -Compress
 
 $env:TEMP=$env:TMP=$run
 try{
@@ -126,14 +127,29 @@ try{
  $f=New-Object BehindBackdrop
  $f.FormBorderStyle='None';$f.ShowInTaskbar=$false;$f.StartPosition='Manual'
  $script:values=@{}
+ $buttons=$u.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition) |
+  Where-Object {$_.Current.ClassName -eq 'Button'} | ForEach-Object {$_.Current.Name}
+ foreach($old in 'OLED 黑','亚克力','云母','纯色','透明'){
+  if($old -in $buttons){throw "retired appearance option still present: $old"}
+ }
  Select-BackdropOption 浅色 theme light
+ Set-BackdropSlider 背景透明度 25 clearOpacity 75
+ Select-BackdropOption 深色 theme dark
+ Set-BackdropSlider 背景透明度 70 clearOpacity 30
+ Select-BackdropOption 浅色 theme light
+ $lightProfile=Get-Content $pref -Raw -Encoding utf8|ConvertFrom-Json
+ if($lightProfile.clearOpacity -ne 75){throw 'light theme lost its background transparency'}
+ Select-BackdropOption 跟随系统 theme default
+ $defaultProfile=Get-Content $pref -Raw -Encoding utf8|ConvertFrom-Json
+ if($defaultProfile.clearOpacity -ne 0 -or $defaultProfile.background -ne 'solid' -or $defaultProfile.imagePath -ne $pic -or $defaultProfile.opacity -ne 50){throw 'default theme lost its background settings'}
+ Set-BackdropSlider 背景透明度 100 clearOpacity 0
  $keys=@('关闭','轻度','中度','强烈')
  foreach($group in 'desktop','art','opaque','pic','picFull'){
   switch($group){
-   art {Select-BackdropOption 极光 background aurora;Set-BackdropSlider 图片不透明度 50 opacity 50}
-   opaque {Set-BackdropSlider 图片不透明度 100 opacity 100}
-   pic {Select-BackdropOption 使用上次图片 background image;Set-BackdropSlider 图片不透明度 50 opacity 50}
-   picFull {Set-BackdropSlider 图片不透明度 100 opacity 100}
+   art {Select-BackdropOption 极光 background aurora;Set-BackdropSlider 图片透明度 100 opacity 0;Set-BackdropSlider 图片透明度 50 opacity 50}
+   opaque {Set-BackdropSlider 图片透明度 0 opacity 100}
+   pic {Select-BackdropOption 使用上次图片 background image;Set-BackdropSlider 图片透明度 50 opacity 50}
+   picFull {Set-BackdropSlider 图片透明度 0 opacity 100}
   }
   foreach($i in 0..3){
    Select-BackdropOption $keys[$i] blurLevel $i

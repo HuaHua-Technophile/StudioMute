@@ -3,7 +3,7 @@
 <a name="studiomute-062"></a>
 <div align="center">
 
-# StudioMute 0.9.2
+# StudioMute 0.9.3
 
 </div>
 
@@ -59,9 +59,11 @@ An unhandled Settings error, a panic escaping the resident core or a fatal resid
 
 ## 🎨 Appearance
 
-Open **外观设置** and choose **亚克力** (Acrylic), **云母** (Mica), **纯色** (solid), or **透明** (transparent). Transparent keeps the selected artwork. Choose **无** under **背景图片**, set **背景透明度** to 100% and **背景模糊** to **关闭** for a clear view through the window. Text and controls remain visible. Windows composites the material. Acrylic tint opacity is adjustable. Mica uses the system backdrop. Solid is the fallback when transparency or native effects are unavailable. For a black window use OLED black, solid material and no artwork.
+Open **外观设置** to select **跟随系统**, **浅色** or **深色**. Each theme remembers its own background after the first switch. A new theme starts with the current settings.
 
-Use a built-in scene or a local JPEG, PNG or BMP (up to 32 MiB, 48 megapixels and 16,384 pixels per side). In transparent mode, **图片不透明度** controls the picture layer. **背景模糊** applies one Gaussian effect to the combined backdrop, tint and picture. The three presets keep both opacity values unchanged. A PNG retains its own per-pixel transparency. The desktop uses the Windows host backdrop when available. Choose **关闭** to turn blur off without changing either opacity setting. Other materials keep a separate artwork blur slider. Settings neither duplicates the desktop nor excludes its own window from screen capture. Switch to solid if you want an opaque background in a remote session. Appearance saves independently of rule edits.
+Choose a background color and adjust **背景透明度**. Set it to 0% for a solid base or 100% to see the desktop. Choose **无** for no picture, a built-in scene, or **自定义** for a local JPEG, PNG or BMP (up to 32 MiB, 48 megapixels and 16,384 pixels per side). Increasing **图片透明度** reveals more of the background. PNG transparency is preserved.
+
+**背景模糊** softens the combined desktop, color and picture. The three presets preserve both transparency settings. Choose **关闭** for a sharp background. Controls stay clear. Settings use Windows composition without capturing the screen. Appearance is saved independently of rule edits.
 
 ### Overlay preview
 
