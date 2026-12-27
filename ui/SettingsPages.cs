@@ -994,12 +994,10 @@ sealed partial class SettingsWindow
     ContentControl? startupActions;
     void LogPage(){
         BuildFeedback();
-    }
-    void AboutPage(){
         var v=typeof(App).Assembly.GetName().Version?.ToString(3);
-        area.Children.Add(PageBar(InlineSection("StudioMute   "+v,Note(Portable?"Windows x64 · 便携版":"Windows x64 · 安装版"),"\uE720"),
+        area.Children.Add(PageBar(InlineSection("关于 StudioMute",Note(v+(Portable?" · Windows x64 · 便携版":" · Windows x64 · 安装版")),"\uE946"),
             Note("在本机或通过 SSH 控制 Studio One 混音器。虚拟 MIDI 仅传递控制消息。"),
-            Note("安装版和便携版分别保存配置。"),
-            Row(Btn("向作者反馈",()=>Go(Logs),true),Btn("查看 GitHub 项目",()=>_=OpenProject(result)))));
+            Note("安装版和便携版分别保存配置。关闭设置后后台继续运行，右键托盘图标可退出后台。"),
+            Btn("查看 GitHub 项目",()=>_=OpenProject(result))));
     }
 }

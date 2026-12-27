@@ -183,13 +183,12 @@ sealed partial class SettingsWindow : Window
     }
     string device=LocalKey;
     StackPanel footer=null!;
-    const int Desk=0,Overlay=1,Appearance=2,Logs=3,About=4;
+    const int Desk=0,Overlay=1,Appearance=2,Logs=3;
     static readonly (string title,string glyph)[] Pages=[
         ("控制面板","\uE80F"),
         ("状态浮窗","\uE8B9"),
         ("外观设置","\uE771"),
-        ("反馈与日志","\uE939"),
-        ("关于","\uE946")];
+        ("反馈与日志","\uE939")];
 
     public SettingsWindow(){
         Title="StudioMute";AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory,"StudioMute.ico"));
@@ -436,7 +435,6 @@ sealed partial class SettingsWindow : Window
         if(previewRule!=null&&(page!=Overlay||previewRule!=ActiveRule))EndPreview();
         area.Children.Clear();refreshers.Clear();
         UpdateRuleActions();
-        if(page==About)result.Text="关闭设置后，后台仍会运行。要完全退出，请右键单击托盘图标。";
         if(page==Appearance && !appearancePending)result.Text=preferenceError??AppearanceHint;
         else if(page!=Appearance && result.Text==AppearanceHint)result.Text=loadError??"选择已绑定的通道，可修改快捷键和浮窗。";
         if(loadError!=null&&page is Desk or Overlay){
@@ -454,7 +452,6 @@ sealed partial class SettingsWindow : Window
             case Overlay:OverlayPage();break;
             case Appearance:AppearancePage();break;
             case Logs:LogPage();break;
-            case About:AboutPage();break;
         }
         RefreshBadges();
     }

@@ -24,7 +24,7 @@ sealed partial class SettingsWindow
             if (await Launcher.LaunchUriAsync(new Uri(ProjectAddress))) return;
         }
         catch (Exception ex) { App.Log(ex, "project browser"); }
-        if (!closing && page == About)
+        if (!closing && page == Logs)
         {
             status.IsTextSelectionEnabled = true;
             status.Text = "请手动打开 " + ProjectAddress;

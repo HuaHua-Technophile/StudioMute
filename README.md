@@ -3,7 +3,7 @@
 <a name="studiomute-062"></a>
 <div align="center">
 
-# StudioMute 0.9.25
+# StudioMute 0.9.26
 
 </div>
 
@@ -62,7 +62,7 @@ A channel binding links a computer and one or more mixer channels to optional sh
 
 ## Feedback and diagnostics
 
-Open **反馈与日志** in Settings or right-click the tray icon and choose the same item. Describe the problem and review **反馈预览**. The optional summary classifies up to 50 recent entries per log into event counts and a short sequence of events. It omits raw log text. Your description is included as typed, so remove private details before sharing.
+Open **反馈与日志** in Settings or right-click the tray icon and choose the same item. Version, edition and the GitHub link are under **关于 StudioMute** below the logs. Describe the problem and review **反馈预览**. The optional summary classifies up to 50 recent entries per log into event counts and a short sequence of events. It omits raw log text. Your description is included as typed, so remove private details before sharing.
 
 Choose **发送给作者** to send the preview directly to the author's private project inbox at `https://pc.hua31.com/api/feedback`. The request contains the project identifier `studiomute`, the app version and the preview text. The log summary is off by default. The complete text may contain up to 2,000 Unicode code points and three links. If delivery fails, keep the window open to retry or use **另存为文本…**. **仅复制** also works offline. No GitHub account or browser is required.
 
