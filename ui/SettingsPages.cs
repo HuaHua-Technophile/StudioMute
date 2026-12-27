@@ -261,7 +261,6 @@ sealed partial class SettingsWindow
                 panel.Children.Add(Foldout("设备设置",tools,deviceToolsExpanded.GetValueOrDefault(host,false),
                     v=>deviceToolsExpanded[host]=v,$"设备设置 {HostName(host)}"));
             }
-            if(projects.TryGetValue(host,out var project))panel.Children.Add(TrackList(host,project));
         }
         return PageBar(panel);
     }
@@ -271,6 +270,8 @@ sealed partial class SettingsWindow
         if(editingRule!=null&&!all.Contains(editingRule))editingRule=null;
         bool first=IsStarter;
         area.Children.Add(TargetPicker(first));
+        if(targetChosen&&projects.TryGetValue(device,out var project))
+            area.Children.Add(PageBar(TrackList(device,project)));
 
         if(!first&&targetChosen){
             foreach(var binding in all.Where(item=>item.host.Equals(device,StringComparison.OrdinalIgnoreCase))){
@@ -493,7 +494,21 @@ sealed partial class SettingsWindow
                 Content=new ScrollViewer{MaxHeight=210,Content=details}
             });
         }
-        return Foldout($"当前工程 · {project.song}",rows,state.Open,v=>state.Open=v,$"当前工程 {HostName(host)} {project.song}");
+        var title=$"Studio One 当前工程 · {project.song}";
+        var machine=Note(HostName(host));
+        machine.MaxWidth=190;
+        machine.TextWrapping=TextWrapping.NoWrap;
+        machine.TextTrimming=TextTrimming.CharacterEllipsis;
+        ToolTipService.SetToolTip(machine,HostName(host));
+        var fold=new Expander{
+            Header=Split(Text(title,16,true),machine),Content=rows,IsExpanded=state.Open,
+            HorizontalAlignment=HorizontalAlignment.Stretch,HorizontalContentAlignment=HorizontalAlignment.Stretch,
+            Padding=new Thickness(12),CornerRadius=new CornerRadius(8)
+        };
+        AutomationProperties.SetName(fold,$"{HostName(host)} 的 Studio One 当前工程 · {project.song}");
+        fold.Expanding+=(_,_)=>state.Open=true;
+        fold.Collapsed+=(_,_)=>state.Open=false;
+        return fold;
     }
 
     // Mirror the aliases and foreground scope in desktop/input.rs. The core
