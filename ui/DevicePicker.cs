@@ -1,0 +1,211 @@
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using System.Text.Json;
+using Windows.System;
+
+namespace StudioMute;
+
+sealed partial class SettingsWindow
+{
+    AutoSuggestBox? setupDevice;
+    bool editingAddress;
+    Task? pickerScan;
+    long pickerScannedAt;
+    Action? openPicker;
+    void FocusSetup(){
+        var picker=setupDevice;
+        picker?.DispatcherQueue.TryEnqueue(()=>{
+            if(closing||page!=Desk||picker!=setupDevice||!picker.IsLoaded)return;
+            picker.StartBringIntoView();
+            picker.Focus(FocusState.Programmatic);
+            openPicker?.Invoke();
+        });
+    }
+
+    // Directory discovery is independent of the current rule and never starts SSH.
+    async Task ScanPicker(){
+        var known=Call("hosts",ActiveRule);
+        var lan=Call("discover",ActiveRule);
+        try{await Task.WhenAll(known,lan);}
+        finally{
+            if(known.IsCompletedSuccessfully)aliases=known.Result.Deserialize<string[]>()??[];
+            if(lan.IsCompletedSuccessfully)nearby=lan.Result.Deserialize<string[]>()??[];
+            pickerScannedAt=Environment.TickCount64;
+        }
+    }
+    static bool IsDeviceAddress(string s)=>s.Length is >0 and <=255&&s[0]!='-'&&
+        s.Any(char.IsAsciiLetterOrDigit)&&s.All(c=>char.IsAsciiLetterOrDigit(c)||c is '.' or ':' or '_' or '-');
+
+    Grid DevicePicker(bool first){
+        string selected=targetChosen?HostName(device):"";
+        var box=new AutoSuggestBox{
+            PlaceholderText="选择电脑，或输入 SSH 别名、主机名、IP",
+            Text=editingAddress?draftHost:selected,
+            UpdateTextOnSelect=false,HorizontalAlignment=HorizontalAlignment.Stretch,
+            MaxSuggestionListHeight=350
+        };
+        setupDevice=box;
+        AutomationProperties.SetName(box,"Studio One 所在电脑");
+        AutomationProperties.SetHelpText(box,"输入地址后按 Enter 添加并读取，按 Esc 取消。");
+        static Button ActionButton(string label,string glyph){
+            var b=new Button{Content=Icon(glyph),Width=38,Height=36,Padding=new Thickness(0),VerticalAlignment=VerticalAlignment.Center};
+            AutomationProperties.SetName(b,label);
+            ToolTipService.SetToolTip(b,label);
+            return b;
+        }
+        var drop=ActionButton("展开电脑列表","\uE70D");
+        var refresh=ActionButton("刷新设备","\uE72C");
+
+        bool Current()=>!closing&&page==Desk&&box==setupDevice&&box.IsLoaded;
+        var refreshIcon=refresh.Content;
+        var scanning=new ProgressRing{Width=17,Height=17,IsActive=false};
+        AutomationProperties.SetName(scanning,"正在发现局域网设备");
+        bool submitted=false,navigating=false,closeOnClick=false;
+        int generation=0;
+        void ResetInput(){
+            editingAddress=false;
+            draftHost="";
+            navigating=false;
+            generation++;
+            box.Text=selected;
+            box.IsSuggestionListOpen=false;
+        }
+        void HintRefresh()=>ToolTipService.SetToolTip(refresh,targetChosen&&!editingAddress?"重新读取当前工程":"刷新设备列表");
+        HintRefresh();
+        void Populate(){
+            var text=draftHost.Trim();
+            var keys=DevicesList();
+            var rows=new List<Grid>();
+            void Add(string host,string caption,string kind,string glyph){
+                var label=Text(caption);
+                label.TextTrimming=TextTrimming.CharacterEllipsis;
+                label.TextWrapping=TextWrapping.NoWrap;
+                var row=Split(Row(Icon(glyph),label),Note(kind));
+                row.Tag=host;
+                row.Padding=new Thickness(1,5,1,5);
+                AutomationProperties.SetName(row,caption);
+                rows.Add(row);
+            }
+            foreach(var key in keys){
+                var caption=HostName(key);
+                if(!caption.Contains(text,StringComparison.OrdinalIgnoreCase)&&!key.Contains(text,StringComparison.OrdinalIgnoreCase)
+                    &&!(key==LocalKey&&Environment.MachineName.Contains(text,StringComparison.OrdinalIgnoreCase)))continue;
+                var kind=key==LocalKey?Environment.MachineName:personal.hosts.Contains(key,StringComparer.OrdinalIgnoreCase)
+                    ?"已保存":DeviceType(key,nearby,aliases);
+                Add(key,caption,kind,key==LocalKey?"\uE7F8":"\uE839");
+            }
+            var address=Canonical(text);
+            if(IsDeviceAddress(address)&&!keys.Contains(address,StringComparer.OrdinalIgnoreCase))
+                Add(address,"添加并连接 "+address,"SSH","\uE710");
+            box.ItemsSource=rows;
+            box.IsSuggestionListOpen=rows.Count!=0;
+        }
+        async void Show(bool force=false){
+            if(!Current()||submitted)return;
+            if(!force&&box.IsSuggestionListOpen)return;
+            var scanGeneration=++generation;
+            navigating=false;
+            Populate();
+            if(!force&&pickerScan is {IsCompleted:true}&&Environment.TickCount64-pickerScannedAt<5000)return;
+            if(pickerScan==null||pickerScan.IsCompleted)pickerScan=ScanPicker();
+            refresh.IsEnabled=false;
+            scanning.IsActive=true;
+            refresh.Content=scanning;
+            try{
+                await pickerScan;
+                if(Current()&&scanGeneration==generation&&box.IsSuggestionListOpen&&!submitted&&!navigating)Populate();
+                if(Current()&&force&&!busy)result.Text=$"已刷新，发现 {nearby.Length} 台局域网设备。";
+            }catch(Exception){
+                if(Current()&&force&&!busy)result.Text="刷新失败，仍可输入地址或选择已保存的电脑。";
+            }finally{
+                scanning.IsActive=false;
+                refresh.Content=refreshIcon;
+                refresh.IsEnabled=true;
+            }
+        }
+        openPicker=()=>Show();
+        box.GotFocus+=(_,_)=>{if(!box.IsSuggestionListOpen)Show();};
+        box.TextChanged+=(_,args)=>{
+            if(!Current()||args.Reason!=AutoSuggestionBoxTextChangeReason.UserInput)return;
+            editingAddress=true;
+            navigating=false;
+            draftHost=box.Text;
+            HintRefresh();
+            Populate();
+        };
+        // Replacing ItemsSource during arrow navigation loses the highlighted row.
+        box.SuggestionChosen+=(_,_)=>navigating=true;
+        box.PreviewKeyDown+=(_,e)=>{
+            if(e.Key is VirtualKey.Up or VirtualKey.Down)navigating=true;
+        };
+        box.AddHandler(UIElement.KeyDownEvent,new KeyEventHandler((_,e)=>{
+            if(e.Key!=VirtualKey.Escape||!Current())return;
+            ResetInput();
+            HintRefresh();
+        }),true);
+        box.QuerySubmitted+=(_,args)=>{
+            if(!Current()||submitted||busy)return;
+            var chosen=(args.ChosenSuggestion as Grid)?.Tag as string;
+            string host=chosen??Canonical(args.QueryText);
+            if(!IsDeviceAddress(host)){
+                result.Text="请输入 SSH 别名、主机名或 IP。";
+                return;
+            }
+            if(host!=LocalKey&&!personal.hosts.Contains(host,StringComparer.OrdinalIgnoreCase)&&
+                (chosen==null||!DevicesList().Contains(host,StringComparer.OrdinalIgnoreCase))){
+                var previous=personal.hosts;
+                personal.hosts=previous.Append(host).ToArray();
+                if(!StoreUi()){personal.hosts=previous;return;}
+            }
+            submitted=true;
+            editingAddress=false;
+            draftHost="";
+            box.IsSuggestionListOpen=false;
+            SelectTarget(host,true);
+        };
+        // Focus moves before Click, which can already dismiss the popup.
+        drop.AddHandler(UIElement.PointerPressedEvent,new PointerEventHandler((_,_)=>closeOnClick=box.IsSuggestionListOpen),true);
+        drop.Click+=(_,_)=>{
+            bool hide=closeOnClick||box.IsSuggestionListOpen;
+            closeOnClick=false;
+            if(hide){generation++;box.IsSuggestionListOpen=false;}
+            else FocusSetup();
+        };
+        refresh.Click+=(_,_)=>{
+            if(targetChosen&&!editingAddress&&box.Text==selected){SelectTarget(device,true);return;}
+            box.Focus(FocusState.Programmatic);
+            Show(true);
+        };
+        var actions=Row(drop,refresh);
+        if(targetChosen){
+            var host=device;
+            var more=ActionButton("更多操作","\uE712");
+            var menu=new MenuFlyout();
+            void Option(string title,string glyph,Action action,bool enabled=true){
+                var option=new MenuFlyoutItem{Text=title,Icon=Icon(glyph),IsEnabled=enabled};
+                option.Click+=(_,_)=>{if(Current()&&!busy)action();};
+                menu.Items.Add(option);
+            }
+            Option(first?"手动绑定":"新增规则","\uE710",()=>CreateDeviceRule(host),first||all.Count<32);
+            Option("探测设备","\uE9D9",()=>_=Run("probe",new Rule{host=host}));
+            if(personal.hosts.Contains(host,StringComparer.OrdinalIgnoreCase)){
+                Option("忘记设备","\uE74D",()=>{
+                    var previous=personal.hosts;
+                    personal.hosts=previous.Where(v=>!v.Equals(host,StringComparison.OrdinalIgnoreCase)).ToArray();
+                    if(!StoreUi()){personal.hosts=previous;return;}
+                    targetChosen=false;
+                    editingAddress=false;
+                    draftHost="";
+                    device=first?LocalKey:ActiveRule.host;
+                    projects.Remove(host);deviceInfo.Remove(host);Render();
+                    result.Text="已从已保存的电脑中移除。SSH 配置和现有规则仍然保留。";
+                });
+            }
+            more.Flyout=menu;
+            actions.Children.Add(more);
+        }
+        return Split(box,actions);
+    }
+}

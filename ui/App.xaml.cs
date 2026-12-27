@@ -323,7 +323,7 @@ sealed partial class SettingsWindow : Window
             resident.Text=loadError!=null?"未加载规则":status=="RUNNING"?"后台已连接":"后台待命";
             if(loadError==null && !dirty && page==Desk)
                 result.Text=status=="IDLE"&&configVersion!=null?"后台待命。检查快捷键后可重新应用规则。":
-                    configVersion==null?"选择远程电脑后，点击读取或探测才会连接。":"关闭窗口后后台继续运行。完全退出请右键托盘图标。";
+                    configVersion==null?"选择电脑后自动读取工程，输入地址后按 Enter 连接。":"关闭窗口后后台继续运行。完全退出请右键托盘图标。";
         }catch(Exception ex){
             if(!closing){resident.Text="后台未连接";result.Text="后台启动失败。"+ex.Message;}
         }
@@ -334,7 +334,7 @@ sealed partial class SettingsWindow : Window
         catch(Exception ex){info=ex.Message;}
         if(closing||!deviceInfo.TryAdd(LocalKey,info))return;
         if(!busy&&page==Desk&&targetChosen&&device==LocalKey&&draftHost.Length==0&&
-           setupDevice?.IsDropDownOpen!=true)Render();
+           setupDevice?.IsSuggestionListOpen!=true)Render();
     }
     void ReadSettings(){
         try{
@@ -443,7 +443,7 @@ sealed partial class SettingsWindow : Window
         if(page==About)result.Text="关闭设置后，后台仍会运行。要完全退出，请右键单击托盘图标。";
         if(page==Appearance && !appearancePending)result.Text=preferenceError??AppearanceHint;
         else if(page!=Appearance && result.Text==AppearanceHint)result.Text=loadError??"选择规则后可编辑音轨、快捷键与浮窗。";
-        heading.Text=Pages[page].title;summary.Text=page==Desk&&IsStarter&&!targetChosen?"可控制本机或已授权的远程电脑。":Pages[page].subtitle;
+        heading.Text=Pages[page].title;summary.Text=page==Desk&&IsStarter&&!targetChosen?"选择运行 Studio One 的电脑。":Pages[page].subtitle;
         if(loadError!=null&&page is Desk or Hotkeys or Overlay){
             // Never expose the fallback Rule as an editable target. Keep
             // diagnostics and the option to turn off login startup accessible.
@@ -853,7 +853,7 @@ sealed partial class SettingsWindow : Window
     void End(){
         busy=false;if(!closing){nav.IsEnabled=true;progress.Visibility=Visibility.Collapsed;}
     }
-    async Task Discover(bool redraw=true,bool multicast=false){
+    async Task Discover(bool redraw=true){
         if(!Begin(page is Desk or Overlay))return;
         try {
             var first=Call("hosts",ActiveRule);
@@ -862,10 +862,10 @@ sealed partial class SettingsWindow : Window
             if(closing)return;
             aliases=first.Result.Deserialize<string[]>()??[];
             screens=second.Result.Deserialize<string[]>()??[];
-            if(multicast)nearby=(await Call("discover",ActiveRule)).Deserialize<string[]>()??[];
+
             if(closing)return;
             if(redraw||page is Desk or Overlay)Render();
-            if(page is Desk or Overlay)result.Text=loadError??preferenceError??(multicast?$"局域网发现了 {nearby.Length} 台设备。连接前请核对 SSH 主机。":"已读取本机设备、SSH 别名和显示器。");
+            if(page is Desk or Overlay)result.Text=loadError??preferenceError??(page==Desk?"展开列表可发现局域网设备，也可以直接输入地址后按 Enter。":"已更新显示器列表。");
         }catch(Exception ex){if(!closing)result.Text=ex.Message;}
         finally{End();}
     }
@@ -948,6 +948,17 @@ sealed partial class SettingsWindow : Window
                     _=>"请检查 MIDI 服务、同名端口和管理员权限。详情见 %TEMP%\\StudioMute-core.log。"};
                 return;
             }
+            if(cmd=="tracks"&&r.host==LocalKey){
+                var info=(await Call("probe",r)).ToString();
+                if(closing)return;
+                deviceInfo[LocalKey]=info;
+                if(!HasStudioOne(info)||StatusGuidance.FromProbe(info)==StatusGuidance.NoHost){
+                    projects.Remove(LocalKey);
+                    Render();
+                    result.Text=HasStudioOne(info)?"请先打开并保存 Studio One 工程，再点击刷新。":"控制其他电脑时，本机无需安装 Studio One。";
+                    return;
+                }
+            }
             var payload=cmd=="save"?Root():r;
             var reply=await Call(cmd,payload,configVersion);
             if(closing)return;
@@ -999,7 +1010,12 @@ sealed partial class SettingsWindow : Window
         }catch(Exception ex){
             if(closing)return;
             if(cmd is "mute" or "live" or "toggle" or "save")DropStates("状态未确认");
-            if(cmd=="tracks"){projects.Remove((source??ActiveRule).host);Render();}
+            if(cmd=="tracks"){
+                var host=(source??ActiveRule).host;
+                projects.Remove(host);
+                if(host!=LocalKey)deviceInfo.Remove(host);
+                Render();
+            }
             if(cmd=="probe"){var host=(source??ActiveRule).host;deviceInfo[host]=ex.Message;projects.Remove(host);Render();}
             if(cmd=="save"){
                 if(ex is RuleIssue issue){
