@@ -81,6 +81,9 @@ fn ssh(host: &str) -> Result<Command, String> {
         return Err("请使用具体的 SSH 别名或主机地址".into());
     }
     let mut cmd = system_tool(r"OpenSSH\ssh.exe")?;
+    if !std::path::Path::new(cmd.get_program()).is_file() {
+        return Err("本机缺少 SSH 客户端。请在 Windows「可选功能」中安装 OpenSSH 客户端。".into());
+    }
     cmd.args([
         "-T",
         "-oBatchMode=yes",
@@ -110,7 +113,38 @@ fn script(cmd: &mut Command, src: &str) {
     .arg(STANDARD.encode(bytes));
 }
 
+// SSH diagnostics may contain account names, local paths and remote output.
+// Map only recognized failures to fixed text; never echo the original bytes.
+fn ssh_hint(text: &[u8]) -> Option<&'static str> {
+    let s = String::from_utf8_lossy(text).to_ascii_lowercase();
+    if s.contains("remote host identification has changed") || s.contains("offending ") {
+        Some("SSH 主机密钥已变化。请先向机架电脑管理员核对指纹，确认设备身份后再更新主机记录。")
+    } else if s.contains("host key verification failed") {
+        Some(
+            "SSH 主机身份尚未验证。请在本机终端用 ssh 连接该地址或别名，核对并信任正确的指纹后重试。",
+        )
+    } else if s.contains("permission denied") || s.contains("no more authentication methods") {
+        Some("SSH 登录被拒绝。请核对机架电脑的用户名和公钥授权，确保本机无需输入密码即可登录。")
+    } else if s.contains("could not resolve hostname") {
+        Some("SSH 找不到机架电脑。请核对主机名或 SSH 别名，也可手动添加 IP 地址。")
+    } else if s.contains("connection refused") {
+        Some("SSH 连接被拒绝。请确认机架电脑已安装并启动 OpenSSH 服务器，检查 SSH 端口。")
+    } else if s.contains("timed out") || s.contains("no route to host") {
+        Some("SSH 未能连通。请确认机架电脑在线，检查地址、端口及防火墙放行设置。")
+    } else if s.contains("the system cannot find the path specified")
+        || (s.contains("studiomute-core.exe")
+            && (s.contains("not recognized") || s.contains("not found")))
+    {
+        Some(
+            "SSH 已连接，但找不到远端核心。请用 SSH 登录的 Windows 账户在机架电脑安装 StudioMute 安装版。",
+        )
+    } else {
+        None
+    }
+}
+
 struct Link {
+    diagnostics: Option<Receiver<Option<&'static str>>>,
     child: Child,
     input: ChildStdin,
     lines: Receiver<String>,
@@ -123,12 +157,30 @@ impl Drop for Link {
 }
 impl Link {
     fn start(mut cmd: Command) -> Result<Self, String> {
+        let remote = std::path::Path::new(cmd.get_program())
+            .file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case("ssh.exe"));
         let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(if remote {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .spawn()
             .map_err(|e| format!("无法启动 OpenSSH 或 PowerShell：{e}"))?;
+        let diagnostics = child.stderr.take().map(|mut err| {
+            let (tx, rx) = mpsc::sync_channel(1);
+            thread::spawn(move || {
+                let mut bytes = Vec::new();
+                let _ = err.by_ref().take(16384).read_to_end(&mut bytes);
+                let _ = tx.send(ssh_hint(&bytes));
+                // Continue draining a verbose process without growing the buffer.
+                let _ = std::io::copy(&mut err, &mut std::io::sink());
+            });
+            rx
+        });
         let input = child.stdin.take().unwrap();
         let mut out = BufReader::new(child.stdout.take().unwrap());
         let (tx, lines) = mpsc::sync_channel(2);
@@ -144,6 +196,7 @@ impl Link {
             }
         });
         Ok(Self {
+            diagnostics,
             child,
             input,
             lines,
@@ -157,7 +210,12 @@ impl Link {
                 mpsc::RecvTimeoutError::Timeout => {
                     "连接超时，状态未确认。请检查主机和控制端。".into()
                 }
-                _ => "连接中断，状态未确认。请检查 SSH 主机密钥、登录权限和远端核心。".into(),
+                _ => self
+                    .diagnostics
+                    .as_ref()
+                    .and_then(|rx| rx.recv_timeout(Duration::from_millis(120)).ok().flatten())
+                    .unwrap_or("连接中断，状态未确认。请检查 SSH 主机密钥、登录权限和远端核心。")
+                    .into(),
             })
     }
 }
@@ -382,6 +440,27 @@ mod tests {
             ),
             ["FIRST", "second", "third"]
         );
+    }
+    #[test]
+    fn connection_errors_are_specific_and_private() {
+        for (error, hint) in [
+            (
+                "REMOTE HOST IDENTIFICATION HAS CHANGED!\nHost key verification failed.",
+                "密钥已变化",
+            ),
+            ("Host key verification failed.", "尚未验证"),
+            ("Permission denied (publickey,password).", "公钥授权"),
+            ("connect to host: Connection refused", "服务器"),
+            ("Could not resolve hostname", "别名"),
+            ("Connection timed out", "防火墙"),
+            ("The system cannot find the path specified.", "安装版"),
+        ] {
+            let message =
+                ssh_hint(format!("private-user@private-host: {error}").as_bytes()).unwrap();
+            assert!(message.contains(hint));
+            assert!(!message.contains("private"));
+        }
+        assert_eq!(ssh_hint(b"unrecognized remote banner"), None);
     }
     #[test]
     fn reject_ssh_flags_and_shell_characters() {

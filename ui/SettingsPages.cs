@@ -187,6 +187,24 @@ sealed partial class SettingsWindow
         };
         return Col(Split(Text(title,15,true),button),content);
     }
+    static bool HasStudioOne(string? info){
+        var fields=info?.Split(" · ");
+        return fields is {Length:>=4}&&fields[1].StartsWith("Studio One ",StringComparison.Ordinal);
+    }
+    string FirstStep(string host){
+        bool local=host==LocalKey;
+        if(!deviceInfo.TryGetValue(host,out var info))
+            return local?"本机运行 Studio One 时选「本机」。双机使用时，选择运行 Studio One 的电脑。":
+                "先在机架电脑打开 StudioMute 和已保存的工程。点击「读取工程音轨」时才会连接 SSH。";
+        if(!HasStudioOne(info))
+            return local?"只用本机按键控制另一台电脑？选 SSH 别名，或在下方输入地址并点击「添加并读取」。本机无需配置 MIDI。":
+                "请在机架电脑安装 StudioMute、打开 Studio One 工程，并确认当前账户已获 SSH 授权。";
+        var issue=StatusGuidance.FromProbe(info);
+        if(issue==StatusGuidance.NoHost)
+            return "打开并保存 Studio One 工程后，点击「读取工程音轨」。初次配置外部设备可查看下方的设备设置。";
+        if(issue==StatusGuidance.Port||issue==StatusGuidance.Mapping)return issue.NextStep;
+        return "读取已保存的工程，按输入和输出选择音轨。选择后可核对快捷键，再启用并保存。";
+    }
     Border FirstBinding(string[] hosts){
         // Browsing a device must not trigger SSH. Only an explicit action
         // reads a snapshot, and never enables a rule or sends MIDI.
@@ -207,7 +225,7 @@ sealed partial class SettingsWindow
         if(focusDevice!=null){focusDevice=null;FocusOnRender(read);}
         var panel=Col(Text("设置第一条静音规则",17,true),Split(chooser,Row(read,manual)));
         if(projects.TryGetValue(device,out var project))panel.Children.Add(TrackList(device,project));
-        else panel.Children.Add(Note("选择目标音轨后，勾选「启用规则」并保存。也可以先设置快捷键。"));
+        else panel.Children.Add(Note(FirstStep(device)));
         return PageBar(panel);
     }
     void Dashboard(){
@@ -217,7 +235,7 @@ sealed partial class SettingsWindow
         var input=new TextBox{PlaceholderText="SSH 别名、主机名或 IP",MaxLength=255,Text=draftHost};
         input.TextChanged+=(_,_)=>draftHost=input.Text;
         AutomationProperties.SetName(input,"添加设备地址");
-        void Add(){
+        void Add(bool read=false){
             var h=Canonical(input.Text);
             if(!System.Text.RegularExpressions.Regex.IsMatch(h,@"\A(?!-)[A-Za-z0-9_.:-]+\z")||!h.Any(char.IsAsciiLetterOrDigit)){
                 result.Text="请输入 SSH 配置中的别名、主机名或 IP。";
@@ -231,6 +249,7 @@ sealed partial class SettingsWindow
                 if(!StoreUi()){personal.hosts=previous;return;}
             }
             draftHost="";device=h;deviceExpanded[h]=true;focusDevice=h;Render();
+            if(read){_=Run("tracks",new Rule{host=h});return;}
             result.Text=$"已选中 {HostName(h)}。可直接读取工程音轨，或先探测设备。";
         }
         input.KeyDown+=(_,e)=>{if(e.Key==VirtualKey.Enter){e.Handled=true;Add();}};
@@ -241,9 +260,15 @@ sealed partial class SettingsWindow
         if(first)area.Children.Add(FirstBinding(hosts));
         var advertiseToggle=Check("允许局域网内的 StudioMute 发现本机",advertise,v=>{advertise=v;Mark();});
         ToolTipService.SetToolTip(advertiseToggle,"保存后生效。远程控制仍需要 SSH 授权。");
+        var addActions=Row(Btn("添加设备",()=>Add()));
+        if(first){
+            var addAndRead=Btn("添加并读取",()=>Add(true));
+            ToolTipService.SetToolTip(addAndRead,"保存地址并读取该电脑的工程音轨。远程读取会发起 SSH 连接。");
+            addActions.Children.Add(addAndRead);
+        }
         var management=Col(
-            Split(Note("发现开关保存后生效。远程控制需要已授权的 SSH 连接。"),Btn("发现局域网设备",()=>_=Discover(true,true))),
-            Split(input,Btn("添加设备",Add)),
+            Split(Note("在机架电脑勾选并保存，控制端即可发现。远程读取仍需 SSH 授权。"),Btn("发现局域网设备",()=>_=Discover(true,true))),
+            Split(input,addActions),
             Split(Note($"{hosts.Length} 台电脑 · {all.Count(r=>r.enabled)} 条规则设为启用"),Row(Btn("刷新列表",()=>_=Discover()),refresh)));
         var manage=new Button{CornerRadius=new CornerRadius(6)};
         void SetManagement(bool open){
@@ -296,7 +321,9 @@ sealed partial class SettingsWindow
                 Row(Btn("检查端口",()=>_=Run("setup")),Btn("配置持久端口",()=>_=Run("provision"),true)),
                 Note("端口就绪后，在 Studio One 添加 KORG nanoKONTROL 2，接收和发送均选 StudioMute B。需要同步控制监听时检查提示混音静音跟随。")));
             if(tools.Children.Count>0)
-                body.Children.Add(Foldout("设备设置",tools,deviceToolsExpanded.GetValueOrDefault(host),v=>deviceToolsExpanded[host]=v,$"设备设置 {HostName(host)}"));
+                body.Children.Add(Foldout("设备设置",tools,deviceToolsExpanded.GetValueOrDefault(host,
+                    first&&host==LocalKey&&HasStudioOne(deviceInfo.GetValueOrDefault(host))),
+                    v=>deviceToolsExpanded[host]=v,$"设备设置 {HostName(host)}"));
             var group=first?body:Foldout(HostName(host),body,deviceExpanded.GetValueOrDefault(host,rules.Length>0),v=>deviceExpanded[host]=v);
             var info=deviceInfo.TryGetValue(host,out var last)?last:"尚未探测";
             var metadata=Col(Note(first?HostName(host):$"{DeviceType(host,nearby,aliases)} · {rules.Length} 条规则"),Note(info));
@@ -382,14 +409,29 @@ sealed partial class SettingsWindow
             content.Children.Add(Note("手动绑定只认当前分组的通道编号。切换工程或重排音轨后，请重新核对。"));
         }
         var next=Btn("设置快捷键",()=>EditRule(r,Hotkeys));
+        // Single fresh draft only. Choosing a strip must never register a
+        // shortcut by itself or silently commit other edits.
+        var activate=Btn("启用并保存",()=>{
+            if(busy||closing||confirming||configVersion!=null||loadError!=null||
+               all.Count!=1||ActiveRule!=r||!confirmedTargets.Contains(r)||r.enabled)return;
+            enable.IsChecked=true;
+            r.enabled=true;
+            Mark();
+            _=Run("save");
+        },true);
+        ToolTipService.SetToolTip(activate,"保存首条规则和发现开关，立即应用快捷键。不会发送静音指令。");
         var hint=Note("");
         void UpdateNextStep(){
+            bool quick=configVersion==null&&all.Count==1&&confirmedTargets.Contains(r)&&!r.enabled;
+            activate.Visibility=quick?Visibility.Visible:Visibility.Collapsed;
+            var keys=ShortcutSummary(r);
             hint.Text=!confirmedTargets.Contains(r)&&r.trackId.Length==0?"确认主通道，或通过「读取工程音轨」选择目标。":
+                quick?(keys.Length==0?"保存后可使用面板控制。":keys):
                 !r.enabled?"核对目标后勾选「启用规则」，再保存。":
-                ShortcutSummary(r).Length==0?"可设置快捷键，或保存后使用控制面板。":ShortcutSummary(r);
+                keys.Length==0?"可设置快捷键，或保存后使用控制面板。":keys;
         }
         refreshers.Add(UpdateNextStep);
-        content.Children.Add(Split(hint,Row(next,Btn("浮窗",()=>EditRule(r,Overlay)))));
+        content.Children.Add(Split(hint,Row(next,Btn("浮窗",()=>EditRule(r,Overlay)),activate)));
         return PageBar(content);
     }
     FrameworkElement TrackList(string host,Snapshot project){

@@ -3,7 +3,7 @@
 <a name="studiomute-062"></a>
 <div align="center">
 
-# StudioMute 0.9.4
+# StudioMute 0.9.5
 
 </div>
 
@@ -29,6 +29,19 @@ Windows x64 utility for muting Studio One mixer channels from a local or remote 
 Run Setup for a per-user installation with Start menu entry, desktop shortcut and uninstaller. The desktop shortcut is selected by default, including silent upgrades from 0.2.1. Clear that task in the wizard or use /MERGETASKS="!desktopicon" for a clean install without it. Alternatively extract the portable zip to a writable directory. Keep portable.flag in place to store settings in data/config.json next to the executable. Remote DAW hosts require the installed layout. Neither package bundles the .NET or Windows App runtimes. Build both with PowerShell 7, Inno Setup 6 and ./Package.ps1.
 
 Use a Windows system with .NET 10 x64 and Windows App Runtime 1.8 x64 for the settings application. The machine running Studio One needs Windows MIDI Services with loopback and WinMM support. The app ships the pinned x64 Windows MIDI Services SDK DLL, which does not install the OS service.
+
+### First setup on two PCs
+
+| Computer | First steps |
+| --- | --- |
+| Studio One host | Install StudioMute under the account used for SSH. Select the Studio One host task. Open a saved song and check the MIDI ports and external device below. Optionally enable **允许局域网内的 StudioMute 发现本机** and save. |
+| Keyboard controller | Install the same package without the host task. No MIDI setup is needed here. Select an SSH alias and choose **读取工程音轨**, or enter an address and choose **添加并读取**. |
+
+For remote use, configure the OpenSSH server on the host and the OpenSSH client on the controller. Verify the host fingerprint and test public-key sign-in from the controller first. Discovery alone does not authorize control. No SSH setup is needed if both roles are on one PC.
+
+Choose a verified channel by its input and output. The first binding is an inactive draft. Review its shortcut, then choose **启用并保存**. Test mute and restore on a non-live session. Reopening Settings from the tray or a shortcut brings the existing window forward and retains unsaved changes.
+
+### Detailed setup
 
 1. Open StudioMute from the Start menu or run the portable `StudioMute.Settings.exe`. In **控制面板**, select **本机** or a configured SSH host under **Studio One 所在电脑**. Selecting a host does not open an SSH connection. Choose **读取工程音轨** when ready, or use **手动绑定** for a known channel number. Local detection runs on startup. Refresh reads explicit Host entries in your .ssh/config. Wildcard entries and Include files are not enumerated.
 2. Select **Studio One host** during installation on the DAW machine (or use **配置持久端口** in the local UI). Existing bindings in the current account under PreSonus/Studio One*/MusicDevices.settings trigger the migration step. This requires administrator approval. Verify the persistent ports before binding any controller.

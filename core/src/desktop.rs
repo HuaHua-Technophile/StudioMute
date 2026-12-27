@@ -242,6 +242,32 @@ fn recording() -> bool {
         !h.is_null() && !GetPropW(h, windows_sys::w!("StudioMute.Recording.v1")).is_null()
     }
 }
+fn activate_editor(feedback: bool) -> bool {
+    unsafe extern "system" fn visit(hwnd: HWND, param: LPARAM) -> i32 {
+        unsafe {
+            let key = windows_sys::w!("StudioMute.ActivateSettings.v1");
+            let message = GetPropW(hwnd, key) as usize;
+            if message == 0 || message != RegisterWindowMessageW(key) as usize {
+                return 1;
+            }
+            let mut pid = 0;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            if ipc::same_user_image(pid, "StudioMute.Settings.exe") != Ok(true) {
+                return 1;
+            }
+            let action = &mut *(param as *mut usize);
+            if PostMessageW(hwnd, message as u32, *action, 0) == 0 {
+                return 1;
+            }
+            SetForegroundWindow(hwnd);
+            *action = 2;
+            0
+        }
+    }
+    let mut action = usize::from(feedback);
+    unsafe { EnumWindows(Some(visit), (&mut action as *mut usize) as LPARAM) };
+    action == 2
+}
 fn tray_action(h: HWND, w: WPARAM, l: LPARAM) {
     use windows_sys::Win32::UI::Shell::{NIN_SELECT, NINF_KEY};
     const NIN_KEYSELECT: u32 = NIN_SELECT | NINF_KEY;
@@ -262,6 +288,9 @@ fn tray_action(h: HWND, w: WPARAM, l: LPARAM) {
             action = tray_menu::show(h, pt);
         }
         if matches!(event, WM_LBUTTONDBLCLK | NIN_KEYSELECT) || matches!(action, 1 | 2) {
+            if activate_editor(action == 2) {
+                return;
+            }
             if let Ok(exe) = env::current_exe() {
                 let mut settings = Command::new(exe.with_file_name("StudioMute.Settings.exe"));
                 if action == 2 {

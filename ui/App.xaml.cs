@@ -51,7 +51,12 @@ public partial class App : Application
     }
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
-        try { window = new SettingsWindow(); } catch(Exception ex){Log(ex);throw;}
+        try {
+            var gate=SettingsWindow.ClaimEditor(Environment.GetCommandLineArgs().Skip(1).Contains("--feedback"));
+            if(gate==null){Exit();return;}
+            window=new SettingsWindow();
+            window.PublishEditor(gate);
+        } catch(Exception ex){Log(ex);throw;}
         window.Activate(); TraceEvent("UI","ready"); window.Closed+=(_,_)=>TraceEvent("UI","closed");
     }
 }
