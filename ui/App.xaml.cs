@@ -1,6 +1,7 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Input;
@@ -105,7 +106,8 @@ sealed partial class SettingsWindow : Window
     static string Channels(Rule r)=>"通道 "+string.Join("、",r.tracks.Prepend(r.track).Select(t=>t.ToString("00")));
     // Shared dimensions are in effective pixels. Let WinUI measure the viewport at the current DPI.
     const double PageWidth=1140,PageInset=16,SectionGap=12,ControlGap=8;
-    readonly StackPanel area=new(){Spacing=SectionGap,MaxWidth=PageWidth,Padding=new Thickness(PageInset,14,PageInset,16)};
+    readonly StackPanel area=new(){Spacing=SectionGap,MaxWidth=PageWidth,Padding=new Thickness(PageInset,SectionGap,PageInset,PageInset),RenderTransform=new TranslateTransform()};
+    Storyboard? pageMotion;
     readonly ProgressBar progress=new(){IsIndeterminate=true,Visibility=Visibility.Collapsed,Height=3,VerticalAlignment=VerticalAlignment.Top};
     readonly Button revert,save;
     readonly TextBlock result=Text("",13);
@@ -235,7 +237,9 @@ sealed partial class SettingsWindow : Window
                         configVersion==null?"浮窗可先预览，绑定通道并启用后生效。":
                         "切换绑定不会改变机架的静音状态。");
                 if(page==Overlay && index!=Overlay)EndPreview();
+                var previous=page;
                 page=index;Render();scroll.ChangeView(null,0,null,true);
+                if(previous!=index&&area.IsLoaded)AnimateNavigation(index>previous);
             }
         };
         nav.KeyDown+=(_,e)=>{
@@ -426,6 +430,25 @@ sealed partial class SettingsWindow : Window
         ruleActions.Visibility=(page is Desk or Overlay) && NextStep()!=PrimaryStep.None
             ?Visibility.Visible:Visibility.Collapsed;
     }
+    // Only animate a navigation change. Refreshes can rebuild a page several times.
+    void AnimateNavigation(bool forward){
+        pageMotion?.Stop();
+        if(!windowsUi.AnimationsEnabled)return;
+        var motion=new Storyboard();
+        void Add(DependencyObject target,string property,double from,double to){
+            var animation=new DoubleAnimation{
+                From=from,To=to,Duration=new Duration(TimeSpan.FromMilliseconds(165)),
+                EasingFunction=new CubicEase{EasingMode=EasingMode.EaseOut},FillBehavior=FillBehavior.Stop
+            };
+            Storyboard.SetTarget(animation,target);
+            Storyboard.SetTargetProperty(animation,property);
+            motion.Children.Add(animation);
+        }
+        Add(area,"Opacity",.78,1);
+        Add(area.RenderTransform,"Y",forward?10:-10,0);
+        pageMotion=motion;
+        motion.Begin();
+    }
     void Go(int index){if(index==page)Render();else nav.SelectedItem=nav.MenuItems[index];}
     long shortcutView;
     void Render(){
@@ -459,7 +482,7 @@ sealed partial class SettingsWindow : Window
     static TextBlock Note(string t){var n=Text(t,13);n.Opacity=.75;return n;}
     static StackPanel Stack(bool horizontal,params UIElement[] items)
     {
-        var panel=new StackPanel{Spacing=horizontal?ControlGap:10,Orientation=horizontal?Orientation.Horizontal:Orientation.Vertical};
+        var panel=new StackPanel{Spacing=ControlGap,Orientation=horizontal?Orientation.Horizontal:Orientation.Vertical};
         foreach(var i in items)panel.Children.Add(i);
         return panel;
     }
@@ -643,25 +666,16 @@ sealed partial class SettingsWindow : Window
         box.Click+=(_,_)=>apply(box.IsChecked==true);
         return box;
     }
-    static Border Tag(string value){
-        var badge=Text(value,13,true);badge.IsTextSelectionEnabled=true;
-        return new Border{Child=badge,VerticalAlignment=VerticalAlignment.Center,Background=new SolidColorBrush(Windows.UI.Color.FromArgb(36,135,146,162)),Padding=new Thickness(10,5,10,5),CornerRadius=new CornerRadius(6)};
-    }
-    Border Badge(int index){
-        var tag=Tag("");
-        string? last=null;
+    TextBlock Badge(int index){
+        var state=Note("");
         refreshers.Add(()=>{
-            var status=!all[index].enabled?"DISABLED":dirty||index>=states.Length?"UNKNOWN":states[index];
-            if(status==last)return;
-            last=status;
-            ((TextBlock)tag.Child).Text=status switch{"MUTED"=>"●  已静音","LIVE"=>"●  未静音","DISABLED"=>"控制未启用","MIXED"=>"◐  部分静音",_=>"○  静音状态未知"};
-            tag.Background=new SolidColorBrush(status switch{
-                "MUTED"=>Windows.UI.Color.FromArgb(63,234,65,88),
-                "LIVE"=>Windows.UI.Color.FromArgb(65,29,182,126),
-                "MIXED"=>Windows.UI.Color.FromArgb(68,221,138,15),
-                _=>Windows.UI.Color.FromArgb(40,142,147,154)});
+            state.Visibility=all[index].enabled?Visibility.Visible:Visibility.Collapsed;
+            var status=dirty||index>=states.Length?"UNKNOWN":states[index];
+            state.Text=dirty?"待保存":status switch{
+                "MUTED"=>"●  已静音","LIVE"=>"○  未静音","MIXED"=>"◐  部分静音",
+                "DISABLED"=>"后台未启用",_=>"静音状态未知"};
         });
-        return tag;
+        return state;
     }
     static string TruncateLabel(string value,int count)=>
         string.Concat(value.EnumerateRunes().Take(count).Select(rune=>rune.ToString()));
@@ -724,7 +738,7 @@ sealed partial class SettingsWindow : Window
         if(IsStarter)return Split(chooser,Btn("选择通道",()=>{Go(Desk);FocusSetup();}));
         chooser.VerticalAlignment=VerticalAlignment.Center;
         var remove=Btn("移除",RemoveRule);
-        return Split(chooser,Row(Btn("编辑控制规则",GoBinding),Btn("新增绑定",()=>{Go(Desk);FocusSetup();}),Btn("复制",CopyBinding),remove));
+        return DetailActions(chooser,Row(Btn("编辑",GoBinding),Btn("新增绑定",()=>{Go(Desk);FocusSetup();}),Btn("复制",CopyBinding),remove));
     }
     static bool ColorValid(string? s)=>s is {Length:7} && s[0]=='#'&&s.AsSpan(1).IndexOfAnyExcept("0123456789abcdefABCDEF".AsSpan())<0;
     static void ValidateVisuals(Rule r){

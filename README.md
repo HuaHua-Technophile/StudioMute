@@ -3,7 +3,7 @@
 <a name="studiomute-062"></a>
 <div align="center">
 
-# StudioMute 0.9.26
+# StudioMute 0.9.27
 
 </div>
 
@@ -43,7 +43,7 @@ A channel binding links a computer and one or more mixer channels to optional sh
 
 ### Detailed setup
 
-1. Open StudioMute from the Start menu or run the portable `StudioMute.Settings.exe`. The first launch leaves the computer unselected. Saved rules on a single host preselect that computer. **Studio One 当前工程** identifies the song open at the last verified read. Check one or more mixer channels, select **联动静音** or **互斥切换** for a group, then choose **创建控制**. Use **编辑控制规则 → 更改通道** to open the channel list. Choose **确认选择** to update the draft, then save your changes. Open and save the desired song in Studio One, then refresh. Choose another computer in the top picker to create a separate binding. Existing bindings stay with their original computer. Create separate controls for different songs. Give songs distinct filenames to avoid ambiguous matches in the recent list. In **控制面板**, select **本机** or a configured SSH host under **机架电脑**. Open the picker to discover LAN devices. Browsing and filtering do not initiate SSH. Selecting a remote host or submitting an address starts a read-only SSH request. Use **更多操作** for reading channels or checking a device. Local detection runs on startup. Refresh reads explicit Host entries in your .ssh/config. Wildcard entries and Include files are not enumerated.
+1. Open StudioMute from the Start menu or run the portable `StudioMute.Settings.exe`. The first launch leaves the computer unselected. Saved rules on a single host preselect that computer. **Studio One 当前工程** identifies the song open at the last verified read. Check one or more mixer channels, select **联动静音** or **互斥切换** for a group, then choose **创建控制**. Use **编辑 → 更改通道** to open the channel list. Choose **确认选择** to update the draft, then save your changes. Open and save the desired song in Studio One, then refresh. Choose another computer in the top picker to create a separate binding. Existing bindings stay with their original computer. Create separate controls for different songs. Give songs distinct filenames to avoid ambiguous matches in the recent list. In **控制面板**, select **本机** or a configured SSH host under **机架电脑**. Open the picker to discover LAN devices. Browsing and filtering do not initiate SSH. Selecting a remote host or submitting an address starts a read-only SSH request. Use **更多操作** for reading channels or checking a device. Local detection runs on startup. Refresh reads explicit Host entries in your .ssh/config. Wildcard entries and Include files are not enumerated.
 2. Select **Studio One host** during installation on the DAW machine (or use **配置持久端口** in the local UI). Existing bindings in the current account under PreSonus/Studio One*/MusicDevices.settings trigger the migration step. This requires administrator approval. Verify the persistent ports before binding any controller.
 3. In Studio One, add **KORG nanoKONTROL 2** under External Devices. Select **StudioMute B** for both Receive From and Send To. The controller owns A. If another control surface already drives this bank, check its placement before making changes. Never change a working performance setup mid-show.
 4. Choose the desired channels in the active remote bank (up to eight). Verify the actual M button in a test song. Display labels have no effect on routing. Recheck after reordering, hiding tracks, changing banks or songs. Select the host to read the saved song, inspect its routing and bind one channel by its UID.
@@ -53,7 +53,7 @@ A channel binding links a computer and one or more mixer channels to optional sh
 
 ## Editing and troubleshooting
 
-- To remove a binding, including the last one, select **编辑控制规则 → 移除 → 确认移除** and then **保存更改**. Use **撤销更改** before saving to restore the saved list. The Studio One song and mixer channels are untouched.
+- To remove a binding, including the last one, select **编辑 → 移除 → 确认移除** and then **保存更改**. Use **撤销更改** before saving to restore the saved list. The Studio One song and mixer channels are untouched.
 
 - **采用建议** fills a shortcut that is unused in your rules. Saving checks Windows registration. If registration fails, Settings takes you to the conflicting field. **选取应用** lists applications with windows in your session.
 - **状态浮窗** lets you choose when and where to display the indicator, its style and its size. Use **预览** to check your changes before saving.

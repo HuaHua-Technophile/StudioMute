@@ -82,20 +82,57 @@ sealed partial class SettingsWindow
     Rule? focusBinding,focusCard;
     string draftHost="";
     bool targetChosen;
+    ToggleSwitch RuleSwitch(Rule r){
+        var toggle=new ToggleSwitch{IsOn=TargetBound(r)&&r.enabled,IsEnabled=TargetBound(r),
+            OffContent="未启用",OnContent="已启用",MinWidth=0,VerticalAlignment=VerticalAlignment.Center};
+        AutomationProperties.SetName(toggle,"启用控制 "+r.label);
+        ToolTipService.SetToolTip(toggle,"可同时启用多条控制。保存更改后生效，不会立即切换声音。");
+        toggle.Toggled+=(_,_)=>{
+            if(toggle.IsOn==r.enabled)return;
+            if(busy||confirming||closing||loadError!=null||!TargetBound(r)||!all.Contains(r)){
+                toggle.IsOn=r.enabled;
+                return;
+            }
+            r.enabled=toggle.IsOn;
+            Mark();
+        };
+        return toggle;
+    }
+    static Button ActionLabel(Button button,string glyph){
+        var title=(string)button.Content;
+        AutomationProperties.SetName(button,title);
+        button.Content=Row(Icon(glyph,14),Text(title));
+        button.VerticalAlignment=VerticalAlignment.Center;
+        return button;
+    }
+    static Grid DetailActions(FrameworkElement detail,FrameworkElement tools){
+        var grid=Split(detail,tools);
+        grid.RowDefinitions.Add(new(){Height=GridLength.Auto});
+        grid.RowDefinitions.Add(new(){Height=GridLength.Auto});
+        grid.SizeChanged+=(_,e)=>{
+            bool wrap=e.NewSize.Width<540;
+            Grid.SetColumn(tools,wrap?0:1);
+            Grid.SetRow(tools,wrap?1:0);
+            Grid.SetColumnSpan(tools,wrap?2:1);
+            Grid.SetColumnSpan(detail,wrap?2:1);
+            grid.RowSpacing=wrap?6:0;
+        };
+        return grid;
+    }
     FrameworkElement RuleCard(Rule r){
         int idx=all.IndexOf(r);
         bool exclusive=r.group=="exclusive";
         bool bound=TargetBound(r);
 
-        var label=Text(r.label,20,true);
+        var label=Text(r.label,17,true);
         var target=Note(bound?ControlSummary(r):"旧版只保存了编号。请重新选择工程中的通道后启用。");
         var inspect=Btn("检查状态",()=>_=CheckRuleAsync(r));
         var toggle=Btn(exclusive?"轮换通道":"切换静音",()=>_=Run("toggle",r),true);
         var mute=Btn(r.tracks.Length==0?"静音":"全部静音",()=>_=Run("mute",r));
         var live=Btn(exclusive?"开启主通道":r.tracks.Length==0?"恢复声音":"全部恢复",()=>_=Run("live",r));
-        var edit=Btn("编辑控制规则",()=>EditBinding(r));
+        var edit=ActionLabel(Btn("编辑",()=>EditBinding(r)),"\uE70F");
         if(focusCard==r){focusCard=null;FocusOnRender(edit);}
-        var popup=Btn("浮窗",()=>EditRule(r,Overlay));
+        var popup=ActionLabel(Btn("浮窗",()=>EditRule(r,Overlay)),"\uE91B");
         var hint=Note("");
         foreach(var b in new[]{inspect,toggle,mute,live,edit,popup})
             AutomationProperties.SetHelpText(b,$"{r.label}，{HostName(r.host)}，{Channels(r)}");
@@ -119,20 +156,12 @@ sealed partial class SettingsWindow
                 "还不知道通道是否静音。请先点「检查状态」，直接切换可能开启声音。";
             hint.Visibility=hint.Text.Length==0?Visibility.Collapsed:Visibility.Visible;
         });
-        var enable=new CheckBox{Content="启用控制",IsChecked=r.enabled,IsEnabled=bound};
-        AutomationProperties.SetName(enable,"启用控制 "+r.label);
-        ToolTipService.SetToolTip(enable,"可同时勾选多条控制，保存更改后生效。");
-        enable.Click+=(_,_)=>{
-            if(!TargetBound(r)||!all.Contains(r))return;
-            r.enabled=enable.IsChecked==true;
-            Mark();
-        };
-        var actions=Row(bound?Badge(idx):Tag("需要重选通道"),popup,edit);
-        var controls=Split(Row(toggle,mute,live),inspect);
-        controls.Visibility=bound&&r.enabled?Visibility.Visible:Visibility.Collapsed;
-        var row=Col(Split(label,actions),Split(target,bound?Row(enable,ConnectionAction(r)):Btn("重新选择通道",()=>ChooseChannels(r),true)),
-            controls,hint,GuidancePanel(r));
-        row.Spacing=7;
+        var tools=Row(bound?ConnectionAction(r):Btn("重新选择通道",()=>ChooseChannels(r),true),popup,edit);
+        var controls=DetailActions(Row(toggle,mute,live),inspect);
+        refreshers.Add(()=>controls.Visibility=bound&&r.enabled&&!dirty?Visibility.Visible:Visibility.Collapsed);
+        var heading=Split(label,bound?Row(Badge(idx),RuleSwitch(r)):Note("需要重选通道"));
+        var row=Col(heading,DetailActions(target,tools),controls,hint,GuidancePanel(r));
+        row.Spacing=5;
         return row;
     }
 
@@ -387,15 +416,8 @@ sealed partial class SettingsWindow
         const string nameHelp="这个名称只显示在本机 StudioMute 的控制面板和状态浮窗中。修改它不会给 Studio One 的通道改名。";
         ToolTipService.SetToolTip(name,nameHelp);
         AutomationProperties.SetHelpText(name,nameHelp);
-        var enable=new CheckBox{Content="启用控制",IsChecked=r.enabled};
-        ToolTipService.SetToolTip(enable,"保存后，可用本机 StudioMute 的控制面板和快捷键操作所选通道。勾选不会立即静音。");
+        var enable=RuleSwitch(r);
         bool bound=TargetBound(r);
-        enable.IsEnabled=bound;
-        if(!bound)enable.IsChecked=false;
-        enable.Click+=(_,_)=>{
-            if(!TargetBound(r)){enable.IsChecked=false;return;}
-            r.enabled=enable.IsChecked==true;Mark();
-        };
         if(focusBinding==r){focusBinding=null;FocusOnRender(name);}
         var done=Btn("返回列表",()=>{editingRule=null;focusCard=r;Render();});
         done.Content=Row(Icon("\uE72B",14),Text("返回列表"));
@@ -405,7 +427,7 @@ sealed partial class SettingsWindow
         var remove=Btn("移除",()=>{selected=all.IndexOf(r);RemoveRule();});
         enable.VerticalAlignment=VerticalAlignment.Bottom;
         string detail=bound?ControlSummary(r):"旧版只记录了位置，请在工程中重选通道。";
-        var content=Col(Split(InlineSection("通道控制",Note(detail)),Row(clone,remove,done)),
+        var content=Col(DetailActions(InlineSection("通道控制",Note(detail),"\uE9E9"),Row(clone,remove,done)),
             Split(InlineField("显示名称",name),enable));
         var picker=channelPicker is {} current&&current.owner==r?current.list:null;
         var change=Btn(bound?"更改通道":"重新选择通道",()=>{
@@ -433,7 +455,7 @@ sealed partial class SettingsWindow
         var activate=Btn("启用并保存",()=>{
             if(busy||closing||confirming||(configVersion!=null&&firstDraft!=r)||loadError!=null||
                all.Count!=1||ActiveRule!=r||!confirmedTargets.Contains(r)||r.enabled)return;
-            enable.IsChecked=true;
+            enable.IsOn=true;
             r.enabled=true;
             Mark();
             _=Run("save");
@@ -446,7 +468,7 @@ sealed partial class SettingsWindow
             var keys=ShortcutSummary(r);
             hint.Text=!bound?"重选前，快捷键不会控制声音。":
                 quick?(keys.Length==0?"点击「启用并保存」。快捷键可选。":keys):
-                !r.enabled?"核对目标后勾选「启用控制」，再保存。":
+                !r.enabled?"核对通道后打开名称旁的开关，再保存。":
                 keys.Length==0?"保存后可使用控制面板。":keys;
         }
         refreshers.Add(UpdateNextStep);
@@ -976,12 +998,12 @@ sealed partial class SettingsWindow
         screen.ColumnSpacing=6;
         boxes[2].ValueChanged+=(_,_)=>{if(r.style=="edge")anchor.Text=$"四周边框 · {r.size/4} px";};
         Describe();
-        area.Children.Add(PageBar(Split(InlineSection("浮窗预览",hint),PreviewButton()),
+        area.Children.Add(PageBar(Split(InlineSection("浮窗预览",hint,"\uE91B"),PreviewButton()),
             FormColumns(184,screen,mode,style),duration));
         var metrics=new Grid{ColumnSpacing=SectionGap,RowSpacing=ControlGap};
         for(int i=0;i<2;i++){metrics.ColumnDefinitions.Add(new());metrics.RowDefinitions.Add(new(){Height=GridLength.Auto});}
         for(int i=0;i<boxes.Length;i++){Grid.SetColumn(boxes[i],i%2);Grid.SetRow(boxes[i],i/2);metrics.Children.Add(boxes[i]);}
-        area.Children.Add(PageBar(InlineSection("位置与大小",anchor,"\uE740"),Split(metrics,board),interactions));
+        area.Children.Add(PageBar(InlineSection("位置与大小",anchor,"\uE740"),DetailActions(metrics,board),interactions));
         var details=Col(
             FormColumns(146,Tint("静音",r.color,v=>r.color=v),Tint("开启",r.liveColor,v=>r.liveColor=v),Tint("异常",r.warnColor,v=>r.warnColor=v)),
             Split(Num("不透明度 · %",r.opacity,20,100,v=>r.opacity=v),

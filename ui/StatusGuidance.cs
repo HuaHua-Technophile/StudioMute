@@ -13,7 +13,7 @@ internal sealed record StatusGuidance(string Title, string NextStep)
     internal static readonly StatusGuidance NoHost = new("Studio One 未运行",
         "在机架电脑上打开 Studio One 和目标工程，再检查状态。");
     internal static readonly StatusGuidance Binding = new("当前工程或通道需要核对",
-        "请切回原工程。若已重排通道，请先保存工程，再点「编辑控制规则」→「更改通道」。");
+        "请切回原工程。若已重排通道，请先保存工程，再点「编辑」→「更改通道」。");
     internal static readonly StatusGuidance Port = new("MIDI 端口需要检查",
         "在机架电脑的设备设置中检查端口，确认 StudioMute A 和 B 均可用。");
     internal static readonly StatusGuidance Mapping = new("未确认 StudioMute B 收发",

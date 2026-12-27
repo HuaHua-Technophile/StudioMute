@@ -205,8 +205,8 @@ sealed partial class SettingsWindow
         ToolTipService.SetToolTip(refresh,"刷新日志和摘要");
         var privacy = Note("摘要只含事件计数与最近的事件顺序，省略设备名、工程、音轨名和日志原文。");
         area.Children.Add(PageBar(InlineSection("向作者反馈",Note("预览内容将发送至 pc.hua31.com，请勿填写账号、密码或私人路径。"),"\uE939"),
-            FeedbackFields(description, preview), Split(privacy, Row(attach, refresh)),
-            Split(counter, Row(copy, export, send))));
+            FeedbackFields(description, preview), DetailActions(privacy, Row(attach, refresh)),
+            DetailActions(counter, Row(copy, export, send))));
         AddReportingSettings();
 
         void AddLog(string title, string name, FeedbackReport.LogTail snapshot)

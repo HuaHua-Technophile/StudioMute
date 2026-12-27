@@ -26,14 +26,14 @@ sealed partial class SettingsWindow
     Rule? shortcutRule;
     FrameworkElement ConnectionAction(Rule rule){
         if(!TargetBound(rule))return Note("请从当前工程重新选择通道。");
-        var connect=Btn("设置快捷键",()=>{
+        var connect=Btn("快捷键",()=>{
             selected=all.IndexOf(rule);
             shortcutRule=rule;
             expandKeys=rule;
             GoBinding();
         });
         ToolTipService.SetToolTip(connect,"连接 Studio One 并核对通道后设置快捷键。");
-        return connect;
+        return ActionLabel(connect,"\uE765");
     }
 
     StackPanel ShortcutPanel(Rule rule){
