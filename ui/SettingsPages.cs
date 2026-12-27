@@ -124,18 +124,21 @@ sealed partial class SettingsWindow
         bool exclusive=r.group=="exclusive";
         bool bound=TargetBound(r);
 
-        var label=Text(r.label,17,true);
+        var label=Text(string.IsNullOrWhiteSpace(r.label)?DefaultRuleName(r):r.label,17,true);
         var target=Note(bound?ControlSummary(r):"旧版只保存了编号。请重新选择工程中的通道后启用。");
         var inspect=Btn("检查状态",()=>_=CheckRuleAsync(r));
         var toggle=Btn(exclusive?"轮换通道":"切换静音",()=>_=Run("toggle",r),true);
         var mute=Btn(r.tracks.Length==0?"静音":"全部静音",()=>_=Run("mute",r));
         var live=Btn(exclusive?"开启主通道":r.tracks.Length==0?"恢复声音":"全部恢复",()=>_=Run("live",r));
-        var edit=ActionLabel(Btn("编辑",()=>EditBinding(r)),"\uE70F");
+        var edit=ActionLabel(new Button{Content="编辑",CornerRadius=new CornerRadius(6)},"\uE70F");
         if(focusCard==r){focusCard=null;FocusOnRender(edit);}
         var popup=ActionLabel(Btn("浮窗",()=>EditRule(r,Overlay)),"\uE91B");
         var hint=Note("");
-        foreach(var b in new[]{inspect,toggle,mute,live,edit,popup})
-            AutomationProperties.SetHelpText(b,$"{r.label}，{HostName(r.host)}，{Channels(r)}");
+        void DescribeActions(){
+            foreach(var b in new[]{inspect,toggle,mute,live,edit,popup})
+                AutomationProperties.SetHelpText(b,$"{label.Text}，{HostName(r.host)}，{Channels(r)}");
+        }
+        DescribeActions();
         refreshers.Add(()=>{
             var connected=states.Length==all.Count&&!dirty&&loadError==null;
             var status=connected?states[idx]:"UNKNOWN";
@@ -147,7 +150,7 @@ sealed partial class SettingsWindow
             toggle.IsEnabled=enabled&&(known||r.tracks.Length==0);
             mute.IsEnabled=live.IsEnabled=enabled&&known;
             hint.Text=loadError!=null?"请先修复配置。":
-                dirty?"修改待保存。原快捷键可能仍在生效。":
+                dirty?"":
                 !r.enabled?"":
                 !connected?"等待后台反馈。若长时间未更新，请检查设备和机架。":
                 status=="DISABLED"?"后台未启用这组控制。请检查设置后重新应用。":
@@ -156,19 +159,90 @@ sealed partial class SettingsWindow
                 "还不知道通道是否静音。请先点「检查状态」，直接切换可能开启声音。";
             hint.Visibility=hint.Text.Length==0?Visibility.Collapsed:Visibility.Visible;
         });
-        var tools=Row(bound?ConnectionAction(r):Btn("重新选择通道",()=>ChooseChannels(r),true),popup,edit);
+        var shortcut=bound?ConnectionAction(r):Btn("重新选择通道",()=>ChooseChannels(r),true);
+        var tools=Row(shortcut,popup,edit);
         var controls=DetailActions(Row(toggle,mute,live),inspect);
-        refreshers.Add(()=>controls.Visibility=bound&&r.enabled&&!dirty?Visibility.Visible:Visibility.Collapsed);
-        var heading=Split(label,bound?Row(Badge(idx),RuleSwitch(r)):Note("需要重选通道"));
+        var title=new Grid{MinHeight=34};
+        title.Children.Add(label);
+        var enable=RuleSwitch(r);
+        var heading=Split(title,bound?Row(Badge(idx),enable):Note("需要重选通道"));
         var row=Col(heading,DetailActions(target,tools),controls,hint,GuidancePanel(r));
         row.Spacing=5;
+        FrameworkElement? body=null;
+        Action? refreshDetails=null;
+        bool collapsing=false;
+        edit.Click+=(_,_)=>ToggleEditor();
+        refreshers.Add(()=>controls.Visibility=body==null&&bound&&r.enabled&&!dirty?Visibility.Visible:Visibility.Collapsed);
+
+        void SetEditing(bool open){
+            string text=open?"收起":"编辑";
+            edit.Content=Row(Icon(open?"\uE70E":"\uE70F",14),Text(text));
+            AutomationProperties.SetName(edit,text);
+            ToolTipService.SetToolTip(edit,open?"收起编辑区，保留未保存的修改":"编辑名称、通道和快捷键");
+            shortcut.Visibility=open?Visibility.Collapsed:Visibility.Visible;
+        }
+        void OpenEditor(bool focus){
+            var name=RuleNameBox(r);
+            if(focus)FocusOnRender(name);
+            title.Children.Clear();
+            title.Children.Add(name);
+            SetEditing(true);
+            var details=BindingDetails(r,enable,out refreshDetails);
+            body=details;
+            if(focus)details.Loaded+=(_,_)=>AnimateEditor(details,true);
+            row.Children.Add(details);
+        }
+        void ToggleEditor(){
+            if(closing||busy||confirming||collapsing||!row.IsLoaded||!all.Contains(r))return;
+            if(body is {} details){
+                if(!details.IsLoaded)return;
+                collapsing=true;
+                var view=shortcutView;
+                details.IsHitTestVisible=false;
+                AnimateEditor(details,false,()=>{
+                    if(view!=shortcutView||editingRule!=r||!row.IsLoaded||page!=Desk||!all.Contains(r))return;
+                    editingRule=focusBinding=shortcutRule=expandKeys=null;
+                    if(changingChannels==r){
+                        focusCard=r;
+                        Render();
+                        return;
+                    }
+                    shortcutView++;
+                    if(refreshDetails!=null)refreshers.Remove(refreshDetails);
+                    refreshDetails=null;
+                    row.Children.Remove(details);
+                    body=null;
+                    collapsing=false;
+                    label.Text=string.IsNullOrWhiteSpace(r.label)?DefaultRuleName(r):r.label;
+                    title.Children.Clear();
+                    title.Children.Add(label);
+                    AutomationProperties.SetName(enable,"启用控制 "+label.Text);
+                    DescribeActions();
+                    SetEditing(false);
+                    RefreshBadges();
+                    edit.Focus(FocusState.Programmatic);
+                });
+                return;
+            }
+            if(editingRule!=null||editingAddress||!device.Equals(r.host,StringComparison.OrdinalIgnoreCase)){EditBinding(r);return;}
+            selected=idx;
+            editingRule=r;
+            shortcutRule=bound?r:null;
+            expandKeys=null;
+            OpenEditor(true);
+            RefreshBadges();
+        }
+        if(editingRule==r){
+            var focus=focusBinding==r;
+            if(focus)focusBinding=null;
+            OpenEditor(focus);
+        }
         return row;
     }
 
-
     readonly Dictionary<string,bool> deviceToolsExpanded=new(StringComparer.OrdinalIgnoreCase);
     readonly HashSet<Rule> confirmedTargets=[];
-    Rule? editingRule;
+    Rule? editingRule,changingChannels;
     // Enabling LAN discovery can mark the form dirty before the first binding.
     // Do not create a second rule just because the discovery checkbox changed.
     const string DiscoveryPlaceholderId="1bcf7398-5f82-4e1a-9cf9-3d900eb91ed1";
@@ -178,6 +252,7 @@ sealed partial class SettingsWindow
         !ActiveRule.enabled&&editingRule==null&&!confirmedTargets.Contains(ActiveRule);
     void GoBinding(){
         editingRule=ActiveRule;
+        shortcutRule=TargetBound(ActiveRule)?ActiveRule:null;
         focusBinding=ActiveRule;
         targetChosen=true;
         editingAddress=false;
@@ -189,7 +264,7 @@ sealed partial class SettingsWindow
     void EditBinding(Rule r){
         selected=all.IndexOf(r);
         expandKeys=null;
-        if(r.trackId.Length>0)shortcutRule=r;
+
         GoBinding();
     }
     void ConfirmTarget(Rule r){
@@ -223,7 +298,7 @@ sealed partial class SettingsWindow
         device=rule.host;
         draftHost="";
         editingAddress=false;
-        editingRule=rule;
+        editingRule=changingChannels=rule;
         focusBinding=null;
         shortcutRule=null;
         projects.Remove(device);
@@ -236,7 +311,7 @@ sealed partial class SettingsWindow
            !targetChosen||!device.Equals(host,StringComparison.OrdinalIgnoreCase)||
            !projects.TryGetValue(host,out var current)||!ReferenceEquals(current,project)||
            !project.verified||project.bankSize>8)return;
-        if(target!=null&&(!ReferenceEquals(target,editingRule)||!all.Contains(target)||
+        if(target!=null&&(target!=changingChannels||!ReferenceEquals(target,editingRule)||!all.Contains(target)||
             !target.host.Equals(host,StringComparison.OrdinalIgnoreCase)||
             target.song.Length>0&&target.song!=project.song))return;
         var main=selection[0];
@@ -261,6 +336,7 @@ sealed partial class SettingsWindow
         r.song=project.song;
         r.group=selection.Length>1?group:"all";
         var applied=trackDisclosures.GetValue(project,static _=>new TrackDisclosure());
+        changingChannels=null;
         applied.Target=r;
         applied.Open=false;
         applied.Group=r.group;
@@ -345,9 +421,12 @@ sealed partial class SettingsWindow
     (Rule owner,Expander list)? channelPicker;
     void Dashboard(){
         channelPicker=null;
+        if(changingChannels!=editingRule)changingChannels=null;
         setupDevice=null;
         confirmedTargets.RemoveWhere(r=>!all.Contains(r));
-        if(editingRule!=null&&!all.Contains(editingRule))editingRule=null;
+        if(editingRule!=null&&(editingRule!=ActiveRule||!all.Contains(editingRule))){
+            editingRule=changingChannels=focusBinding=null;
+        }
         bool first=IsStarter;
         area.Children.Add(TargetPicker(first));
         if(targetChosen&&projects.TryGetValue(device,out var project))
@@ -355,7 +434,7 @@ sealed partial class SettingsWindow
 
         if(!first&&targetChosen){
             foreach(var binding in all.Where(item=>item.host.Equals(device,StringComparison.OrdinalIgnoreCase))){
-                var body=ReferenceEquals(binding,editingRule)?BindingEditor(binding):RuleCard(binding);
+                var body=RuleCard(binding);
                 area.Children.Add(PageBar(body));
             }
         }
@@ -407,7 +486,7 @@ sealed partial class SettingsWindow
         return TruncateLabel($"控制规则{n}--{suffix}",64);
     }
     string DefaultRuleName(Rule r)=>NewControlName(r,$"{r.song} · {Channels(r)}");
-    FrameworkElement BindingEditor(Rule r){
+    TextBox RuleNameBox(Rule r){
         var name=Input("显示名称",r.label,100,v=>{r.label=v;Mark();},64);
         name.Header=null;
         AutomationProperties.SetName(name,"显示名称");
@@ -416,19 +495,16 @@ sealed partial class SettingsWindow
         const string nameHelp="这个名称只显示在本机 StudioMute 的控制面板和状态浮窗中。修改它不会给 Studio One 的通道改名。";
         ToolTipService.SetToolTip(name,nameHelp);
         AutomationProperties.SetHelpText(name,nameHelp);
-        var enable=RuleSwitch(r);
+        name.FontSize=17;
+        name.FontWeight=Microsoft.UI.Text.FontWeights.SemiBold;
+        return name;
+    }
+    FrameworkElement BindingDetails(Rule r,ToggleSwitch enable,out Action refresh){
         bool bound=TargetBound(r);
-        if(focusBinding==r){focusBinding=null;FocusOnRender(name);}
-        var done=Btn("返回列表",()=>{editingRule=null;focusCard=r;Render();});
-        done.Content=Row(Icon("\uE72B",14),Text("返回列表"));
-        AutomationProperties.SetName(done,"返回列表");
-        ToolTipService.SetToolTip(done,"返回控制面板，保留未保存的编辑");
-        var clone=Btn("复制",()=>{selected=all.IndexOf(r);CopyBinding();});clone.IsEnabled=all.Count<32;
-        var remove=Btn("移除",()=>{selected=all.IndexOf(r);RemoveRule();});
-        enable.VerticalAlignment=VerticalAlignment.Bottom;
-        string detail=bound?ControlSummary(r):"旧版只记录了位置，请在工程中重选通道。";
-        var content=Col(DetailActions(InlineSection("通道控制",Note(detail),"\uE9E9"),Row(clone,remove,done)),
-            Split(InlineField("显示名称",name),enable));
+        var clone=ActionLabel(Btn("复制",()=>{selected=all.IndexOf(r);CopyBinding();}),"\uE8C8");
+        clone.IsEnabled=all.Count<32;
+        var remove=ActionLabel(Btn("移除",()=>{selected=all.IndexOf(r);RemoveRule();}),"\uE74D");
+        var content=Col();
         var picker=channelPicker is {} current&&current.owner==r?current.list:null;
         var change=Btn(bound?"更改通道":"重新选择通道",()=>{
             if(picker==null){ChooseChannels(r);return;}
@@ -449,15 +525,13 @@ sealed partial class SettingsWindow
             ToolTipService.SetToolTip(scope,explanation);
             AutomationProperties.SetHelpText(scope,explanation);
         }
-        content.Children.Add(Split(scope,change));
+        content.Children.Add(DetailActions(scope,Row(change,clone,remove)));
         // Single fresh draft only. Choosing channels must never register a
         // shortcut by itself or silently commit other edits.
         var activate=Btn("启用并保存",()=>{
             if(busy||closing||confirming||(configVersion!=null&&firstDraft!=r)||loadError!=null||
                all.Count!=1||ActiveRule!=r||!confirmedTargets.Contains(r)||r.enabled)return;
             enable.IsOn=true;
-            r.enabled=true;
-            Mark();
             _=Run("save");
         },true);
         ToolTipService.SetToolTip(activate,"保存绑定并启用通道控制。未设置快捷键时可使用面板控制。");
@@ -471,13 +545,14 @@ sealed partial class SettingsWindow
                 !r.enabled?"核对通道后打开名称旁的开关，再保存。":
                 keys.Length==0?"保存后可使用控制面板。":keys;
         }
-        refreshers.Add(UpdateNextStep);
+        refresh=UpdateNextStep;
+        refreshers.Add(refresh);
 
         if(bound){
-            if(shortcutRule!=r)content.Children.Add(ConnectionAction(r));
+            shortcutRule=r;
             content.Children.Add(ShortcutPanel(r));
         }
-        content.Children.Add(Split(hint,Row(Btn("浮窗",()=>EditRule(r,Overlay)),activate)));
+        content.Children.Add(Split(hint,activate));
         return content;
     }
     // A fresh read opens the new snapshot. Ordinary re-renders retain its
@@ -509,7 +584,7 @@ sealed partial class SettingsWindow
             }
             return rows;
         }
-        var target=editingRule!=null&&editingRule.host.Equals(host,StringComparison.OrdinalIgnoreCase)?editingRule:null;
+        var target=editingRule!=null&&changingChannels==editingRule&&editingRule.host.Equals(host,StringComparison.OrdinalIgnoreCase)?editingRule:null;
         if(target!=null&&target.song.Length>0&&target.song!=project.song){
             rows.Children.Add(Note($"工程已切换。新建控制不会替换「{target.song}」的通道。"));
             target=null;
@@ -517,7 +592,7 @@ sealed partial class SettingsWindow
         var tracks=project.tracks.Where(t=>t.index is >=1 and <=8).OrderBy(t=>t.index).ToArray();
         if(!ReferenceEquals(state.Target,target)){
             state.Target=target;
-            state.Open=target!=null;
+            if(target!=null)state.Open=true;
             state.Selected.Clear();
             state.Group=target?.group??"all";
             if(target!=null&&TargetBound(target)){
