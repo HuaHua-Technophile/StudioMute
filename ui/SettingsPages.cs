@@ -152,14 +152,16 @@ sealed partial class SettingsWindow
             hint.Visibility=hint.Text.Length==0?Visibility.Collapsed:Visibility.Visible;
         });
         var controls=DetailActions(Row(toggle,mute,live),inspect);
-        var title=new Grid{MinHeight=34};
+        var title=new Grid{MinHeight=40};
+        label.Margin=new Thickness(10,0,0,0);
         title.Children.Add(label);
         var enable=RuleSwitch(r);
         var heading=Split(title,Row(enable,edit));
         var info=Col(Split(target,Badge(idx)),controls,hint,GuidancePanel(r));
         var row=Col(heading);
-        row.Spacing=5;
-        FrameworkElement? body=null;
+        row.Spacing=0;
+        EditorReveal? reveal=null;
+        TextBox? nameBox=null;
         Action? refreshDetails=null;
         bool collapsing=false;
         edit.Click+=(_,_)=>ToggleEditor();
@@ -173,24 +175,26 @@ sealed partial class SettingsWindow
             ToolTipService.SetToolTip(label,label.Text);
         }
         void OpenEditor(bool focus){
-            var name=RuleNameBox(r);
+            var name=nameBox=RuleNameBox(r);
             if(focus)FocusOnRender(name);
-            title.Children.Clear();
+            label.IsHitTestVisible=false;
             title.Children.Add(name);
             SetEditing(true);
             var details=Col(info,BindingDetails(r,enable,out refreshDetails));
-            body=details;
-            if(focus)details.Loaded+=(_,_)=>AnimateEditor(details,true);
-            row.Children.Add(details);
+            details.Padding=new Thickness(0,5,0,0);
+            reveal=new EditorReveal(details,name,label,focus&&windowsUi.AnimationsEnabled);
+            row.Children.Add(reveal.View);
         }
         void ToggleEditor(){
             if(closing||busy||confirming||collapsing||!row.IsLoaded||!all.Contains(r))return;
-            if(body is {} details){
+            if(reveal is {} active){
+                var details=active.View;
                 if(!details.IsLoaded)return;
                 collapsing=true;
                 var view=shortcutView;
                 details.IsHitTestVisible=false;
-                AnimateEditor(details,false,()=>{
+                label.Text=string.IsNullOrWhiteSpace(r.label)?DefaultRuleName(r):r.label;
+                active.Close(()=>{
                     if(view!=shortcutView||editingRule!=r||!row.IsLoaded||page!=Desk||!all.Contains(r))return;
                     editingRule=focusBinding=null;
                     if(changingChannels==r){
@@ -202,12 +206,13 @@ sealed partial class SettingsWindow
                     if(refreshDetails!=null)refreshers.Remove(refreshDetails);
                     refreshDetails=null;
                     row.Children.Remove(details);
-                    if(details is StackPanel stack)stack.Children.Remove(info);
-                    body=null;
+                    if(details is StackPanel stack&&stack.Children[0] is StackPanel inner)inner.Children.Remove(info);
+                    reveal=null;
                     collapsing=false;
                     label.Text=string.IsNullOrWhiteSpace(r.label)?DefaultRuleName(r):r.label;
-                    title.Children.Clear();
-                    title.Children.Add(label);
+                    if(nameBox!=null)title.Children.Remove(nameBox);
+                    nameBox=null;
+                    label.IsHitTestVisible=true;
                     AutomationProperties.SetName(enable,"启用控制 "+label.Text);
                     DescribeActions();
                     SetEditing(false);
@@ -489,6 +494,9 @@ sealed partial class SettingsWindow
         const string nameHelp="这个名称只显示在本机 StudioMute 的控制面板和状态浮窗中。修改它不会给 Studio One 的通道改名。";
         ToolTipService.SetToolTip(name,nameHelp);
         AutomationProperties.SetHelpText(name,nameHelp);
+        name.Padding=new Thickness(9,4,6,4);
+        name.VerticalContentAlignment=VerticalAlignment.Center;
+        name.VerticalAlignment=VerticalAlignment.Center;
         name.FontSize=17;
         name.FontWeight=Microsoft.UI.Text.FontWeights.SemiBold;
         return name;
@@ -785,7 +793,8 @@ sealed partial class SettingsWindow
         grid.Children.Add(detail);
         return grid;
     }
-    StackPanel ShortcutEditor(Rule r){
+    StackPanel ShortcutEditor(Rule r,out Action? focusAfterCheck){
+        focusAfterCheck=null;
         var list=Col();
         const string idle="点击录入 · Backspace 清空 · Esc 结束";
         var guide=Note(idle);
@@ -874,7 +883,7 @@ sealed partial class SettingsWindow
             }
             setters.Add(Set);
             if(conflict is {} target&&target.rule==r&&target.index==n){
-                field.Loaded+=(_,_)=>field.DispatcherQueue.TryEnqueue(()=>{
+                focusAfterCheck=()=>field.DispatcherQueue.TryEnqueue(()=>{
                     if(!closing&&field.IsLoaded&&page==Desk&&r==editingRule){
                         field.StartBringIntoView();
                         field.Focus(FocusState.Programmatic);

@@ -32,22 +32,26 @@ sealed partial class SettingsWindow
         }
         var view=shortcutView;
         bool Current()=>!closing&&page==Desk&&view==shortcutView&&editingRule==rule;
-        var message=Note($"正在核对 {HostName(rule.host)} 的 Studio One…");
-        panel.Children.Add(message);
+        var message=Note("正在核对机架…");
+        var header=Row(Icon("\uE765"),Text("快捷键（可选）",15,true),message);
+
+        var editor=ShortcutEditor(rule,out var focusAfterCheck);
+        var gate=new ContentControl{Content=editor,IsEnabled=false,
+            HorizontalContentAlignment=HorizontalAlignment.Stretch};
+        panel.Children.Add(header);
+        panel.Children.Add(gate);
         async Task Check(){
             try{
                 await VerifyShortcutTarget(rule);
                 if(!Current())return;
-
-                var editor=ShortcutEditor(rule);
-
-                panel.Children.Clear();
-                panel.Children.Add(Row(Icon("\uE765"),Text("快捷键（可选）",15,true)));
-                panel.Children.Add(editor);
+                message.Visibility=Visibility.Collapsed;
+                gate.IsEnabled=true;
+                focusAfterCheck?.Invoke();
             }catch(Exception ex){
                 if(!Current())return;
-                message.Text=ex.Message;
-                panel.Children.Add(Btn("重新连接",Render));
+                message.Visibility=Visibility.Collapsed;
+                panel.Children.Remove(gate);
+                panel.Children.Add(DetailActions(Note(ex.Message),Btn("重新连接",Render)));
             }
         }
         _=Check();
