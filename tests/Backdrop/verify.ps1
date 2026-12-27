@@ -3,7 +3,7 @@
 .SYNOPSIS
 Verify desktop blur and the independent, opaque custom-picture mode.
 .EXAMPLE
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/Backdrop/verify.ps1 -Zip release/StudioMute-0.9.31-Portable-x64.zip
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/Backdrop/verify.ps1 -Zip release/StudioMute-0.9.32-Portable-x64.zip
 .NOTES
 Use an interactive Windows desktop with transparency enabled and a trusted local portable build.
 This test temporarily puts two windows on top. Only sample points belonging to the test window
@@ -141,7 +141,7 @@ try{
  if($lightProfile.clearOpacity -ne 75){throw 'light theme lost its background transparency'}
  Select-BackdropOption 跟随系统 theme default
  $defaultProfile=Get-Content $pref -Raw -Encoding utf8|ConvertFrom-Json
- if($defaultProfile.clearOpacity -ne 35 -or $defaultProfile.background -ne 'solid' -or $defaultProfile.imagePath -ne $pic -or $defaultProfile.opacity -ne 50){throw 'default theme lost its background settings'}
+ if($defaultProfile.clearOpacity -ne 50 -or $defaultProfile.background -ne 'solid' -or $defaultProfile.imagePath -ne $pic -or $defaultProfile.opacity -ne 50){throw 'default theme lost its background settings'}
  if($defaultProfile.blurLevel -ne 2){throw 'desktop must default to medium blur'}
  Set-BackdropSlider 背景透明度 100 clearOpacity 0
  $keys=@('关闭','轻度','中度','强烈')

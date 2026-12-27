@@ -3,7 +3,7 @@
 <a name="studiomute-062"></a>
 <div align="center">
 
-# StudioMute 0.9.31
+# StudioMute 0.9.32
 
 </div>
 
@@ -76,7 +76,7 @@ An unhandled Settings error, a panic escaping the resident core or a fatal resid
 
 Open **外观设置** to select **跟随系统**, **浅色** or **深色**. Each theme remembers its own background after the first switch. A new theme starts with the current settings.
 
-**桌面透视** starts with 65% transparency and medium blur. Change **背景透明度** to reveal more or less of the desktop and windows behind StudioMute. **背景模糊** changes the blur independently. Choose **关闭** for a sharp view. Windows composition handles this without screen capture.
+**桌面透视** starts with 50% transparency and medium blur. Change **背景透明度** to reveal more or less of the desktop and windows behind StudioMute. **背景模糊** changes the blur independently. Choose **关闭** for a sharp view. Windows composition handles this without screen capture.
 
 **自定义图片** displays a local JPEG, PNG or BMP (up to 32 MiB, 48 megapixels and 16,384 pixels per side). **图片透明度** reveals the solid background color. The desktop and blur are disabled in this mode. **清除图片** returns to desktop mode and leaves the original file intact.
 

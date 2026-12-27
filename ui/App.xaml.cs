@@ -73,7 +73,8 @@ sealed class UiSettings
     // Read legacy properties once. They are not emitted after normalization.
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? material {get;set;}
-    public int clearOpacity {get;set;}=35;
+    public const int DefaultClearOpacity=50;
+    public int clearOpacity {get;set;}=DefaultClearOpacity;
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public int? tintOpacity {get;set;}
     public string tintColor {get;set;}="";

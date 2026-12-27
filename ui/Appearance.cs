@@ -19,7 +19,7 @@ sealed partial class SettingsWindow
         if(!ThemeKeys.Contains(personal.theme))personal.theme="default";
         personal.backgrounds=(personal.backgrounds??new()).Where(p=>ThemeKeys.Contains(p.Key)&&p.Value!=null)
             .ToDictionary(p=>p.Key,p=>p.Value.background is "solid" or "image"
-                ?p.Value:p.Value with {background="solid",clearOpacity=35,blurLevel=2});
+                ?p.Value:p.Value with {background="solid",clearOpacity=UiSettings.DefaultClearOpacity,blurLevel=2});
         if(preferenceVersion!=null&&personal.appearanceVersion<AppearanceVersion){
             if(personal.background=="clear"){
                 personal.background="solid";
@@ -60,7 +60,7 @@ sealed partial class SettingsWindow
     void NormalizeBackground(){
         if(personal.background is not ("solid" or "image")){
             personal.background="solid";
-            personal.clearOpacity=35;
+            personal.clearOpacity=UiSettings.DefaultClearOpacity;
             personal.blurLevel=2;
         }
         personal.opacity=Math.Clamp(personal.opacity,0,100);
@@ -72,7 +72,7 @@ sealed partial class SettingsWindow
             personal.imagePath="";
             if(personal.background=="image"){
                 personal.background="solid";
-                personal.clearOpacity=35;
+                personal.clearOpacity=UiSettings.DefaultClearOpacity;
                 personal.blurLevel=2;
                 result.Text="背景图片不可用，已恢复桌面透视。";
             }
