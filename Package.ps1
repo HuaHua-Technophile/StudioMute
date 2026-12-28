@@ -9,36 +9,19 @@ if ($MidiPackage) {
     if ($sdk -isnot [IO.FileInfo]) { throw 'MidiPackage must be a file.' }
     $MidiPackage = $sdk.FullName
 }
-function Assert-PackagePath([string]$Path) {
-    $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
-    if ($item -and (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.LinkType)) {
-        throw "Linked package path: $Path"
-    }
-}
+. "$PSScriptRoot\Publish-Build.ps1"
 function Write-PackageZip([string]$Root, [string[]]$Paths, [string]$Output, [switch]$Portable) {
-    $temp = Join-Path $env:TEMP ("StudioMute-zip-" + [guid]::NewGuid().ToString('N') + '.zip')
+    # Both archives are created inside the private snapshot. Publish-BuildFiles verifies the final copies.
+    Assert-UnlinkedPath $Output
+    $archive = [IO.Compression.ZipFile]::Open($Output,'Create')
     try {
-        $archive = [IO.Compression.ZipFile]::Open($temp,'Create')
-        try {
-            foreach ($path in $Paths) {
-                $file = Join-Path $Root $path
-                if (!(Test-Path -LiteralPath $file -PathType Leaf) -or
-                    ((Get-Item -LiteralPath $file -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-                    throw "Missing or linked package file: $path"
-                }
-                [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive,$file,$path.Replace('\','/'))
-            }
-            if ($Portable) { [void]$archive.CreateEntry('portable.flag') }
-        } finally { $archive.Dispose() }
-        Assert-PackagePath $Output
-        if (Test-Path -LiteralPath $Output -PathType Container) { throw "Expected a file: $Output" }
-        Copy-Item -LiteralPath $temp -Destination $Output -Force
-        if ((Get-FileHash -LiteralPath $temp).Hash -ne (Get-FileHash -LiteralPath $Output).Hash) {
-            throw "Archive verification failed: $Output"
+        foreach ($path in $Paths) {
+            $file = Join-Path $Root $path
+            Assert-UnlinkedPath $file
+            [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive,$file,$path.Replace('\','/'))
         }
-    } finally {
-        if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp }
-    }
+        if ($Portable) { [void]$archive.CreateEntry('portable.flag') }
+    } finally { $archive.Dispose() }
 }
 
 function Get-SourceManifest {
@@ -52,9 +35,8 @@ function Get-SourceManifest {
         'tests/FeedbackLab/FeedbackLab.csproj','tests/FeedbackLab/Program.cs',
         'tests/FeedbackLab/TransportChecks.cs','tests/FeedbackLab/ErrorChecks.cs')
     $allowed = '^(core/src/[\w./-]+\.(rs|ps1)|ui/[\w./-]+\.(cs|xaml)|startup/[\w./-]+\.cs)$'
-    $controlled = ((Test-Path -LiteralPath '.git') -and (Get-Command git -ErrorAction SilentlyContinue))
-    if ((Test-Path -LiteralPath '.git') -and !$controlled) { throw 'Git is required for a repository build.' }
-    if ($controlled) {
+    if (Test-Path -LiteralPath '.git') {
+        if (!(Get-Command git -ErrorAction SilentlyContinue)) { throw 'Git is required for a repository build.' }
         git diff --quiet -- .
         if ($LASTEXITCODE) { throw 'Stage all tracked edits before packaging.' }
         $files = @(git -c core.quotepath=false ls-files --cached)
@@ -94,7 +76,6 @@ try {
     $compiler = @("$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe","$env:ProgramFiles\Inno Setup 6\ISCC.exe","$([Environment]::GetFolderPath('ProgramFilesX86'))\Inno Setup 6\ISCC.exe") |
         Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
     if (!$compiler) { throw 'Inno Setup 6 missing' }
-    . "$PSScriptRoot\Publish-Build.ps1"
     $payload = @(Get-InstallerPayload StudioMute.iss)
     # Build only the staged source set. Untracked or ignored project files
     # must not silently change the binaries shipped in the installer.
@@ -103,7 +84,7 @@ try {
     foreach ($name in $sources) {
         $target = Join-Path $snapshot $name
         [void][IO.Directory]::CreateDirectory((Split-Path -Parent $target))
-        Assert-PackagePath $name
+        Assert-UnlinkedPath $name
         [IO.File]::Copy((Join-Path $PSScriptRoot $name),$target)
         if ($tree) {
             # Apply the source path's Git normalization to the copied bytes.
@@ -117,8 +98,7 @@ try {
     }
     $cache = 'dist\Windows.Devices.Midi2.dll'
     if (!$MidiPackage -and (Test-Path -LiteralPath $cache -PathType Leaf)) {
-        Assert-PackagePath 'dist'
-        Assert-PackagePath $cache
+        Assert-UnlinkedPath 'dist',$cache
         [void][IO.Directory]::CreateDirectory("$snapshot\dist")
         Copy-Item -LiteralPath $cache -Destination "$snapshot\dist"
     }

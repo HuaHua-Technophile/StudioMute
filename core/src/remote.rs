@@ -22,7 +22,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-const NO_WINDOW: u32 = 0x08000000;
 const PROBE: &str = include_str!("probe.ps1");
 const AGENT: &str = r".\AppData\Local\Programs\StudioMute\studiomute-core.exe agent";
 const MAX_LINE: u64 = 1048576;
@@ -72,7 +71,7 @@ pub fn hosts() -> Vec<String> {
 fn system_tool(file: &str) -> Result<Command, String> {
     let windows = env::var_os("SystemRoot").ok_or("缺少系统路径")?;
     let mut cmd = Command::new(PathBuf::from(windows).join("System32").join(file));
-    cmd.creation_flags(NO_WINDOW);
+    cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
     Ok(cmd)
 }
 

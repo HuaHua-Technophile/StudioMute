@@ -415,12 +415,22 @@ sealed partial class SettingsWindow : Window
     }
     // Compare the in-memory edit with the version actually opened, not a
     // newer file written by another window. Never commit or enable on undo.
-    bool AcceptRestoredEdits(){
-        if(!dirty||loadError!=null)return false;
+    bool MatchesOpenedRules(Rule? dragged=null){
+        int index=dragged==null?-1:all.IndexOf(dragged);
+        if(loadError!=null||dragged!=null&&(needsReload||index<0))return false;
         var prior=configVersion==null?[new Rule{enabled=false}]:ParseRules(configVersion);
         if(prior.Length!=all.Count||prior[0].advertise!=advertise)return false;
         prior[0].advertise=false;
-        if(JsonSerializer.Serialize(prior)!=JsonSerializer.Serialize(all))return false;
+        if(dragged!=null){
+            var old=prior[index];
+            (old.screen,old.position,old.x,old.y,old.draggable,old.through)=
+                (dragged.screen,dragged.position,dragged.x,dragged.y,dragged.draggable,dragged.through);
+            Rule.ShareOverlay(prior);
+        }
+        return JsonSerializer.Serialize(prior)==JsonSerializer.Serialize(all);
+    }
+    bool AcceptRestoredEdits(){
+        if(!dirty||!MatchesOpenedRules())return false;
         dirty=false;
         recheckEdits.Stop();
         if(page is Desk or Overlay)result.Text="已恢复原值，无需保存。";
@@ -985,6 +995,7 @@ sealed partial class SettingsWindow : Window
     }
     async Task Run(string cmd,Rule? source=null){
         if(!Begin())return;
+        bool control=cmd is "mute" or "live" or "toggle";
         try{
             while(collecting&&!closing)await Task.Delay(25);
             if(closing)return;
@@ -995,13 +1006,13 @@ sealed partial class SettingsWindow : Window
                 await VerifyEditedShortcuts();
                 if(closing)return;
             }
-            if(cmd is "mute" or "live" or "toggle"){
+            if(control){
                 if(loadError!=null||dirty||configVersion==null||!File.Exists(Config))throw new Exception("请先保存并启用，再控制通道。");
                 if(!r.enabled)throw new Exception("该通道的控制已停用。");
                 SyncPositions();
                 var before=await stateReader.ReadAsync(ResolveStates,true);
                 if(closing)return;
-                if(before==null||before.Length!=all.Count||before[all.IndexOf(r)]=="DISABLED")
+                if(before.Length!=all.Count||before[all.IndexOf(r)]=="DISABLED")
                     throw new InvalidOperationException("后台绑定与界面不一致，请重新保存并启用。");
                 SyncPositions();
             }
@@ -1020,10 +1031,11 @@ sealed partial class SettingsWindow : Window
                 var info=(await Call("probe",r)).ToString();
                 if(closing)return;
                 deviceInfo[LocalKey]=info;
-                if(!HasStudioOne(info)||StatusGuidance.FromProbe(info)==StatusGuidance.NoHost){
+                bool installed=HasStudioOne(info);
+                if(!installed||StatusGuidance.FromProbe(info)==StatusGuidance.NoHost){
                     projects.Remove(LocalKey);
                     Render();
-                    result.Text=HasStudioOne(info)?"请先打开并保存 Studio One 工程，再点击刷新。":"控制其他电脑时，本机无需安装 Studio One。";
+                    result.Text=installed?"请先打开并保存 Studio One 工程，再点击刷新。":"控制其他电脑时，本机无需安装 Studio One。";
                     return;
                 }
             }
@@ -1041,7 +1053,7 @@ sealed partial class SettingsWindow : Window
                 return;
             }
             var response=reply.ToString();
-            if(guidanceRule==r && cmd is ("mute" or "live" or "toggle") &&
+            if(guidanceRule==r && control &&
                response is ("LIVE" or "MUTED" or "MIXED")){
                 ClearRuleGuidance();
                 RefreshBadges();
@@ -1062,8 +1074,7 @@ sealed partial class SettingsWindow : Window
                 // A target-only comparison would accept stale hotkeys or overlay edits.
                 var requested=payload.rules.Prepend(payload).ToArray();
                 payload.rules=[];
-                if(!rows.Zip(requested).All(pair=>JsonSerializer.Serialize(pair.First)==JsonSerializer.Serialize(pair.Second))
-                    || rows.Length!=requested.Length)
+                if(JsonSerializer.Serialize(rows)!=JsonSerializer.Serialize(requested))
                     throw new IOException("保存后绑定已改变，请重新打开设置。");
                 for(int i=0;i<rows.Length;i++)all[i].id=rows[i].id;
                 configVersion=saved;firstDraft=null;needsReload=false;ClearRuleGuidance();
@@ -1079,14 +1090,14 @@ sealed partial class SettingsWindow : Window
                 _=>cmd=="save"?(all.Any(x=>x.enabled)?$"已保存，{all.Count(x=>x.enabled)} 个通道绑定已启用。":"已保存，尚未启用通道控制。"):response};
         }catch(Exception ex){
             if(closing)return;
-            if(cmd is "mute" or "live" or "toggle" or "save")DropStates();
-            if(cmd=="tracks"){
+            if(control||cmd=="save")DropStates();
+            if(cmd is "tracks" or "probe"){
                 var host=(source??ActiveRule).host;
                 projects.Remove(host);
-                if(host!=LocalKey)deviceInfo.Remove(host);
+                if(cmd=="probe")deviceInfo[host]=ex.Message;
+                else if(host!=LocalKey)deviceInfo.Remove(host);
                 Render();
             }
-            if(cmd=="probe"){var host=(source??ActiveRule).host;deviceInfo[host]=ex.Message;projects.Remove(host);Render();}
             if(cmd=="save"){
                 if(ex is RuleIssue issue){
                     selected=issue.Index;

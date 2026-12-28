@@ -196,12 +196,7 @@ sealed partial class SettingsWindow
         });
         Update();
         send.Click += (_, _) => Update();
-        var refresh = Btn("刷新日志", Render);
-        refresh.Content = Icon("\uE72C", 15);
-        refresh.Width = refresh.Height = 32;
-        refresh.Padding = new Thickness(0);
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(refresh,"刷新日志");
-        ToolTipService.SetToolTip(refresh,"刷新日志和摘要");
+        var refresh = RefreshButton("刷新日志", Render, "刷新日志和摘要");
         const string summary = "摘要只含事件计数与最近的事件顺序，省略设备名、工程、音轨名和日志原文。";
         ToolTipService.SetToolTip(attach, summary);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(attach, summary);

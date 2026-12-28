@@ -242,13 +242,9 @@ impl Card {
         )
     }
 }
-fn width(value: &str, size: i32, bold: bool) -> i32 {
+fn overlay_font(size: i32, bold: bool) -> HFONT {
     unsafe {
-        let dc = GetDC(null_mut());
-        if dc.is_null() {
-            return value.chars().count() as i32 * size;
-        }
-        let font = CreateFontW(
+        CreateFontW(
             -size,
             0,
             0,
@@ -262,8 +258,17 @@ fn width(value: &str, size: i32, bold: bool) -> i32 {
             0,
             5,
             0,
-            wide("Microsoft YaHei UI").as_ptr(),
-        );
+            windows_sys::w!("Microsoft YaHei UI"),
+        )
+    }
+}
+fn width(value: &str, size: i32, bold: bool) -> i32 {
+    unsafe {
+        let dc = GetDC(null_mut());
+        if dc.is_null() {
+            return value.chars().count() as i32 * size;
+        }
+        let font = overlay_font(size, bold);
         let old = SelectObject(dc, font);
         let s = wide(value);
         let mut measured = SIZE::default();
@@ -327,22 +332,7 @@ unsafe fn region(h: HWND, c: &Card, w: i32, y: i32, radius: i32) -> bool {
 }
 unsafe fn text(dc: HDC, t: &str, z: i32, color: u32, r: RECT, bold: bool) {
     unsafe {
-        let font = CreateFontW(
-            -z,
-            0,
-            0,
-            0,
-            if bold { 600 } else { 400 },
-            0,
-            0,
-            0,
-            1,
-            0,
-            0,
-            5,
-            0,
-            wide("Microsoft YaHei UI").as_ptr(),
-        );
+        let font = overlay_font(z, bold);
         let old = SelectObject(dc, font);
         SetBkMode(dc, TRANSPARENT as i32);
         SetTextColor(dc, color);
@@ -623,8 +613,7 @@ impl Surface {
             if GetWindowLongW(h, GWL_EXSTYLE) as u32 & !WS_EX_TOPMOST != ex {
                 SetWindowLongW(h, GWL_EXSTYLE, ex as i32);
             }
-            let title = wide("StudioMute");
-            SetWindowTextW(h, title.as_ptr());
+            SetWindowTextW(h, windows_sys::w!("StudioMute"));
             self.alpha = (c.opacity.clamp(20, 100) * 255 / 100) as u8;
             if !animate {
                 self.since = None;
@@ -699,6 +688,12 @@ impl Surface {
             }
         }
     }
+    fn destroy(mut self) {
+        self.hide();
+        unsafe {
+            DestroyWindow(self.hwnd);
+        }
+    }
     fn hide(&mut self) {
         self.since = None;
         self.until = None;
@@ -729,14 +724,9 @@ pub(super) struct Overlays {
 impl Drop for Overlays {
     fn drop(&mut self) {
         self.clear_preview();
-        for (i, w) in self.windows.iter_mut().enumerate() {
-            w.hide();
-            if i > 0 {
-                unsafe {
-                    DestroyWindow(w.hwnd);
-                }
-            }
-        }
+        // The first surface borrows the resident window.
+        self.windows[0].hide();
+        self.windows.drain(1..).for_each(Surface::destroy);
     }
 }
 impl Overlays {
@@ -793,12 +783,7 @@ impl Overlays {
     }
     pub(super) fn clear_preview(&mut self) {
         if self.preview.take().is_some() || !self.preview_windows.is_empty() {
-            for mut surface in self.preview_windows.drain(..) {
-                surface.hide();
-                unsafe {
-                    DestroyWindow(surface.hwnd);
-                }
-            }
+            self.preview_windows.drain(..).for_each(Surface::destroy);
             self.dirty = true;
         }
     }
@@ -1024,12 +1009,9 @@ impl Overlays {
         for w in self.windows.iter_mut().skip(used) {
             w.hide();
         }
-        for mut w in self.preview_windows.drain(demos..) {
-            w.hide();
-            unsafe {
-                DestroyWindow(w.hwnd);
-            }
-        }
+        self.preview_windows
+            .drain(demos..)
+            .for_each(Surface::destroy);
         if self.preview.is_some() && demos == 0 {
             return Err("找不到预览显示器".into());
         }

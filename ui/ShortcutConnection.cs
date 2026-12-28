@@ -83,14 +83,13 @@ sealed partial class SettingsWindow
         var snapshots=new Dictionary<string,Snapshot>(StringComparer.OrdinalIgnoreCase);
         for(int i=0;i<all.Count;i++){
             var rule=all[i];
-            if(!rule.HasChannelIds()&&!rule.enabled)continue;
-            if(!rule.Keys().Any(k=>k.Length>0)&&!rule.enabled)continue;
+            var keys=rule.Keys();
+            if(!rule.enabled&&(!rule.HasChannelIds()||!keys.Any(k=>k.Length>0)))continue;
             var old=rule.id.Length==0?prior.ElementAtOrDefault(i):prior.FirstOrDefault(x=>x.id==rule.id);
             // Unrelated edits and disabling a rule must still work offline.
-            if(old!=null&&old.Keys().SequenceEqual(rule.Keys())&&old.apps==rule.apps){
-                bool sameTarget=old.host==rule.host&&old.track==rule.track&&old.song==rule.song&&
-                    old.trackId==rule.trackId&&old.trackIds.SequenceEqual(rule.trackIds)&&old.group==rule.group&&old.tracks.SequenceEqual(rule.tracks);
-                if(!rule.enabled||old.enabled&&sameTarget)continue;
+            if(old!=null&&old.Keys().SequenceEqual(keys)&&old.apps==rule.apps){
+                if(!rule.enabled||old.enabled&&old.host==rule.host&&old.track==rule.track&&old.song==rule.song&&
+                    old.trackId==rule.trackId&&old.trackIds.SequenceEqual(rule.trackIds)&&old.group==rule.group&&old.tracks.SequenceEqual(rule.tracks))continue;
             }
             try{await VerifyShortcutTarget(rule,snapshots);}
             catch(Exception ex){throw new RuleIssue(i,Desk,$"「{rule.label}」未保存。{ex.Message}");}

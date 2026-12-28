@@ -19,7 +19,6 @@ fn last_error() -> String {
 }
 
 pub fn provision() -> Answer {
-    let name: Vec<_> = "midisrv".encode_utf16().chain([0]).collect();
     unsafe {
         let scm = Handle(OpenSCManagerW(null(), null(), SC_MANAGER_CONNECT));
         if scm.0.is_null() {
@@ -27,7 +26,7 @@ pub fn provision() -> Answer {
         }
         let service = Handle(OpenServiceW(
             scm.0,
-            name.as_ptr(),
+            windows_sys::w!("midisrv"),
             SERVICE_QUERY_CONFIG | SERVICE_QUERY_STATUS | SERVICE_START | SERVICE_CHANGE_CONFIG,
         ));
         if service.0.is_null() {
@@ -73,38 +72,32 @@ pub fn provision() -> Answer {
             return Err(last_error());
         }
         // Automatic (Delayed Start) can leave a DAW racing endpoint enumeration.
-        let mut delayed = SERVICE_DELAYED_AUTO_START_INFO::default();
-        let mut needed = 0;
-        if QueryServiceConfig2W(
-            service.0,
-            SERVICE_CONFIG_DELAYED_AUTO_START_INFO,
-            (&mut delayed as *mut SERVICE_DELAYED_AUTO_START_INFO).cast(),
-            std::mem::size_of_val(&delayed) as u32,
-            &mut needed,
-        ) == 0
-        {
-            return Err(last_error());
-        }
-        if delayed.fDelayedAutostart != 0 {
-            delayed.fDelayedAutostart = 0;
-            if ChangeServiceConfig2W(
-                service.0,
-                SERVICE_CONFIG_DELAYED_AUTO_START_INFO,
-                (&delayed as *const SERVICE_DELAYED_AUTO_START_INFO).cast(),
-            ) == 0
-            {
-                return Err(last_error());
-            }
+        let delayed_start = || {
+            let mut info = SERVICE_DELAYED_AUTO_START_INFO::default();
             if QueryServiceConfig2W(
                 service.0,
                 SERVICE_CONFIG_DELAYED_AUTO_START_INFO,
-                (&mut delayed as *mut SERVICE_DELAYED_AUTO_START_INFO).cast(),
-                std::mem::size_of_val(&delayed) as u32,
-                &mut needed,
+                (&raw mut info).cast(),
+                std::mem::size_of_val(&info) as u32,
+                &mut 0,
             ) == 0
             {
                 return Err(last_error());
             }
+            Ok(info.fDelayedAutostart != 0)
+        };
+        let mut delayed = delayed_start()?;
+        if delayed {
+            let immediate = SERVICE_DELAYED_AUTO_START_INFO::default();
+            if ChangeServiceConfig2W(
+                service.0,
+                SERVICE_CONFIG_DELAYED_AUTO_START_INFO,
+                (&raw const immediate).cast(),
+            ) == 0
+            {
+                return Err(last_error());
+            }
+            delayed = delayed_start()?;
         }
         // QUERY_SERVICE_CONFIGW includes pointers into its trailing buffer.
         // Reserve the SCM maximum (8 KiB) with pointer alignment.
@@ -114,14 +107,14 @@ pub fn provision() -> Answer {
             service.0,
             config,
             std::mem::size_of_val(&storage) as u32,
-            &mut needed,
+            &mut 0,
         ) == 0
             || QueryServiceStatus(service.0, &mut status) == 0
         {
             return Err(last_error());
         }
         if (*config).dwStartType != SERVICE_AUTO_START
-            || delayed.fDelayedAutostart != 0
+            || delayed
             || status.dwCurrentState != SERVICE_RUNNING
         {
             return Err("Windows MIDI 服务未处于自动启动和运行状态".into());

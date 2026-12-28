@@ -40,23 +40,11 @@ sealed partial class SettingsWindow
             draggedRule=rule;
             Mark();
             if(page==Overlay&&rule==OverlaySettings)Render();
-            result.Text=OnlyDragChanges(rule)?"位置已更新，预览结束时自动保存。":"位置已更新，请保存更改。";
+            result.Text=MatchesOpenedRules(rule)?"位置已更新，预览结束时自动保存。":"位置已更新，请保存更改。";
         }catch(Exception ex){
             App.Log(ex,"preview position");
             result.Text="未能读取拖动位置，请重新拖动。";
         }
-    }
-
-    bool OnlyDragChanges(Rule rule){
-        if(loadError!=null||needsReload||!all.Contains(rule))return false;
-        var prior=configVersion==null?[new Rule{enabled=false}]:ParseRules(configVersion);
-        if(prior.Length!=all.Count||prior[0].advertise!=advertise)return false;
-        prior[0].advertise=false;
-        var old=prior[all.IndexOf(rule)];
-        (old.screen,old.position,old.x,old.y,old.draggable,old.through)=
-            (rule.screen,rule.position,rule.x,rule.y,rule.draggable,rule.through);
-        Rule.ShareOverlay(prior);
-        return System.Text.Json.JsonSerializer.Serialize(prior)==System.Text.Json.JsonSerializer.Serialize(all);
     }
 
     void InitPreview(){
@@ -133,7 +121,7 @@ sealed partial class SettingsWindow
         if(!closing&&result.Text==LivePreviewHint)result.Text="预览已结束。";
         if(notify&&token!=null&&stateReader.Connected)_=StopPreviewAsync(token);
         if(moved!=null&&!closing&&!busy&&!confirming){
-            if(OnlyDragChanges(moved))_=Run("save");
+            if(MatchesOpenedRules(moved))_=Run("save");
             else result.Text="已保留拖动位置，请点击「保存更改」一起保存。";
         }
     }

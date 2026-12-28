@@ -278,10 +278,9 @@ sealed partial class SettingsWindow
         var group=rule.tracks.Length==0?"":rule.group=="exclusive"?" · 互斥切换":" · 联动静音";
         var snapshot=projects.GetValueOrDefault(rule.host);
         if(snapshot?.verified!=true||snapshot.song!=rule.song)return $"{rule.song} · {Channels(rule)}{group}";
-        var indices=rule.tracks.Prepend(rule.track).ToArray();
-        var names=rule.trackIds.Prepend(rule.trackId).Select((id,i)=>{
-            var track=snapshot.tracks.FirstOrDefault(t=>t.id==id&&t.index==indices[i]);
-            return track==null?$"{indices[i]:00}（请重新核对）":$"{indices[i]:00} {TruncateLabel(track.name??"",18)}";
+        var names=rule.trackIds.Prepend(rule.trackId).Zip(rule.tracks.Prepend(rule.track),(id,index)=>{
+            var track=snapshot.tracks.FirstOrDefault(t=>t.id==id&&t.index==index);
+            return track==null?$"{index:00}（请重新核对）":$"{index:00} {TruncateLabel(track.name??"",18)}";
         });
         return $"{rule.song} · {string.Join("、",names)}{group}";
     }
@@ -434,6 +433,14 @@ sealed partial class SettingsWindow
         }
         AddStartupCard();
     }
+    static Button RefreshButton(string label,Action action,string? hint=null,int width=32,int iconSize=15){
+        var button=Btn(label,action);
+        button.Width=width;button.Height=32;button.Padding=new Thickness(0);
+        button.Content=Icon("\uE72C",iconSize);
+        AutomationProperties.SetName(button,label);
+        ToolTipService.SetToolTip(button,hint??label);
+        return button;
+    }
     void AddStartupCard(){
         // The dashboard is rebuilt for edits, probes and device discovery. Read startup
         // settings once so those operations preserve the user's pending selection.
@@ -444,12 +451,8 @@ sealed partial class SettingsWindow
             ToolTipService.SetToolTip(startupRole,"登录后执行");
             startupApply=Btn("应用",()=>_=StartupSettings(true),true);
             AutomationProperties.SetName(startupApply,"应用启动设置");
-            var reload=Btn("重新读取",()=>_=StartupSettings(false));
+            var reload=RefreshButton("重新读取",()=>_=StartupSettings(false),"重新读取启动设置",34,16);
             reload.VerticalAlignment=VerticalAlignment.Center;
-            reload.Width=34;reload.Height=32;reload.Padding=new Thickness(0);
-            reload.Content=Icon("\uE72C");
-            AutomationProperties.SetName(reload,"重新读取");
-            ToolTipService.SetToolTip(reload,"重新读取启动设置");
             startupActions=new ContentControl{Content=Row(startupApply,reload),VerticalAlignment=VerticalAlignment.Center};
             var options=new Grid{ColumnSpacing=SectionGap};
             options.ColumnDefinitions.Add(new(){Width=new GridLength(2,GridUnitType.Star)});
@@ -725,7 +728,7 @@ sealed partial class SettingsWindow
         if(!int.TryParse(match.Groups[external?2:3].Value,out var number)||number<1||number>all.Count)return;
         var rule=all[number-1];
         string key=KeyIdentity(match.Groups[1].Value);
-        int index=Array.FindLastIndex(rule.Keys().ToArray(),value=>KeyIdentity(value)==key);
+        int index=Array.FindLastIndex(rule.Keys(),value=>KeyIdentity(value)==key);
         if(index<0)return;
         selected=number-1;
         focusedConflict=(rule,index,key,external);
@@ -808,7 +811,7 @@ sealed partial class SettingsWindow
         var guide=Note(idle);
         AutomationProperties.SetLiveSetting(guide,Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
 
-        string[] values=r.Keys().ToArray();
+        string[] values=r.Keys();
         var warning=Text("",13,true);
         AutomationProperties.SetLiveSetting(warning,Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
         var fields=new List<TextBox>();
@@ -1100,12 +1103,7 @@ sealed partial class SettingsWindow
         }
         var displays=Choice("显示器",names,Array.IndexOf(ids,r.screen),i=>{r.screen=ids[i];Mark();Describe();},140);
         var mode=Choice("显示时机",["静音时常驻","开启时常驻","始终显示","操作后短暂显示","仅异常时显示","不显示"],Array.IndexOf(Modes,r.mode),i=>{r.mode=Modes[i];Mark();Describe();});
-        var refresh=Btn("刷新显示器",()=>_=Discover());
-        refresh.Content=Icon("\uE72C",15);
-        refresh.Width=refresh.Height=32;
-        refresh.Padding=new Thickness(0);
-        AutomationProperties.SetName(refresh,"刷新显示器");
-        ToolTipService.SetToolTip(refresh,"刷新显示器");
+        var refresh=RefreshButton("刷新显示器",()=>_=Discover());
         var screen=Split(displays,refresh);
         screen.ColumnSpacing=6;
         boxes[2].ValueChanged+=(_,_)=>{if(!list&&r.style=="edge")anchor.Text=$"四周边框 · {r.size/4} px";};

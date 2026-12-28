@@ -355,19 +355,17 @@ sealed class Startup : ServiceBase {
         try{
             if(a.Length==1&&a[0]=="get")return State(true);
             if(a.Length<2)return 32;
-            // Explicit, idempotent tray launch. This action never modifies login registration.
-            if(a.Length==2 && a[0]=="launch" && a[1]=="ensure"){
-                var info=new ProcessStartInfo(Core,"ensure"){
+            string role=a.Last();
+            bool launch=a.Length==2 && a[0]=="launch";
+            if(role!="serve" && role!="setup" && !(launch && role=="ensure"))return 32;
+            if(launch){
+                var info=new ProcessStartInfo(Core,role){
                     UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=Path.GetDirectoryName(Core)
                 };
                 using(var p=Process.Start(info)){
+                    if(role!="ensure")return 0;
                     return p.WaitForExit(20000) && p.ExitCode==0 ? 0 : 40;
                 }
-            }
-            string role=a.Last();if(role!="serve"&&role!="setup")return 32;
-            if(a.Length==2&&a[0]=="launch"){
-                using(var p=Process.Start(new ProcessStartInfo(Core,role){UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=Path.GetDirectoryName(Core)})){}
-                return 0;
             }
             if(a.Length==3&&a[0]=="set"){
                 // HKCU, Task Scheduler and SCM entries are shared by all of this

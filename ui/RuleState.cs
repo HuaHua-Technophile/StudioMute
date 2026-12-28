@@ -74,7 +74,7 @@ sealed class Rule
     internal static void ShareOverlay(IReadOnlyList<Rule> rows){
         for(int i=1;i<rows.Count;i++)rows[i].CopyOverlayFrom(rows[0]);
     }
-    public IEnumerable<string> Keys()=>[toggleKey,muteKey,liveKey,holdMuteKey,holdLiveKey];
+    public string[] Keys()=>[toggleKey,muteKey,liveKey,holdMuteKey,holdLiveKey];
 
     internal bool HasChannelIds()=>!string.IsNullOrWhiteSpace(song)&&!string.IsNullOrWhiteSpace(trackId)&&
         trackIds!=null&&tracks!=null&&trackIds.Length==tracks.Length&&

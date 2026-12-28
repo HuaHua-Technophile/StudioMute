@@ -1,3 +1,12 @@
+function Assert-UnlinkedPath([string[]]$Paths) {
+    foreach ($path in $Paths) {
+        $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+        if ($item -and (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.LinkType)) {
+            throw "Linked path: $path"
+        }
+    }
+}
+
 function Get-InstallerPayload([string]$Script) {
     $payload = @(Get-Content -LiteralPath $Script | ForEach-Object {
         if ($_ -match '^Source: "dist\\([a-zA-Z0-9_.-]+)";') { $Matches[1] }
@@ -36,12 +45,7 @@ function Publish-VerifiedBuildFiles([System.Collections.IDictionary]$Files) {
         foreach ($target in $Files.Keys) {
             $source = $Files[$target]
             $folder = Split-Path -Parent $target
-            foreach ($path in $folder,$target) {
-                $item = Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
-                if ($item -and ($item.LinkType -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint))) {
-                    throw "Linked build output: $path"
-                }
-            }
+            Assert-UnlinkedPath $folder,$target
             [void][IO.Directory]::CreateDirectory($folder)
             if ([IO.Directory]::Exists($target)) { throw "Expected a file: $target" }
             $hash = (Get-FileHash -LiteralPath $source).Hash

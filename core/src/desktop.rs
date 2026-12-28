@@ -848,7 +848,7 @@ pub fn serve(c: Option<Config>) -> Answer {
         }
         let mut msg = MSG::default();
         let mut closing = None;
-        let explorer = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
+        let explorer = RegisterWindowMessageW(windows_sys::w!("TaskbarCreated"));
         let mut failure = None;
 
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {

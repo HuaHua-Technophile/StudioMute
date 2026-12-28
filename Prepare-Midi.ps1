@@ -13,16 +13,11 @@ $file = Join-Path $Destination $name
 function Test-MidiHash([string]$Path, [string]$Hash) {
     (Test-Path -LiteralPath $Path -PathType Leaf) -and ((Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -eq $Hash)
 }
-foreach ($path in @($Destination,$file,(Join-Path $Destination 'Windows.Devices.Midi2.LICENSE.txt'))) {
-    $item = Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
-    if ($item -and (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.LinkType)) {
-        throw "Linked MIDI destination: $path"
-    }
-}
-[void](New-Item -ItemType Directory -Force -Path $Destination)
 . "$PSScriptRoot\Publish-Build.ps1"
+$license = Join-Path $Destination 'Windows.Devices.Midi2.LICENSE.txt'
+Assert-UnlinkedPath $Destination,$file,$license
 $outputs = [ordered]@{}
-$outputs[(Join-Path $Destination 'Windows.Devices.Midi2.LICENSE.txt')] = "$PSScriptRoot\Windows.Devices.Midi2.LICENSE.txt"
+$outputs[$license] = "$PSScriptRoot\Windows.Devices.Midi2.LICENSE.txt"
 if (!$Package -and (Test-MidiHash $file $dllHash)) {
     Publish-BuildFiles $outputs
     Write-Output "Verified $file"

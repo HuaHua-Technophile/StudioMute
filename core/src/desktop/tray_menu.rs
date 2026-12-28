@@ -33,8 +33,8 @@ fn system_dark() -> bool {
     unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
-            wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize").as_ptr(),
-            wide("AppsUseLightTheme").as_ptr(),
+            windows_sys::w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
+            windows_sys::w!("AppsUseLightTheme"),
             RRF_RT_REG_DWORD,
             null_mut(),
             (&mut val as *mut u32).cast(),

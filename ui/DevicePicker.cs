@@ -50,8 +50,10 @@ sealed partial class SettingsWindow
         setupDevice=box;
         AutomationProperties.SetName(box,"Studio One 所在电脑");
         AutomationProperties.SetHelpText(box,"输入地址后按 Enter 添加并读取，按 Esc 取消。");
-        static Button ActionButton(string label,string glyph){
-            var b=new Button{Content=Icon(glyph),Width=38,Height=36,Padding=new Thickness(0),VerticalAlignment=VerticalAlignment.Center};
+        static Button ActionButton(string label,string glyph,int size){
+            var b=new Button{Content=Icon(glyph,size),Padding=new Thickness(0)};
+            b.Style=(Style)Application.Current.Resources["SubtleButtonStyle"];
+            b.BorderThickness=new Thickness(0);
             AutomationProperties.SetName(b,label);
             ToolTipService.SetToolTip(b,label);
             return b;
@@ -61,15 +63,12 @@ sealed partial class SettingsWindow
         // An arrow opens suggestions; it must never submit a query over SSH.
         box.QueryIcon=new FontIcon {Glyph="\uE70D",Opacity=0};
         box.MinHeight=36;
-        var drop=ActionButton("展开电脑列表","\uE70D");
-        drop.Style=(Style)Application.Current.Resources["SubtleButtonStyle"];
+        var drop=ActionButton("展开电脑列表","\uE70D",12);
         drop.Width=36;
         drop.Height=double.NaN;
         drop.MinHeight=0;
         drop.VerticalAlignment=VerticalAlignment.Stretch;
         drop.HorizontalAlignment=HorizontalAlignment.Right;
-        drop.BorderThickness=new Thickness(0);
-        drop.Content=Icon("\uE70D",12);
         var frame=new Grid();
         frame.Children.Add(box);
         frame.Children.Add(drop);
@@ -81,14 +80,12 @@ sealed partial class SettingsWindow
             box.PlaceholderText=prompt;
             result.Text="已取消设备操作。";
         }
-        var refresh=ActionButton("刷新电脑列表","\uE72C");
-        refresh.Style=(Style)Application.Current.Resources["SubtleButtonStyle"];
+        var refresh=ActionButton("刷新电脑列表","\uE72C",14);
+        refresh.VerticalAlignment=VerticalAlignment.Center;
         refresh.HorizontalAlignment=HorizontalAlignment.Left;
         refresh.Width=34;
         refresh.Height=32;
         refresh.Margin=new Thickness(2,0,0,0);
-        refresh.BorderThickness=new Thickness(0);
-        refresh.Content=Icon("\uE72C",14);
         // Reserve the leading edge, leaving the native clear button and arrow alone.
         static TextBox? Editor(DependencyObject parent){
             for(int i=0;i<VisualTreeHelper.GetChildrenCount(parent);i++){

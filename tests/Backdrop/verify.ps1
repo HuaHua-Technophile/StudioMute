@@ -3,7 +3,7 @@
 .SYNOPSIS
 Verify desktop blur and the independent, opaque custom-picture mode.
 .EXAMPLE
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/Backdrop/verify.ps1 -Zip release/StudioMute-0.9.40-Portable-x64.zip
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/Backdrop/verify.ps1 -Zip release/StudioMute-0.9.41-Portable-x64.zip
 .NOTES
 Use an interactive Windows desktop with transparency enabled and a trusted local portable build.
 This test temporarily puts two windows on top. Only sample points belonging to the test window
@@ -95,12 +95,11 @@ New-Item -ItemType Directory $run|Out-Null
 "test=$run"
  "archive=$((Get-FileHash $Zip).Hash)"
  Expand-Archive -LiteralPath $Zip -DestinationPath $run
- $dir=$run
  $folder="$run\data"
  if(!(Test-Path "$run\portable.flag")){throw 'not portable'}
  New-Item -ItemType Directory $folder|Out-Null
  New-Item -ItemType File "$folder\reporting.disabled"|Out-Null
-$exe="$dir\StudioMute.Settings.exe";$core="$dir\studiomute-core.exe"
+$exe="$run\StudioMute.Settings.exe";$core="$run\studiomute-core.exe"
 if(!(Test-Path $exe) -or !(Test-Path $core) -or (Test-Path "$folder\config.json")){throw 'wrong package'}
 
 if(Get-Process StudioMute.Settings,studiomute-core -ErrorAction SilentlyContinue|Where-Object {$_.Path -in $exe,$core}){throw 'exit test instance first'}
@@ -115,10 +114,11 @@ try{
 }finally{$g.Dispose();$bitmap.Dispose()}
 $seed=@{appearanceVersion=5;theme='default';imagePath=$pic;opacity=50}|ConvertTo-Json -Compress
 
-$env:TEMP=$env:TMP=$run
+$oldTemp,$oldTmp=$env:TEMP,$env:TMP
 try{
+ $env:TEMP=$env:TMP=$run
  [IO.File]::WriteAllText($pref,$seed)
- $p=Start-Process $exe -WorkingDirectory $dir -PassThru -WindowStyle Hidden
+ $p=Start-Process $exe -WorkingDirectory $run -PassThru -WindowStyle Hidden
  Start-Sleep -Milliseconds 3300;$p.Refresh()
  if(!$p.MainWindowHandle -or $p.Path -ne $exe){throw 'settings missing'}
  $u=[Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
@@ -186,6 +186,7 @@ try{
  Confirm-BackdropState imagePath ''
  "PASS pid=$($p.Id)"
 }finally{
+ $env:TEMP,$env:TMP=$oldTemp,$oldTmp
  if($f){$f.Dispose()}
  if($p -and !$p.HasExited -and $p.Path -eq $exe){[void]$p.CloseMainWindow();[void]$p.WaitForExit(5000)}
  if(Get-Process studiomute-core -ErrorAction SilentlyContinue|Where-Object {$_.Path -eq $core}){& $core stop}
