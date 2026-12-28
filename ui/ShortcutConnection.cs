@@ -28,13 +28,9 @@ sealed partial class SettingsWindow
 
     StackPanel ShortcutPanel(Rule rule,double width){
         var panel=Col();
-        if(editingRule!=rule||!rule.HasChannelIds()){
-            panel.Visibility=Visibility.Collapsed;
-            return panel;
-        }
         var view=shortcutView;
         bool Current()=>!closing&&page==Desk&&view==shortcutView&&editingRule==rule;
-        var message=Note("正在核对机架…");
+        var message=Note("");
         message.TextWrapping=TextWrapping.NoWrap;
         message.TextTrimming=TextTrimming.CharacterEllipsis;
         var retry=new Button{Content="重新连接",VerticalAlignment=VerticalAlignment.Bottom,CornerRadius=new CornerRadius(6)};

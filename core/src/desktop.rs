@@ -98,24 +98,28 @@ pub fn resident_present() -> bool {
     let Ok(name) = host_class() else { return true };
     unsafe { !FindWindowW(wide(&name).as_ptr(), null()).is_null() }
 }
-unsafe extern "system" fn monitor(m: HMONITOR, _: HDC, _: *mut RECT, l: LPARAM) -> i32 {
-    unsafe {
-        let v = &mut *(l as *mut Vec<(String, RECT)>);
-        let mut info: MONITORINFOEXW = std::mem::zeroed();
-        info.monitorInfo.cbSize = std::mem::size_of_val(&info) as u32;
-        if GetMonitorInfoW(m, &mut info.monitorInfo) != 0 {
-            let name = String::from_utf16_lossy(&info.szDevice)
-                .trim_end_matches('\0')
-                .to_string();
-            let i = if info.monitorInfo.dwFlags & 1 != 0 {
-                0
-            } else {
-                v.len()
-            };
-            v.insert(i, (name, info.monitorInfo.rcWork));
-        }
-        1
+fn monitor_info(m: HMONITOR) -> Option<(String, MONITORINFO)> {
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = std::mem::size_of_val(&info) as u32;
+    if unsafe { GetMonitorInfoW(m, &mut info.monitorInfo) } == 0 {
+        return None;
     }
+    let name = String::from_utf16_lossy(&info.szDevice)
+        .trim_end_matches('\0')
+        .to_owned();
+    Some((name, info.monitorInfo))
+}
+unsafe extern "system" fn monitor(m: HMONITOR, _: HDC, _: *mut RECT, l: LPARAM) -> i32 {
+    if let Some((name, info)) = monitor_info(m) {
+        let v = unsafe { &mut *(l as *mut Vec<(String, RECT)>) };
+        let i = if info.dwFlags & MONITORINFOF_PRIMARY != 0 {
+            0
+        } else {
+            v.len()
+        };
+        v.insert(i, (name, info.rcWork));
+    }
+    1
 }
 fn displays() -> Vec<(String, RECT)> {
     unsafe {

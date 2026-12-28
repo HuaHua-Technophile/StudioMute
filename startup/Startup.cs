@@ -30,7 +30,7 @@ sealed class Startup : ServiceBase {
     static string Self {get{return typeof(Startup).Assembly.Location;}}
     static string Core {get{return Path.Combine(Path.GetDirectoryName(Self),"studiomute-core.exe");}}
     static string Quote(string s){return "\""+s+"\"";}
-    static string Pack(string path){return Convert.ToBase64String(Encoding.Unicode.GetBytes(path));}
+
     static dynamic Tasks(){
         dynamic service=Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service"));
         service.Connect();
@@ -55,7 +55,7 @@ sealed class Startup : ServiceBase {
         return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),NameFor(sid));
     }
     static string ServicePrefix(string sid){
-        return Quote(Path.Combine(ServiceDirectory(sid),"StudioMute.Startup.exe"))+" service "+sid+" "+Pack(Core);
+        return Quote(Path.Combine(ServiceDirectory(sid),"StudioMute.Startup.exe"))+" service "+sid+" ";
     }
     static string ServicePath(string sid){
         object raw=Registry.GetValue(@"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\"+NameFor(sid),"ImagePath",null);
@@ -63,7 +63,7 @@ sealed class Startup : ServiceBase {
             // The service command contains a Base64-encoded path. Comparing the
             // encoded text case-insensitively could accept a different account path.
             var command=raw as string;
-            var prefix=Quote(Path.Combine(ServiceDirectory(sid),"StudioMute.Startup.exe"))+" service "+sid+" ";
+            var prefix=ServicePrefix(sid);
             if(command==null || !command.StartsWith(prefix,StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("Unexpected StudioMute service registration.");
             var fields=command.Substring(prefix.Length).Split(' ');
@@ -277,7 +277,7 @@ sealed class Startup : ServiceBase {
             RemoveRegistered(name,dir,path,WasRunning(name));
             return;
         }
-        string line=ServicePrefix(sid)+" "+role;
+        string line=ServicePrefix(sid)+Convert.ToBase64String(Encoding.Unicode.GetBytes(Core))+" "+role;
         if(old==null && Directory.Exists(dir))throw new IOException("Existing service directory.");
         CheckServiceDirectory(dir,path);
         bool created=false,stopped=false,replace=false,running=old!=null && WasRunning(name);

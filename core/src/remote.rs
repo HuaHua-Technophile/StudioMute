@@ -6,16 +6,13 @@ mod tracks;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
-    sync::{Arc, LazyLock},
-};
-use std::{
     env, fs,
     io::{BufRead, BufReader, Read, Write},
     os::windows::process::CommandExt,
     path::PathBuf,
     process::{Child, ChildStdin, Command, Stdio},
     sync::{
-        Mutex,
+        Arc, LazyLock, Mutex,
         mpsc::{self, Receiver},
     },
     thread,
@@ -333,14 +330,14 @@ fn new_agent(host: &str) -> Result<Link, String> {
     Link::start(cmd)
 }
 fn query(host: &str, payload: Value) -> Result<Value, String> {
-    let reply = exchange(host, payload)?;
+    let mut reply = exchange(host, payload)?;
     if reply["ok"] != true {
         return Err(reply["result"]
             .as_str()
             .unwrap_or("机架端无法解析，请升级 StudioMute")
             .to_owned());
     }
-    Ok(reply["result"].clone())
+    Ok(reply["result"].take())
 }
 /// A v0.3 agent treats payloads containing track/action as raw commands. Never
 /// include an "action" property in a guarded request, even for compatibility.
@@ -403,7 +400,7 @@ fn decode_bound(v: &Value) -> Result<(crate::Config, u8, &str), String> {
         let mut found = false;
         for member in members {
             let (number, uid): (u8, String) =
-                serde_json::from_value(member.clone()).map_err(|_| "通道标识无效")?;
+                serde::Deserialize::deserialize(member).map_err(|_| "通道标识无效")?;
             if number == slot {
                 if found || uid != id {
                     return Err("目标通道与分组不一致".into());

@@ -666,8 +666,8 @@ sealed partial class SettingsWindow : Window
         }
     }
 
-    static void CheckSnapshot(Snapshot? data){
-        if(data==null || data.tracks==null || data.tracks.Length>512 ||
+    static void CheckSnapshot(Snapshot data){
+        if(data.tracks==null || data.tracks.Length>512 ||
            string.IsNullOrWhiteSpace(data.song) || data.bankSize<0 ||
            data.tracks.Any(t=>t==null||string.IsNullOrWhiteSpace(t.id)||t.index<0||t.index>data.bankSize) ||
            data.tracks.Select(t=>t.id).Distinct().Count()!=data.tracks.Length ||

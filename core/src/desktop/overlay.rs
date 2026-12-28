@@ -1,16 +1,14 @@
 //! Win32 indicator windows own no audio resources. Only the desktop
 //! message thread touches window handles and GDI objects.
 use super::*;
-use std::{cell::RefCell, collections::HashMap};
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
-#[derive(Clone)]
 struct Row {
     text: String,
     status: String,
     state: String,
     color: u32,
 }
-#[derive(Clone)]
 struct Card {
     ids: Vec<usize>,
     rows: Vec<Row>,
@@ -19,7 +17,7 @@ struct Card {
     size: i32,
     background: u32,
     drag: bool,
-    draft: Option<(std::rc::Rc<preview::DragSink>, String)>,
+    draft: Option<(Rc<preview::DragSink>, String)>,
     through: bool,
 }
 struct SavedDrop {
@@ -47,8 +45,8 @@ impl SavedDrop {
     }
 }
 thread_local! {
-    static DROPS:RefCell<HashMap<usize,SavedDrop>>=RefCell::new(HashMap::new());
-    static CARDS:RefCell<HashMap<usize,Card>>=RefCell::new(HashMap::new());
+    static DROPS: RefCell<HashMap<usize, SavedDrop>> = RefCell::new(HashMap::new());
+    static CARDS: RefCell<HashMap<usize, Rc<Card>>> = RefCell::new(HashMap::new());
 }
 fn drop_position(h: HWND, screen: &str) -> Option<(String, i32, i32)> {
     unsafe {
@@ -57,15 +55,8 @@ fn drop_position(h: HWND, screen: &str) -> Option<(String, i32, i32)> {
             return None;
         }
         let monitor = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
-        let mut info = MONITORINFOEXW::default();
-        info.monitorInfo.cbSize = std::mem::size_of_val(&info) as u32;
-        if GetMonitorInfoW(monitor, &mut info.monitorInfo) == 0 {
-            return None;
-        }
-        let name = String::from_utf16_lossy(&info.szDevice)
-            .trim_end_matches('\0')
-            .to_string();
-        let area = info.monitorInfo.rcWork;
+        let (name, info) = monitor_info(monitor)?;
+        let area = info.rcWork;
         let selected = if matches!(screen, "all" | "active" | "mouse") {
             screen.to_owned()
         } else {
@@ -88,8 +79,8 @@ pub(super) fn capture_drop(h: HWND) -> bool {
     if !card.drag {
         return false;
     }
-    if let Some((sink, screen)) = card.draft {
-        if let Some((name, x, y)) = drop_position(h, &screen) {
+    if let Some((sink, screen)) = &card.draft {
+        if let Some((name, x, y)) = drop_position(h, screen) {
             sink.record(name, x, y);
         }
         return false;
@@ -152,14 +143,9 @@ fn monitor_target(mouse: bool) -> String {
         } else {
             MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY)
         };
-        let mut info = MONITORINFOEXW::default();
-        info.monitorInfo.cbSize = std::mem::size_of_val(&info) as u32;
-        if GetMonitorInfoW(monitor, &mut info.monitorInfo) == 0 {
-            return String::new();
-        }
-        String::from_utf16_lossy(&info.szDevice)
-            .trim_end_matches('\0')
-            .to_string()
+        monitor_info(monitor)
+            .map(|(name, _)| name)
+            .unwrap_or_default()
     }
 }
 fn row(c: &Config, state: &str, demo: bool) -> Row {
@@ -641,7 +627,7 @@ impl Surface {
                 diagnostic("overlay mask failed");
                 return;
             }
-            CARDS.with(|all| all.borrow_mut().insert(h as usize, card));
+            CARDS.with(|all| all.borrow_mut().insert(h as usize, Rc::new(card)));
             if SetWindowPos(
                 h,
                 if c.topmost {
@@ -864,18 +850,13 @@ impl Overlays {
             let all = rules
                 .iter()
                 .chain(self.preview.iter().flat_map(|p| p.rules.iter()));
-            if all.clone().any(|c| c.screen == "mouse") {
-                let m = monitor_target(true);
-                if self.mouse != m {
-                    self.mouse = m;
-                    self.dirty = true
-                }
-            }
-            if all.clone().any(|c| c.screen == "active") {
-                let a = monitor_target(false);
-                if self.active != a {
-                    self.active = a;
-                    self.dirty = true
+            for (mode, current) in [("mouse", &mut self.mouse), ("active", &mut self.active)] {
+                if all.clone().any(|c| c.screen == mode) {
+                    let target = monitor_target(mode == "mouse");
+                    if *current != target {
+                        *current = target;
+                        self.dirty = true;
+                    }
                 }
             }
         }
@@ -1028,7 +1009,7 @@ impl Overlays {
         let Ok(mut disk) = read_config() else {
             return;
         };
-        if serde_json::to_value(disk.bindings()).ok() != serde_json::to_value(&rules).ok() {
+        if disk.bindings() != rules {
             diagnostic("overlay save skipped: configuration changed");
             return;
         }

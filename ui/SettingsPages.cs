@@ -72,8 +72,8 @@ sealed partial class SettingsWindow
     Rule? focusBinding,focusCard;
     string draftHost="";
     bool targetChosen;
-    ToggleSwitch RuleSwitch(Rule r){
-        var toggle=new ToggleSwitch{IsOn=r.HasChannelIds()&&r.enabled,IsEnabled=r.HasChannelIds(),
+    ToggleSwitch RuleSwitch(Rule r,bool bound){
+        var toggle=new ToggleSwitch{IsOn=bound&&r.enabled,IsEnabled=bound,
             OffContent="未启用",OnContent="已启用",MinWidth=0,VerticalAlignment=VerticalAlignment.Center};
         AutomationProperties.SetName(toggle,"启用控制 "+r.label);
         ToolTipService.SetToolTip(toggle,"可同时启用多条控制。保存更改后生效，不会立即切换声音。");
@@ -142,8 +142,7 @@ sealed partial class SettingsWindow
             toggle.IsEnabled=enabled&&(known||r.tracks.Length==0);
             mute.IsEnabled=live.IsEnabled=enabled&&known;
             hint.Text=loadError!=null?"请先修复配置。":
-                dirty?"":
-                !r.enabled?"":
+                dirty||!r.enabled?"":
                 !connected?"等待后台反馈。若长时间未更新，请检查设备和机架。":
                 status=="DISABLED"?"后台未启用这组控制。请检查设置后重新应用。":
                 known?"":
@@ -155,7 +154,7 @@ sealed partial class SettingsWindow
         var title=new Grid{MinHeight=40};
         label.Margin=new Thickness(10,0,0,0);
         title.Children.Add(label);
-        var enable=RuleSwitch(r);
+        var enable=RuleSwitch(r,bound);
         var heading=Split(title,Row(enable,edit));
         var targetLine=new Grid{ColumnSpacing=6};
         targetLine.ColumnDefinitions.Add(new(){Width=GridLength.Auto});
@@ -185,7 +184,7 @@ sealed partial class SettingsWindow
             label.IsHitTestVisible=false;
             title.Children.Add(name);
             SetEditing(true);
-            var details=Col(info,BindingDetails(r,enable,row.ActualWidth,out refreshDetails));
+            var details=Col(info,BindingDetails(r,bound,enable,row.ActualWidth,out refreshDetails));
             details.Padding=new Thickness(0,5,0,0);
             reveal=new EditorReveal(details,name,label,focus,()=>windowsUi.AnimationsEnabled);
             row.Children.Add(reveal.View);
@@ -509,8 +508,7 @@ sealed partial class SettingsWindow
         name.FontWeight=Microsoft.UI.Text.FontWeights.SemiBold;
         return name;
     }
-    FrameworkElement BindingDetails(Rule r,ToggleSwitch enable,double width,out Action refresh){
-        bool bound=r.HasChannelIds();
+    FrameworkElement BindingDetails(Rule r,bool bound,ToggleSwitch enable,double width,out Action refresh){
         var clone=ActionLabel(Btn("复制",()=>{selected=all.IndexOf(r);CopyBinding();}),"\uE8C8");
         clone.IsEnabled=all.Count<32;
         var remove=ActionLabel(Btn("移除",()=>{selected=all.IndexOf(r);RemoveRule();}),"\uE74D");
@@ -554,9 +552,7 @@ sealed partial class SettingsWindow
         refresh=UpdateNextStep;
         refreshers.Add(refresh);
 
-        if(bound){
-            content.Children.Add(ShortcutPanel(r,width));
-        }
+        if(bound)content.Children.Add(ShortcutPanel(r,width));
 
         content.Children.Add(quickAction);
         return content;

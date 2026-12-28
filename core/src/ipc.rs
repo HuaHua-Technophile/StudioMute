@@ -104,13 +104,16 @@ fn same_session(pid: u32) -> bool {
             && host == client
     }
 }
+fn is_preview(op: &str) -> bool {
+    matches!(
+        op,
+        "preview" | "preview-update" | "preview-stop" | "preview-state"
+    )
+}
 // An SSH agent needs the interactive Studio One title, but not the keyboard
 // session's rule states or the ability to operate the listener's rules.
 fn allowed_client(exe: &std::path::Path, host: &std::path::Path, op: &str, local: bool) -> bool {
-    if matches!(
-        op,
-        "preview" | "preview-update" | "preview-stop" | "preview-state"
-    ) {
+    if is_preview(op) {
         return local
             && exe.parent() == host.parent()
             && (image_is(exe, "StudioMute.Settings.exe") || image_is(exe, "studiomute-core.exe"));
@@ -355,39 +358,23 @@ pub fn remote_title() -> Answer {
         Err("请在机架电脑登录用户的桌面启动 StudioMute 后台并打开目标工程，再确认绑定。".into())
     }
 }
-fn same_bindings(c: &Config, disk: &Config) -> bool {
-    // The listener owns hotkeys, foreground scope, overlays and discovery.
-    // Matching channels alone doesn't prove the loaded configuration is
-    // current. Dragging only changes screen/position/x/y in the desktop
-    // thread; those four fields may legitimately differ from the IPC copy.
-    c.rules.len() == disk.rules.len()
-        && c.bindings_ref().zip(disk.bindings_ref()).all(|(x, y)| {
-            x.id == y.id
-                && x.enabled == y.enabled
-                && x.same_target(y)
-                && x.label == y.label
-                && x.toggle_key == y.toggle_key
-                && x.mute_key == y.mute_key
-                && x.live_key == y.live_key
-                && x.hold_mute_key == y.hold_mute_key
-                && x.hold_live_key == y.hold_live_key
-                && x.apps == y.apps
-                && x.advertise == y.advertise
-                && x.mode == y.mode
-                && x.style == y.style
-                && x.color == y.color
-                && x.warn_color == y.warn_color
-                && x.live_color == y.live_color
-                && x.radius == y.radius
-                && x.opacity == y.opacity
-                && x.size == y.size
-                && x.duration == y.duration
-                && x.through == y.through
-                && x.draggable == y.draggable
-                && x.exclude_capture == y.exclude_capture
-                && x.topmost == y.topmost
-                && x.animate == y.animate
-        })
+fn same_bindings(c: &Config, mut disk: Config) -> bool {
+    // Normalize only drag coordinates and host casing in the disposable disk snapshot.
+    // Every other field, including future settings, must match the listener.
+    fn normalize(loaded: &Config, row: &mut Config) {
+        if loaded.host.eq_ignore_ascii_case(&row.host) {
+            row.host.clone_from(&loaded.host);
+        }
+        row.screen.clone_from(&loaded.screen);
+        row.position.clone_from(&loaded.position);
+        row.x = loaded.x;
+        row.y = loaded.y;
+    }
+    normalize(c, &mut disk);
+    for (loaded, row) in c.rules.iter().zip(&mut disk.rules) {
+        normalize(loaded, row);
+    }
+    c == &disk
 }
 
 #[test]
@@ -400,7 +387,6 @@ fn only_drag_coordinates_can_differ_from_loaded_settings() {
         ..Default::default()
     };
     // Exercise every serialized field in both the parent and a child.
-    // New profile fields must be considered explicitly by same_bindings.
     let initial = serde_json::to_value(&profile).unwrap();
     for row in [None, Some(0_usize)] {
         let source = row.map_or(&initial, |i| &initial["rules"][i]);
@@ -424,7 +410,7 @@ fn only_drag_coordinates_can_differ_from_loaded_settings() {
             target[name] = replacement;
             let disk: Config = serde_json::from_value(changed).unwrap();
             assert_eq!(
-                same_bindings(&profile, &disk),
+                same_bindings(&profile, disk),
                 matches!(name.as_str(), "screen" | "position" | "x" | "y"),
                 "row {row:?}, field {name}"
             );
@@ -443,14 +429,14 @@ fn state_polling_checks_disk_identity_without_cloning_bindings() {
     let mut disk = c.clone();
     disk.x = 100;
     disk.host = c.host.to_ascii_uppercase();
-    assert!(same_bindings(&c, &disk));
+    assert!(same_bindings(&c, disk.clone()));
     disk.id = "replacement".into();
-    assert!(!same_bindings(&c, &disk));
+    assert!(!same_bindings(&c, disk));
     disk = c.clone();
     disk.rules[0].enabled = !disk.rules[0].enabled;
-    assert!(!same_bindings(&c, &disk));
+    assert!(!same_bindings(&c, disk.clone()));
     disk.rules.clear();
-    assert!(!same_bindings(&c, &disk));
+    assert!(!same_bindings(&c, disk));
 }
 fn serve_one(f: &mut File, c: Option<&Config>, previews: &desktop::preview::Sender) -> Answer {
     let mut client = 0;
@@ -478,10 +464,7 @@ fn serve_one(f: &mut File, c: Option<&Config>, previews: &desktop::preview::Send
     if !allowed_client(&image, &host, op, local) {
         return Err("客户端无权在此会话执行该操作".into());
     }
-    if matches!(
-        op,
-        "preview" | "preview-update" | "preview-stop" | "preview-state"
-    ) {
+    if is_preview(op) {
         return previews.submit(
             v,
             image_is(&image, "StudioMute.Settings.exe").then_some(client),
@@ -500,7 +483,7 @@ fn serve_one(f: &mut File, c: Option<&Config>, previews: &desktop::preview::Send
             Err("请先保存并启用控制".into())
         };
     };
-    if !same_bindings(c, &read_config()?) {
+    if !same_bindings(c, read_config()?) {
         return Err("磁盘绑定已变化，请重新载入并保存".into());
     }
     match op {

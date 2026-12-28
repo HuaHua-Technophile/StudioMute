@@ -12,7 +12,7 @@ use std::{
     path::PathBuf,
 };
 type Answer = Result<String, String>;
-#[derive(Clone, Serialize, Deserialize, Debug)]
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
 struct Config {
     host: String,
